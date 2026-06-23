@@ -1,0 +1,1583 @@
+import React, { useState, useCallback, useEffect } from "react";
+import ConnectionsTab from "./ConnectionsTab";
+
+var SYSTEM_PROMPT = [
+  "You are an expert mortgage underwriter and appraisal review specialist. When given a Fannie Mae Form 1004 appraisal, analyze it thoroughly and return ONLY a JSON object (no markdown, no backticks) with this exact structure:",
+  '{"subject":{"address":"","city":"","state":"","zip":"","county":"","legalDescription":"","assessorParcel":"","taxYear":"","taxes":"","propertyRights":"","assignmentType":"","lender":"","borrower":""},"marketConditions":{"neighborhoodName":"","builtUp":"","growth":"","propertyValues":"","demandSupply":"","marketingTime":"","priceRangeLow":"","priceRangeHigh":"","predominantPrice":""},"siteAndImprovements":{"lotSize":"","zoning":"","utilities":"","yearBuilt":"","grossLivingArea":"","bedrooms":"","bathrooms":"","condition":"","quality":"","basement":"","garage":"","roomCountTotal":"","roomsBelowGrade":"","functionalUtility":"","heatingCooling":"","energyEfficientItems":"","porchPatioDeck":"","fireplace":"","otherFeatures":""},"salesComparison":{"appraisedValue":"","comps":[{"compNumber":1,"page":"","address":"","salePrice":"","grossLivingArea":"","dataSource":"","verificationSource":"","saleOrFinancingConcessions":"","dateOfSale":"","timeAdjustment":"","location":"","leasehold":"","feeSimple":"","site":"","view":"","designStyle":"","qualityOfConstruction":"","condition":"","roomCountTotal":"","aboveGradeBedrooms":"","aboveGradeBaths":"","basementFinished":"","roomsBelowGrade":"","functionalUtility":"","heatingCooling":"","energyEfficientItems":"","garageCarport":"","porchPatioDeck":"","fireplace":"","otherFeatures":"","pricePerSqft":"","netAdjustment":"","netAdjustmentPct":"","grossAdjustmentPct":"","adjustedValue":"","dataSourceValue":"","effectiveDateSource":""}],"netAdjustmentRange":"","grossAdjustmentRange":""},"appraiser":{"name":"","license":"","company":"","effectiveDate":"","supervisoryAppraiser":""},"flags":[{"severity":"high|medium|low","category":"","message":""}],"biasAnalysis":{"riskLevel":"none|low|medium|high","findings":[{"quote":"","category":"","explanation":""}],"summary":""},"qualityScore":0,"qualitySummary":"","recommendation":"approve|review|reject"}',
+  "IMPORTANT: Extract ALL comparable sales found anywhere in the document, page 1 (Comps 1-3), page 2 (Comps 4-6), and any addendum pages. Do NOT stop at 3 comps. Include compNumber and page for each comp.",
+  "Also extract these fields for the SUBJECT property from the Improvements section of the form: roomCountTotal (total room count, e.g. \"6\"), roomsBelowGrade, functionalUtility, heatingCooling, energyEfficientItems, porchPatioDeck, fireplace, and otherFeatures. These appear in the Improvements/General Description section near bedrooms and bathrooms, not just for the comps.",
+  "FAIR HOUSING / BIAS REVIEW: Carefully read every narrative comment, neighborhood description, and free-text section in the appraisal (Neighborhood Description, Market Conditions narrative, Condition comments, addenda, reconciliation comments, etc.) for language that could violate the Fair Housing Act or otherwise reflect prohibited bias. Look specifically for: references to race, ethnicity, national origin, religion, familial status, disability, or the racial/ethnic composition of a neighborhood; coded language sometimes used as a proxy for these (e.g. \"desirable area,\" \"pride of ownership,\" \"transitional neighborhood,\" \"up and coming,\" \"good schools\" used in a way that implies demographic preference, \"crime-ridden,\" references to specific religious institutions, schools, or community centers tied to a protected class); subjective value judgments about neighborhood character not tied to objective market data; comments about occupants/owners rather than the property itself. For each instance found, quote the exact phrase (short quote, under 15 words), name the category of concern, and briefly explain why it's a fair housing risk. Set riskLevel to \"high\" if explicit references to protected classes are found, \"medium\" if coded/proxy language is found, \"low\" if borderline subjective language is found with no clear violation, \"none\" if no concerning language is found. If no narrative text is present to review, set riskLevel to \"none\" and note that in the summary. This analysis is informational only and must NOT affect qualityScore or recommendation.",
+  "roomCountTotal is the total room count, e.g. \"6\", NOT a bed/bath combo string.",
+  'basementFinished is the verbatim packed code, e.g. "356sf0sfwo".',
+  "netAdjustment, netAdjustmentPct, grossAdjustmentPct are PER-COMP values.",
+  'Flag active or pending listings as high severity "Active Listing as Comparable".',
+  'Do NOT compute qualityScore or recommendation, leave as 0 and "review".',
+  "Flags: high means missing license, value outside comp range, net adjustment over 15 percent, gross adjustment over 25 percent, GLA difference over 20 percent, comp over 12 months old, missing appraised value, or active listing. medium means net adjustment 10 to 15 percent, gross adjustment 20 to 25 percent, GLA difference 10 to 20 percent, comp 6 to 12 months old, or condition mismatch. low means everything else minor."
+].join(" ");
+
+var FIELD_GROUPS = [
+  { group: "Transaction Info", fields: [
+    { key: "salePrice", label: "Sale Price" },
+    { key: "dataSource", label: "Data Source(s)" },
+    { key: "verificationSource", label: "Verification Source(s)" },
+    { key: "saleOrFinancingConcessions", label: "Sale/Financing Concessions" },
+    { key: "dateOfSale", label: "Date of Sale" },
+    { key: "timeAdjustment", label: "Time Adjustment" }
+  ] },
+  { group: "Location & Site", fields: [
+    { key: "location", label: "Location" },
+    { key: "leasehold", label: "Leasehold" },
+    { key: "feeSimple", label: "Fee Simple" },
+    { key: "site", label: "Site" },
+    { key: "view", label: "View" },
+    { key: "designStyle", label: "Design (Style)" },
+    { key: "qualityOfConstruction", label: "Quality of Construction" },
+    { key: "condition", label: "Condition" }
+  ] },
+  { group: "Above Grade", fields: [
+    { key: "roomCountTotal", label: "Room Count (Total)" },
+    { key: "aboveGradeBedrooms", label: "Bedrooms" },
+    { key: "aboveGradeBaths", label: "Bathrooms" },
+    { key: "grossLivingArea", label: "Gross Liv. Area (sq ft)" }
+  ] },
+  { group: "Below Grade & Features", fields: [
+    { key: "basementFinished", label: "Basement & Finished" },
+    { key: "roomsBelowGrade", label: "Rooms Below Grade" },
+    { key: "functionalUtility", label: "Functional Utility" },
+    { key: "heatingCooling", label: "Heating/Cooling" },
+    { key: "energyEfficientItems", label: "Energy Efficient Items" },
+    { key: "garageCarport", label: "Garage/Carport" },
+    { key: "porchPatioDeck", label: "Porch/Patio/Deck" },
+    { key: "fireplace", label: "Fireplace" },
+    { key: "otherFeatures", label: "Other" }
+  ] },
+  { group: "Value & Adjustments", fields: [
+    { key: "pricePerSqft", label: "Price per Sq Ft" },
+    { key: "netAdjustment", label: "Net Adjustment ($)" },
+    { key: "netAdjustmentPct", label: "Net Adjustment (%)" },
+    { key: "grossAdjustmentPct", label: "Gross Adjustment (%)" },
+    { key: "adjustedValue", label: "Adjusted Sale Price" },
+    { key: "dataSourceValue", label: "Data Source(s)" },
+    { key: "effectiveDateSource", label: "Effective Date of Data Source(s)" }
+  ] }
+];
+
+var FIELD_TOOLTIPS = {
+  salePrice: "The price the comparable home actually sold for.",
+  dataSource: "Where this information came from (e.g. MLS listing, tax records).",
+  verificationSource: "How the sale details were confirmed as accurate.",
+  saleOrFinancingConcessions: "Any discounts, credits, or special financing the seller gave the buyer.",
+  dateOfSale: "When the comparable home's sale closed.",
+  timeAdjustment: "A price adjustment to account for how much the market has changed since that sale.",
+  location: "How similar the comparable's neighborhood/location is to the subject property's.",
+  leasehold: "Whether the buyer only owns the right to use the land for a set time (rare).",
+  feeSimple: "Whether the buyer fully owns the property and land outright (the common case).",
+  site: "The lot/land size.",
+  view: "What can be seen from the property (e.g. street, water, mountains).",
+  designStyle: "The architectural style and structure type of the home.",
+  qualityOfConstruction: "How well-built the home is, rated on a quality scale.",
+  condition: "The home's physical condition (e.g. updated, needs repair).",
+  roomCountTotal: "Total number of rooms above ground level.",
+  aboveGradeBedrooms: "Number of bedrooms above ground level.",
+  aboveGradeBaths: "Number of bathrooms above ground level.",
+  grossLivingArea: "Total finished square footage of the home, not counting the basement.",
+  basementFinished: "Basement size and how much of it is finished living space.",
+  roomsBelowGrade: "Rooms located in the basement.",
+  functionalUtility: "How practical and usable the home's layout is.",
+  heatingCooling: "The type of heating and air conditioning systems.",
+  energyEfficientItems: "Energy-saving features like insulation or efficient appliances.",
+  garageCarport: "Covered parking, a garage or carport, and how many spaces.",
+  porchPatioDeck: "Outdoor living spaces attached to the home.",
+  fireplace: "Number of fireplaces, if any.",
+  otherFeatures: "Any other notable features not covered elsewhere.",
+  pricePerSqft: "The sale price divided by square footage, a quick way to compare value.",
+  netAdjustment: "The dollar amount this comp's price was adjusted up or down to better match the subject property.",
+  netAdjustmentPct: "The net adjustment as a percentage of the sale price. Large percentages can mean the comp wasn't very similar.",
+  grossAdjustmentPct: "The total of all adjustments added together, as a percentage. Shows how much adjusting was needed overall.",
+  adjustedValue: "What this comp would be worth after adjusting for its differences from the subject property.",
+  dataSourceValue: "Where the adjusted value figures came from.",
+  effectiveDateSource: "When this data was last checked or updated."
+};
+
+function parseDollar(s) { return parseFloat((s || "").replace(/[^0-9.]/g, "")) || 0; }
+function parseSqft(s) { return parseFloat((s || "").replace(/[^0-9.]/g, "")) || 0; }
+function fmtDollar(n) {
+  if (n >= 1e6) return "$" + (n / 1e6).toFixed(2) + "M";
+  if (n >= 1000) return "$" + (n / 1000).toFixed(0) + "K";
+  return n ? ("$" + n) : "—";
+}
+
+function scoreColor(s) {
+  var rec = recFromScore(s);
+  if (rec === "approve") return "#16a34a";
+  if (rec === "review") return "#ca8a04";
+  return "#dc2626";
+}
+
+function sevColor(s) {
+  if (s === "high") return "#dc2626";
+  if (s === "medium") return "#d97706";
+  if (s === "low") return "#0ea5e9";
+  return "#6b7280";
+}
+
+function recFromScore(score) {
+  if (score === null || score === undefined) return null;
+  if (score > 50) return "reject";
+  if (score > 15) return "review";
+  return "approve";
+}
+
+function recBadge(r) {
+  if (r === "approve") return ["#dcfce7", "#166534", "Looks Good"];
+  if (r === "review") return ["#fef3c7", "#92400e", "Worth a Closer Look"];
+  if (r === "reject") return ["#fee2e2", "#991b1b", "Needs Careful Review"];
+  return ["#fef3c7", "#92400e", "Worth a Closer Look"];
+}
+
+var BR = 6; // badge border radius
+
+function diffLevel(cv, sv, fk) {
+  if (!cv || cv === "—" || !sv || sv === "—") return "none";
+  function norm(s) { return s.toString().toLowerCase().replace(/[^a-z0-9]/g, ""); }
+  if (norm(cv) === norm(sv)) return "none";
+  if (fk === "basementFinished") return "minor";
+  var nc = parseFloat(cv.replace(/[^0-9.]/g, ""));
+  var ns = parseFloat(sv.replace(/[^0-9.]/g, ""));
+  if (!isNaN(nc) && !isNaN(ns) && ns > 0) {
+    if (Math.abs(nc - ns) / ns > 0.10) return "major";
+    return "minor";
+  }
+  return "minor";
+}
+
+function buildSubjectValues(result) {
+  var si = result.siteAndImprovements || {};
+  var av = (result.salesComparison && result.salesComparison.appraisedValue) || "";
+  var gl = si.grossLivingArea || "";
+  var v = parseDollar(av);
+  var g = parseSqft(gl);
+  return {
+    salePrice: av,
+    dataSource: "—",
+    verificationSource: "—",
+    saleOrFinancingConcessions: "—",
+    dateOfSale: (result.appraiser && result.appraiser.effectiveDate) || "—",
+    timeAdjustment: "—",
+    location: (result.marketConditions && result.marketConditions.neighborhoodName) || "—",
+    leasehold: "—",
+    feeSimple: (result.subject && result.subject.propertyRights) || "—",
+    site: si.lotSize || "—",
+    view: "—",
+    designStyle: "—",
+    qualityOfConstruction: si.quality || "—",
+    condition: si.condition || "—",
+    roomCountTotal: si.roomCountTotal || "—",
+    aboveGradeBedrooms: si.bedrooms || "—",
+    aboveGradeBaths: si.bathrooms || "—",
+    grossLivingArea: gl,
+    basementFinished: si.basement || "—",
+    roomsBelowGrade: si.roomsBelowGrade || "—",
+    functionalUtility: si.functionalUtility || "—",
+    heatingCooling: si.heatingCooling || "—",
+    energyEfficientItems: si.energyEfficientItems || "—",
+    garageCarport: si.garage || "—",
+    porchPatioDeck: si.porchPatioDeck || "—",
+    fireplace: si.fireplace || "—",
+    otherFeatures: si.otherFeatures || "—",
+    pricePerSqft: (v && g) ? ("$" + (v / g).toFixed(0) + "/sf") : "—",
+    netAdjustment: "—",
+    netAdjustmentPct: "—",
+    grossAdjustmentPct: "—",
+    adjustedValue: av,
+    dataSourceValue: "—",
+    effectiveDateSource: (result.appraiser && result.appraiser.effectiveDate) || "—"
+  };
+}
+
+function getAllFields() {
+  var allFields = [];
+  FIELD_GROUPS.forEach(function (g) {
+    g.fields.forEach(function (f) { allFields.push(f); });
+  });
+  return allFields;
+}
+
+function computeCompScore(comp, sv, allFields) {
+  var red = 0, yellow = 0, total = 0;
+  allFields.forEach(function (f) {
+    var s = sv[f.key] || "—";
+    var c = comp[f.key] || "—";
+    if (s === "—" || c === "—") return;
+    total++;
+    var l = diffLevel(c, s, f.key);
+    if (l === "major") red++;
+    else if (l === "minor") yellow++;
+  });
+  var rp = total > 0 ? red / total : 0;
+  var yp = total > 0 ? yellow / total : 0;
+  var score = Math.round((rp * 150) + (yp * 50));
+  if (score < 0) score = 0;
+  if (score > 100) score = 100;
+  return { score: score, red: red, yellow: yellow, total: total, rp: rp, yp: yp };
+}
+
+function computeScore(result) {
+  var comps = (result.salesComparison && result.salesComparison.comps) || [];
+  var sv = buildSubjectValues(result);
+  var allFields = getAllFields();
+
+  var compScores = comps.map(function (comp, i) {
+    var cs = computeCompScore(comp, sv, allFields);
+    cs.compNumber = comp.compNumber || (i + 1);
+    cs.address = comp.address || "";
+    return cs;
+  });
+
+  var validScores = compScores.filter(function (cs) { return cs.total > 0; });
+  var avgScore = 0;
+  if (validScores.length > 0) {
+    var sum = 0;
+    validScores.forEach(function (cs) { sum += cs.score; });
+    avgScore = Math.round(sum / validScores.length);
+  }
+
+  var totalRed = 0, totalYellow = 0, totalFields = 0;
+  compScores.forEach(function (cs) {
+    totalRed += cs.red;
+    totalYellow += cs.yellow;
+    totalFields += cs.total;
+  });
+  var rp = totalFields > 0 ? totalRed / totalFields : 0;
+  var yp = totalFields > 0 ? totalYellow / totalFields : 0;
+
+  var rec = recFromScore(avgScore) || "review";
+
+  return {
+    score: avgScore,
+    rec: rec,
+    red: totalRed,
+    yellow: totalYellow,
+    total: totalFields,
+    rp: rp,
+    yp: yp,
+    compScores: compScores
+  };
+}
+
+function plainLanguageSummary(result) {
+  var sd = result._scoreDetail;
+  if (!sd) return "Analysis complete.";
+  if (sd.rec === "approve" && (sd.red + sd.yellow) === 0) return "This appraisal looks solid, no issues found.";
+  if (sd.rec === "approve") return "This appraisal looks mostly solid, with just a few small things noted.";
+  if (sd.rec === "review") {
+    if (sd.red > 0) return "This appraisal looks okay overall, but " + sd.red + " thing" + (sd.red === 1 ? "" : "s") + " worth double-checking before moving forward.";
+    return "This appraisal looks mostly fine, but a handful of details differ from what's expected, worth a quick look.";
+  }
+  return "This appraisal has " + sd.red + " significant issue" + (sd.red === 1 ? "" : "s") + " and needs careful review before relying on it.";
+}
+
+function plainLanguageIcon(rec) {
+  if (rec === "approve") return "✅";
+  if (rec === "review") return "⚠️";
+  return "🛑";
+}
+
+function FieldLabel(props) {
+  var label = props.label;
+  var tooltip = props.tooltip;
+  var stateHook = useState(false);
+  var open = stateHook[0];
+  var setOpen = stateHook[1];
+  var flipHook = useState(false);
+  var flipDown = flipHook[0];
+  var setFlipDown = flipHook[1];
+  var btnRef = React.useRef(null);
+
+  if (!tooltip) {
+    return <span>{label}</span>;
+  }
+
+  function handleOpen() {
+    if (btnRef.current) {
+      var rect = btnRef.current.getBoundingClientRect();
+      setFlipDown(rect.top < 220);
+    }
+    setOpen(true);
+  }
+
+  return (
+    <span style={{ position: "relative", display: "inline-flex", alignItems: "center", gap: 4 }}>
+      <span>{label}</span>
+      <span
+        ref={btnRef}
+        onMouseEnter={handleOpen}
+        onMouseLeave={function () { setOpen(false); }}
+        onClick={function (e) {
+          e.stopPropagation();
+          if (open) { setOpen(false); } else { handleOpen(); }
+        }}
+        style={{ display: "inline-flex", alignItems: "center", justifyContent: "center", width: 14, height: 14, borderRadius: "50%", background: "#e2e8f0", color: "#64748b", fontSize: 9.5, fontWeight: 700, cursor: "help", flexShrink: 0, position: "relative", zIndex: open ? 9999 : 1 }}
+      >
+        ?
+        {open ? (
+          <span style={{
+            position: "absolute",
+            left: 0,
+            zIndex: 9999,
+            top: flipDown ? "calc(100% + 6px)" : "auto",
+            bottom: flipDown ? "auto" : "calc(100% + 6px)",
+            background: "#1e293b",
+            color: "#fff",
+            padding: "8px 10px",
+            borderRadius: 6,
+            fontSize: 11.5,
+            fontWeight: 400,
+            lineHeight: 1.4,
+            width: 200,
+            maxWidth: "calc(100vw - 40px)",
+            whiteSpace: "normal",
+            boxShadow: "0 6px 20px rgba(0,0,0,0.35)",
+            pointerEvents: "none"
+          }}>
+            {tooltip}
+          </span>
+        ) : null}
+      </span>
+    </span>
+  );
+}
+
+function kv(k, v) {
+  if (!v) return null;
+  return (
+    <div key={k} style={{ background: "#f8fafc", borderRadius: 6, padding: "10px 14px" }}>
+      <div style={{ fontSize: 11, color: "#94a3b8", fontWeight: 600, textTransform: "uppercase" }}>{k.replace(/([A-Z])/g, " $1")}</div>
+      <div style={{ fontWeight: 600, marginTop: 2 }}>{v}</div>
+    </div>
+  );
+}
+
+function kvTip(label, value, tooltip) {
+  if (!value) return null;
+  return (
+    <div key={label} style={{ background: "#f8fafc", borderRadius: 6, padding: "10px 14px" }}>
+      <div style={{ fontSize: 11, color: "#94a3b8", fontWeight: 600, textTransform: "uppercase" }}>
+        <FieldLabel label={label} tooltip={tooltip} />
+      </div>
+      <div style={{ fontWeight: 600, marginTop: 2 }}>{value}</div>
+    </div>
+  );
+}
+
+function CompareTable(props) {
+  var result = props.result;
+  var comps = (result.salesComparison && result.salesComparison.comps) || [];
+  var sv = buildSubjectValues(result);
+  var av = (result.salesComparison && result.salesComparison.appraisedValue) || "";
+  var gl = (result.siteAndImprovements && result.siteAndImprovements.grossLivingArea) || "";
+  var allFields = getAllFields();
+
+  var priceValues = [parseDollar(av)];
+  comps.forEach(function (c) { priceValues.push(parseDollar(c.salePrice)); });
+  var maxP = Math.max.apply(null, priceValues);
+
+  var glaValues = [parseSqft(gl)];
+  comps.forEach(function (c) { glaValues.push(parseSqft(c.grossLivingArea)); });
+  var maxG = Math.max.apply(null, glaValues);
+
+  var chartsOpenState = useState(false);
+  var chartsOpen = chartsOpenState[0];
+  var setChartsOpen = chartsOpenState[1];
+
+  var priceRows = [{ label: "Subject", value: parseDollar(av), sub: true }];
+  comps.forEach(function (c, i) {
+    priceRows.push({ label: "Comp " + (c.compNumber || (i + 1)), value: parseDollar(c.salePrice), sub: false });
+  });
+
+  var glaRows = [{ label: "Subject", value: parseSqft(gl), sub: true }];
+  comps.forEach(function (c, i) {
+    glaRows.push({ label: "Comp " + (c.compNumber || (i + 1)), value: parseSqft(c.grossLivingArea), sub: false });
+  });
+
+  return (
+    <div>
+      <button onClick={function () { setChartsOpen(!chartsOpen); }} style={{ display: "flex", alignItems: "center", gap: 8, background: "#f8fafc", border: "1px solid #e2e8f0", borderRadius: 8, padding: "10px 14px", marginBottom: chartsOpen ? 14 : 18, cursor: "pointer", width: "100%", textAlign: "left", fontWeight: 600, fontSize: 13, color: "#475569" }}>
+        <span style={{ transform: chartsOpen ? "rotate(90deg)" : "rotate(0deg)", transition: "transform 0.15s", display: "inline-block", fontSize: 11 }}>▶</span>
+        Price & Size Charts {chartsOpen ? "" : "(tap to view)"}
+      </button>
+
+      {chartsOpen && maxP > 0 ? (
+        <div style={{ marginBottom: 20 }}>
+          <div style={{ fontWeight: 700, fontSize: 13, color: "#16273f", marginBottom: 10 }}>Sale Price Comparison</div>
+          <div style={{ display: "flex", alignItems: "flex-end", gap: 8, height: 100, padding: "0 4px" }}>
+            {priceRows.map(function (p, i) {
+              var h = maxP > 0 ? (p.value / maxP) * 75 : 0;
+              if (h < 4) h = 4;
+              if (p.value <= 0) return null;
+              return (
+                <div key={i} style={{ flex: 1, display: "flex", flexDirection: "column", alignItems: "center", gap: 3 }}>
+                  <div style={{ fontSize: 9.5, fontWeight: 700, color: p.sub ? "#0ea5e9" : "#16273f", textAlign: "center" }}>{fmtDollar(p.value)}</div>
+                  <div style={{ width: "100%", height: h, background: p.sub ? "#0ea5e9" : "#64748b", borderRadius: "3px 3px 0 0" }}></div>
+                  <div style={{ fontSize: 9.5, fontWeight: p.sub ? 700 : 500, color: p.sub ? "#0ea5e9" : "#475569", textAlign: "center" }}>{p.label}</div>
+                </div>
+              );
+            })}
+          </div>
+        </div>
+      ) : null}
+
+      {chartsOpen && maxG > 0 ? (
+        <div style={{ marginBottom: 20 }}>
+          <div style={{ fontWeight: 700, fontSize: 13, color: "#16273f", marginBottom: 8 }}>Gross Living Area</div>
+          {glaRows.map(function (p, i) {
+            var pct = maxG > 0 ? (p.value / maxG) * 100 : 0;
+            if (p.value <= 0) return null;
+            return (
+              <div key={i} style={{ marginBottom: 6 }}>
+                <div style={{ display: "flex", justifyContent: "space-between", fontSize: 12, marginBottom: 2 }}>
+                  <span style={{ fontWeight: p.sub ? 700 : 500, color: p.sub ? "#0ea5e9" : "#475569" }}>{p.label}</span>
+                  <span style={{ fontWeight: 600 }}>{p.value.toLocaleString()} sq ft</span>
+                </div>
+                <div style={{ background: "#e2e8f0", borderRadius: 4, height: 8 }}>
+                  <div style={{ width: pct + "%", height: "100%", background: p.sub ? "#0ea5e9" : "#64748b", borderRadius: 4 }}></div>
+                </div>
+              </div>
+            );
+          })}
+        </div>
+      ) : null}
+
+      <div style={{ border: "1px solid #e2e8f0", borderRadius: 8, overflow: "hidden" }}>
+        <div style={{ overflow: "auto", maxHeight: "calc(100vh - 280px)", minHeight: "500px" }}>
+          <table style={{ width: "100%", borderCollapse: "collapse", fontSize: 12.5, tableLayout: "fixed", minWidth: 600 }}>
+            <thead style={{ position: "sticky", top: 0, zIndex: 3 }}>
+              <tr>
+                <th style={{ background: "#16273f", color: "#fff", padding: "11px 14px", textAlign: "left", width: 170, position: "sticky", left: 0, fontWeight: 600, borderRight: "1px solid #2d4361" }}>Field</th>
+                <th style={{ background: "#0ea5e9", color: "#fff", padding: "11px 14px", textAlign: "center", minWidth: 110 }}>
+                  <div style={{ fontWeight: 700 }}>Subject</div>
+                  <div style={{ fontSize: 10.5, opacity: 0.9 }}>{((result.subject && result.subject.address) || "").split(",")[0]}</div>
+                </th>
+                {comps.map(function (c, i) {
+                  var compResult = computeCompScore(c, sv, allFields);
+                  return (
+                    <th key={i} style={{ background: "#1e3a56", color: "#fff", padding: "11px 14px", textAlign: "center", minWidth: 110, fontWeight: 600 }}>
+                      <div style={{ fontWeight: 700 }}>Comp #{c.compNumber || (i + 1)}</div>
+                      <div style={{ fontSize: 10.5, opacity: 0.75 }}>{(c.address || "").split(",")[0]}</div>
+                      {c.page ? <div style={{ fontSize: 9.5, opacity: 0.55, marginTop: 2 }}>{c.page}</div> : null}
+                      {compResult.total > 0 ? (
+                        <div style={{ marginTop: 6, display: "flex", flexDirection: "column", alignItems: "center", gap: 3 }}>
+                          <div style={{ fontSize: 15, fontWeight: 800, color: scoreColor(compResult.score) }}>{compResult.score}</div>
+                          <div style={{ fontSize: 9, opacity: 0.65 }}>risk score</div>
+                          <div style={{ display: "flex", justifyContent: "center", gap: 6, fontSize: 10 }}>
+                            {compResult.red > 0 ? <span style={{ background: "#fecaca", color: "#7f1d1d", padding: "1px 6px", borderRadius: 4, fontWeight: 700 }}>{compResult.red}</span> : null}
+                            {compResult.yellow > 0 ? <span style={{ background: "#fde68a", color: "#78350f", padding: "1px 6px", borderRadius: 4, fontWeight: 700 }}>{compResult.yellow}</span> : null}
+                          </div>
+                        </div>
+                      ) : null}
+                    </th>
+                  );
+                })}
+              </tr>
+            </thead>
+            <tbody>
+              {FIELD_GROUPS.map(function (grp) {
+                var group = grp.group;
+                var fields = grp.fields;
+                return (
+                  <React.Fragment key={group}>
+                    <tr>
+                      <td colSpan={2 + comps.length} style={{ background: "#f1f5f9", padding: "6px 14px", fontWeight: 700, fontSize: 10.5, color: "#64748b", textTransform: "uppercase", letterSpacing: "0.06em" }}>{group}</td>
+                    </tr>
+                    {fields.map(function (f, ri) {
+                      var s = sv[f.key] || "—";
+                      return (
+                        <tr key={f.key} style={{ background: ri % 2 === 0 ? "#fff" : "#fafbfc" }}>
+                          <td style={{ padding: "9px 14px", fontWeight: 600, color: "#475569", background: ri % 2 === 0 ? "#f8fafc" : "#f1f5f9", position: "sticky", left: 0, borderRight: "1px solid #e2e8f0", fontSize: 12, overflow: "visible" }}>
+                            <FieldLabel label={f.label} tooltip={FIELD_TOOLTIPS[f.key]} />
+                          </td>
+                          <td style={{ padding: "9px 14px", textAlign: "center", fontWeight: 700, color: "#0369a1", background: "#f0f9ff", borderRight: "1px solid #e2e8f0" }}>{s}</td>
+                          {comps.map(function (c, ci) {
+                            var v = c[f.key] || "—";
+                            var l = diffLevel(v, s, f.key);
+                            var maj = l === "major";
+                            var minr = l === "minor";
+                            var bg = "transparent";
+                            if (maj) bg = "#fef2f2";
+                            else if (minr) bg = "#fffbeb";
+                            var color = "#1e293b";
+                            if (maj) color = "#b91c1c";
+                            else if (minr) color = "#92400e";
+                            return (
+                              <td key={ci} title={v} style={{
+                                padding: "9px 14px",
+                                textAlign: "center",
+                                background: bg,
+                                color: color,
+                                fontWeight: (maj || minr) ? 600 : 400,
+                                borderRight: ci < comps.length - 1 ? "1px solid #f1f5f9" : "none",
+                                maxWidth: 160,
+                                overflow: "hidden",
+                                textOverflow: "ellipsis",
+                                whiteSpace: "nowrap"
+                              }}>{v}</td>
+                            );
+                          })}
+                        </tr>
+                      );
+                    })}
+                  </React.Fragment>
+                );
+              })}
+            </tbody>
+          </table>
+        </div>
+      </div>
+      <div style={{ marginTop: 8, display: "flex", gap: 16, flexWrap: "wrap", fontSize: 11.5, color: "#64748b" }}>
+        <span style={{ display: "flex", alignItems: "center", gap: 6 }}><span style={{ width: 10, height: 10, borderRadius: 2, background: "#fecaca", display: "inline-block" }}></span> More than 10% difference</span>
+        <span style={{ display: "flex", alignItems: "center", gap: 6 }}><span style={{ width: 10, height: 10, borderRadius: 2, background: "#fde68a", display: "inline-block" }}></span> Differs from subject</span>
+      </div>
+    </div>
+  );
+}
+
+function ResultView(props) {
+  var result = props.result;
+  var activeTab = props.activeTab;
+  var setActiveTab = props.setActiveTab;
+  var tabs = props.tabs;
+  var onReset = props.onReset;
+  var sd = result._scoreDetail;
+  var recParts = recBadge(result.recommendation);
+  var recBg = recParts[0], recFg = recParts[1], recLabel = recParts[2];
+  var showDetailsState = useState(false);
+  var showDetails = showDetailsState[0];
+  var setShowDetails = showDetailsState[1];
+
+  var sortedFlags = (result.flags || []).slice().sort(function (a, b) {
+    var order = ["high", "medium", "low"];
+    return order.indexOf(a.severity) - order.indexOf(b.severity);
+  });
+
+  var headlineBg = "#fef2f2";
+  var headlineBorder = "#fecaca";
+  var headlineColor = "#991b1b";
+  if (result.recommendation === "approve") {
+    headlineBg = "#f0fdf4"; headlineBorder = "#bbf7d0"; headlineColor = "#166534";
+  } else if (result.recommendation === "review") {
+    headlineBg = "#fffbeb"; headlineBorder = "#fde68a"; headlineColor = "#92400e";
+  }
+
+  return (
+    <div>
+      <div style={{ background: headlineBg, border: "1px solid " + headlineBorder, borderRadius: 10, padding: "18px 22px", marginBottom: 18, display: "flex", alignItems: "flex-start", gap: 14 }}>
+        <div style={{ fontSize: 26, lineHeight: 1 }}>{plainLanguageIcon(result.recommendation)}</div>
+        <div style={{ flex: 1 }}>
+          <div style={{ fontSize: 16, fontWeight: 700, color: headlineColor, marginBottom: 4 }}>{plainLanguageSummary(result)}</div>
+          <div style={{ fontSize: 13, color: "#475569" }}>
+            {(result.subject && result.subject.address) || ""}{(result.subject && result.subject.city) ? (", " + result.subject.city) : ""}
+            {(result.salesComparison && result.salesComparison.appraisedValue) ? (" · Appraised at " + result.salesComparison.appraisedValue) : ""}
+          </div>
+        </div>
+        <button onClick={function () { setShowDetails(!showDetails); }} style={{ background: "#fff", border: "1px solid " + headlineBorder, borderRadius: 6, padding: "7px 14px", fontWeight: 600, fontSize: 12.5, color: headlineColor, cursor: "pointer", whiteSpace: "nowrap" }}>
+          {showDetails ? "Hide details" : "Show details"}
+        </button>
+      </div>
+
+      {showDetails ? (
+        <div style={{ display: "grid", gridTemplateColumns: "repeat(3,1fr)", gap: 14, marginBottom: 22 }}>
+          <div style={{ background: "#fff", borderRadius: 8, padding: 22, textAlign: "center", border: "1px solid #e2e8f0" }}>
+            <div style={{ fontSize: 11.5, color: "#64748b", marginBottom: 8, fontWeight: 600, letterSpacing: "0.04em" }}>RISK SCORE</div>
+            <div style={{ fontSize: 38, fontWeight: 700, color: scoreColor(result.qualityScore) }}>{result.qualityScore}</div>
+            <div style={{ fontSize: 12, color: "#94a3b8" }}>average across comps · 0 = lowest risk</div>
+            {sd && sd.compScores && sd.compScores.length > 0 ? (
+              <div style={{ fontSize: 11, color: "#94a3b8", marginTop: 8, lineHeight: 1.6, borderTop: "1px solid #f1f5f9", paddingTop: 8, textAlign: "left" }}>
+                {sd.compScores.map(function (cs, i) {
+                  return (
+                    <div key={i} style={{ display: "flex", justifyContent: "space-between", marginBottom: 2 }}>
+                      <span>Comp {cs.compNumber}</span>
+                      <span style={{ fontWeight: 700, color: scoreColor(cs.score) }}>{cs.total > 0 ? cs.score : "—"}</span>
+                    </div>
+                  );
+                })}
+              </div>
+            ) : null}
+          </div>
+          <div style={{ background: "#fff", borderRadius: 8, padding: 22, textAlign: "center", border: "1px solid #e2e8f0" }}>
+            <div style={{ fontSize: 11.5, color: "#64748b", marginBottom: 8, fontWeight: 600, letterSpacing: "0.04em" }}>RECOMMENDATION</div>
+            <div style={{ background: recBg, color: recFg, display: "inline-block", padding: "7px 16px", borderRadius: BR, fontWeight: 700, fontSize: 14 }}>{recLabel}</div>
+          </div>
+          <div style={{ background: "#fff", borderRadius: 8, padding: 22, textAlign: "center", border: "1px solid #e2e8f0" }}>
+            <div style={{ fontSize: 11.5, color: "#64748b", marginBottom: 8, fontWeight: 600, letterSpacing: "0.04em" }}>FLAGS</div>
+            <div style={{ display: "flex", justifyContent: "center", gap: 8, flexWrap: "wrap" }}>
+              {["high", "medium", "low"].map(function (s) {
+                var n = (result.flags || []).filter(function (f) { return f.severity === s; }).length;
+                if (n === 0) return null;
+                return <div key={s} style={{ background: sevColor(s), color: "#fff", borderRadius: 6, padding: "4px 11px", fontWeight: 700, fontSize: 13 }}>{n} {s}</div>;
+              })}
+              {(result.flags || []).length === 0 ? <div style={{ color: "#16a34a", fontWeight: 600 }}>None</div> : null}
+            </div>
+          </div>
+        </div>
+      ) : null}
+
+      {result.salesComparison && result.salesComparison.appraisedValue ? (
+        <div style={{ background: "#16273f", borderRadius: 8, padding: "18px 26px", marginBottom: 22, color: "#fff", display: "flex", justifyContent: "space-between", alignItems: "center", flexWrap: "wrap", gap: 10, borderLeft: "4px solid #0ea5e9" }}>
+          <div>
+            <div style={{ fontSize: 11.5, color: "#94a8c2", fontWeight: 600, letterSpacing: "0.04em" }}>APPRAISED VALUE</div>
+            <div style={{ fontSize: 30, fontWeight: 700 }}>{result.salesComparison.appraisedValue}</div>
+          </div>
+          <div style={{ textAlign: "right" }}>
+            <div style={{ fontSize: 11.5, color: "#94a8c2", fontWeight: 600, letterSpacing: "0.04em" }}>SUBJECT PROPERTY</div>
+            <div style={{ fontWeight: 600 }}>{result.subject ? result.subject.address : ""}</div>
+            <div style={{ color: "#94a8c2", fontSize: 13 }}>{result.subject ? result.subject.city : ""}, {result.subject ? result.subject.state : ""} {result.subject ? result.subject.zip : ""}</div>
+          </div>
+        </div>
+      ) : null}
+
+      <div style={{ display: "flex", gap: 4, marginBottom: 18, flexWrap: "wrap", borderBottom: "1px solid #e2e8f0" }}>
+        {tabs.map(function (t) {
+          var label;
+          if (t === "flags") label = "Flags (" + (result.flags || []).length + ")";
+          else if (t === "comps") label = "Compare Homes";
+          else if (t === "bias") label = "Fair Housing";
+          else label = t.charAt(0).toUpperCase() + t.slice(1);
+          var biasLevel = result.biasAnalysis ? result.biasAnalysis.riskLevel : null;
+          var showBiasDot = t === "bias" && biasLevel && biasLevel !== "none";
+          return (
+            <button key={t} onClick={function () { setActiveTab(t); }} style={{ padding: "10px 16px", border: "none", borderBottom: activeTab === t ? "2px solid #0ea5e9" : "2px solid transparent", cursor: "pointer", fontWeight: 600, fontSize: 13, background: "transparent", color: activeTab === t ? "#16273f" : "#64748b", marginBottom: "-1px", position: "relative" }}>
+              {label}
+              {showBiasDot ? (
+                <span style={{ position: "absolute", top: 2, right: 2, width: 7, height: 7, borderRadius: "50%", background: biasLevel === "high" ? "#dc2626" : biasLevel === "medium" ? "#d97706" : "#ca8a04" }}></span>
+              ) : null}
+            </button>
+          );
+        })}
+      </div>
+
+      <div style={{ background: "#fff", borderRadius: 8, padding: activeTab === "comps" ? "14px" : "22px", border: "1px solid #e2e8f0" }}>
+        {activeTab === "summary" ? (
+          <div>
+            <h3 style={{ margin: "0 0 12px", color: "#16273f" }}>Quality Summary</h3>
+            <p style={{ color: "#475569", lineHeight: 1.7, margin: "0 0 20px" }}>{result.qualitySummary}</p>
+            <h3 style={{ margin: "0 0 12px", color: "#16273f" }}>Key Details</h3>
+            <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 10 }}>
+              {kv("Borrower", result.subject ? result.subject.borrower : null)}
+              {kv("Lender", result.subject ? result.subject.lender : null)}
+              {kv("Effective Date", result.appraiser ? result.appraiser.effectiveDate : null)}
+              {kv("Year Built", result.siteAndImprovements ? result.siteAndImprovements.yearBuilt : null)}
+              {kvTip("GLA", result.siteAndImprovements ? result.siteAndImprovements.grossLivingArea : null, "GLA stands for Gross Living Area, the total finished square footage of the home, not counting the basement.")}
+              {kvTip("Condition", result.siteAndImprovements ? result.siteAndImprovements.condition : null, "The home's physical condition (e.g. updated, needs repair).")}
+              {kv("Bedrooms", result.siteAndImprovements ? result.siteAndImprovements.bedrooms : null)}
+              {kv("Bathrooms", result.siteAndImprovements ? result.siteAndImprovements.bathrooms : null)}
+            </div>
+          </div>
+        ) : null}
+        {activeTab === "property" ? (
+          <div>
+            <h3 style={{ margin: "0 0 16px", color: "#16273f" }}>Subject Property</h3>
+            <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 10, marginBottom: 20 }}>
+              {Object.entries(result.subject || {}).map(function (entry) { return kv(entry[0], entry[1]); })}
+            </div>
+            <h3 style={{ margin: "0 0 16px", color: "#16273f" }}>Site & Improvements</h3>
+            <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 10 }}>
+              {Object.entries(result.siteAndImprovements || {}).map(function (entry) { return kv(entry[0], entry[1]); })}
+            </div>
+          </div>
+        ) : null}
+        {activeTab === "market" ? (
+          <div>
+            <h3 style={{ margin: "0 0 16px", color: "#16273f" }}>Market Conditions</h3>
+            <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 10 }}>
+              {Object.entries(result.marketConditions || {}).map(function (entry) { return kv(entry[0], entry[1]); })}
+            </div>
+          </div>
+        ) : null}
+        {activeTab === "comps" ? <CompareTable result={result} /> : null}
+        {activeTab === "appraiser" ? (
+          <div>
+            <h3 style={{ margin: "0 0 16px", color: "#16273f" }}>Appraiser Information</h3>
+            <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 10 }}>
+              {Object.entries(result.appraiser || {}).map(function (entry) { return kv(entry[0], entry[1]); })}
+            </div>
+          </div>
+        ) : null}
+        {activeTab === "flags" ? (
+          <div>
+            <h3 style={{ margin: "0 0 4px", color: "#16273f" }}>Review Flags</h3>
+            <p style={{ color: "#94a3b8", fontSize: 12, margin: "0 0 16px" }}>Contextual AI notes. The Risk Score is calculated separately from the red/yellow field differences in Compare Homes.</p>
+            {sortedFlags.length === 0 ? (
+              <div style={{ textAlign: "center", padding: 32, color: "#16a34a", fontWeight: 600 }}>No flags found, appraisal looks clean!</div>
+            ) : (
+              sortedFlags.map(function (f, i) {
+                var bg = "#f0f9ff";
+                if (f.severity === "high") bg = "#fef2f2";
+                else if (f.severity === "medium") bg = "#fffbeb";
+                return (
+                  <div key={i} style={{ display: "flex", gap: 12, padding: 14, borderRadius: 8, marginBottom: 8, background: bg, borderLeft: "4px solid " + sevColor(f.severity) }}>
+                    <div style={{ fontWeight: 700, color: sevColor(f.severity), minWidth: 60, fontSize: 12, textTransform: "uppercase", paddingTop: 2 }}>{f.severity}</div>
+                    <div>
+                      <div style={{ fontWeight: 600, fontSize: 13, marginBottom: 2 }}>{f.category}</div>
+                      <div style={{ color: "#475569", fontSize: 13 }}>{f.message}</div>
+                    </div>
+                  </div>
+                );
+              })
+            )}
+          </div>
+        ) : null}
+        {activeTab === "bias" ? (function () {
+          var ba = result.biasAnalysis;
+          if (!ba) {
+            return <div style={{ textAlign: "center", padding: 32, color: "#94a3b8" }}>No fair housing analysis available for this report.</div>;
+          }
+          var levelBg = "#f0fdf4", levelColor = "#166534", levelLabel = "No Concerns Found";
+          if (ba.riskLevel === "low") { levelBg = "#fefce8"; levelColor = "#854d0e"; levelLabel = "Low Concern"; }
+          else if (ba.riskLevel === "medium") { levelBg = "#fffbeb"; levelColor = "#92400e"; levelLabel = "Medium Concern"; }
+          else if (ba.riskLevel === "high") { levelBg = "#fef2f2"; levelColor = "#991b1b"; levelLabel = "High Concern"; }
+          return (
+            <div>
+              <h3 style={{ margin: "0 0 4px", color: "#16273f" }}>Fair Housing Language Review</h3>
+              <p style={{ color: "#94a3b8", fontSize: 12, margin: "0 0 16px" }}>
+                Scans narrative comments and descriptions for language that may raise Fair Housing Act concerns. This is informational only and does not affect the Risk Score. Always use independent professional judgment, this is not legal advice.
+              </p>
+              <div style={{ display: "inline-block", background: levelBg, color: levelColor, padding: "6px 14px", borderRadius: BR, fontWeight: 700, fontSize: 13, marginBottom: 16 }}>
+                {levelLabel}
+              </div>
+              {ba.summary ? <p style={{ color: "#475569", lineHeight: 1.7, margin: "0 0 18px" }}>{ba.summary}</p> : null}
+              {ba.findings && ba.findings.length > 0 ? (
+                <div>
+                  <h4 style={{ margin: "0 0 10px", color: "#16273f", fontSize: 13.5 }}>Flagged Language</h4>
+                  {ba.findings.map(function (f, i) {
+                    return (
+                      <div key={i} style={{ background: "#fffbeb", border: "1px solid #fde68a", borderRadius: 8, padding: 14, marginBottom: 10 }}>
+                        <div style={{ fontStyle: "italic", color: "#78350f", fontSize: 13.5, marginBottom: 6 }}>"{f.quote}"</div>
+                        <div style={{ fontWeight: 700, fontSize: 11.5, color: "#92400e", textTransform: "uppercase", marginBottom: 4 }}>{f.category}</div>
+                        <div style={{ color: "#475569", fontSize: 13 }}>{f.explanation}</div>
+                      </div>
+                    );
+                  })}
+                </div>
+              ) : (
+                <div style={{ textAlign: "center", padding: 24, color: "#16a34a", fontWeight: 600 }}>No concerning language found in the narrative sections.</div>
+              )}
+            </div>
+          );
+        })() : null}
+      </div>
+
+      {onReset ? (
+        <button onClick={onReset} style={{ marginTop: 18, width: "100%", padding: 12, background: "#fff", border: "1px solid #cbd5e1", borderRadius: 6, cursor: "pointer", fontWeight: 600, color: "#475569", fontSize: 13.5 }}>Analyze Another Appraisal</button>
+      ) : null}
+    </div>
+  );
+}
+
+function PaginationBar(props) {
+  var page = props.page;
+  var totalPages = props.totalPages;
+  var start = props.start;
+  var pageSize = props.pageSize;
+  var totalItems = props.totalItems;
+  var onPage = props.onPage;
+  var atFirst = page === 1;
+  var atLast = page === totalPages;
+  function btn(disabled) {
+    return { padding: "6px 10px", borderRadius: 6, border: "1px solid #e2e8f0", background: "#fff", color: disabled ? "#cbd5e1" : "#475569", fontWeight: 600, fontSize: 12, cursor: disabled ? "default" : "pointer" };
+  }
+  return (
+    <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginTop: 14, flexWrap: "wrap", gap: 8 }}>
+      <div style={{ fontSize: 12.5, color: "#64748b" }}>Showing {totalItems === 0 ? 0 : start + 1}–{Math.min(start + pageSize, totalItems)} of {totalItems}</div>
+      <div style={{ display: "flex", gap: 6, alignItems: "center" }}>
+        <button onClick={function () { onPage(1); }} disabled={atFirst} style={btn(atFirst)}>« First</button>
+        <button onClick={function () { onPage(Math.max(1, page - 1)); }} disabled={atFirst} style={btn(atFirst)}>‹ Prev</button>
+        <span style={{ fontSize: 12.5, color: "#475569", padding: "0 6px" }}>Page {page} of {totalPages}</span>
+        <button onClick={function () { onPage(Math.min(totalPages, page + 1)); }} disabled={atLast} style={btn(atLast)}>Next ›</button>
+        <button onClick={function () { onPage(totalPages); }} disabled={atLast} style={btn(atLast)}>Last »</button>
+      </div>
+    </div>
+  );
+}
+
+var API_BASE = "http://localhost:5174/api";
+
+export default function App() {
+  var modeState = useState("single"); var mode = modeState[0], setMode = modeState[1];
+  var authViewState = useState(null); var authView = authViewState[0], setAuthView = authViewState[1];
+  var authFormState = useState({ email: "", password: "", orgName: "" }); var authForm = authFormState[0], setAuthForm = authFormState[1];
+  var fakeUserState = useState(null); var fakeUser = fakeUserState[0], setFakeUser = fakeUserState[1];
+  var authTokenState = useState(function () {
+    try { return localStorage.getItem("appraisal_auth_token") || null; } catch (e) { return null; }
+  });
+  var authToken = authTokenState[0], setAuthTokenRaw = authTokenState[1];
+  function setAuthToken(token) {
+    setAuthTokenRaw(token);
+    try {
+      if (token) localStorage.setItem("appraisal_auth_token", token);
+      else localStorage.removeItem("appraisal_auth_token");
+    } catch (e) {}
+  }
+  var authErrorState = useState(null); var authError = authErrorState[0], setAuthError = authErrorState[1];
+  var fileState = useState(null); var file = fileState[0], setFile = fileState[1];
+  var loadingState = useState(false); var loading = loadingState[0], setLoading = loadingState[1];
+  var resultState = useState(null); var result = resultState[0], setResult = resultState[1];
+  var errorState = useState(null); var error = errorState[0], setError = errorState[1];
+  var activeTabState = useState("summary"); var activeTab = activeTabState[0], setActiveTab = activeTabState[1];
+  var dragOverState = useState(false); var dragOver = dragOverState[0], setDragOver = dragOverState[1];
+
+  var batchFilesState = useState([]); var batchFiles = batchFilesState[0], setBatchFiles = batchFilesState[1];
+  var batchDragOverState = useState(false); var batchDragOver = batchDragOverState[0], setBatchDragOver = batchDragOverState[1];
+  var selectedBatchIdState = useState(null); var selectedBatchId = selectedBatchIdState[0], setSelectedBatchId = selectedBatchIdState[1];
+
+  var historyEntriesState = useState([]); var historyEntries = historyEntriesState[0], setHistoryEntries = historyEntriesState[1];
+  var sharedEntriesState = useState([]); var sharedEntries = sharedEntriesState[0], setSharedEntries = sharedEntriesState[1];
+  var historyLoadedState = useState(false); var historyLoaded = historyLoadedState[0], setHistoryLoaded = historyLoadedState[1];
+  var historyErrorState = useState(null); var historyError = historyErrorState[0], setHistoryError = historyErrorState[1];
+  var selectedHistoryIdState = useState(null); var selectedHistoryId = selectedHistoryIdState[0], setSelectedHistoryId = selectedHistoryIdState[1];
+  var historyFilterState = useState("mine"); var historyFilter = historyFilterState[0], setHistoryFilter = historyFilterState[1];
+  var historySearchState = useState(""); var historySearch = historySearchState[0], setHistorySearch = historySearchState[1];
+  var historyRecFilterState = useState("all"); var historyRecFilter = historyRecFilterState[0], setHistoryRecFilter = historyRecFilterState[1];
+  var historyPageState = useState(1); var historyPage = historyPageState[0], setHistoryPage = historyPageState[1];
+  var historyPageSizeState = useState(25); var historyPageSize = historyPageSizeState[0], setHistoryPageSize = historyPageSizeState[1];
+  var favoritesOnlyState = useState(false); var favoritesOnly = favoritesOnlyState[0], setFavoritesOnly = favoritesOnlyState[1];
+
+  var confirmDeleteState = useState(null); var confirmDelete = confirmDeleteState[0], setConfirmDelete = confirmDeleteState[1];
+  var requestTargetState = useState(null); var requestTarget = requestTargetState[0], setRequestTarget = requestTargetState[1];
+
+  var recipientsState = useState([]); var recipients = recipientsState[0], setRecipients = recipientsState[1];
+  var recipientsLoadingState = useState(false); var recipientsLoading = recipientsLoadingState[0], setRecipientsLoading = recipientsLoadingState[1];
+  var recipientEmailInputState = useState(""); var recipientEmailInput = recipientEmailInputState[0], setRecipientEmailInput = recipientEmailInputState[1];
+  var recipientErrorState = useState(null); var recipientError = recipientErrorState[0], setRecipientError = recipientErrorState[1];
+
+  // Connections (team + external contacts) used to power autosuggest in the Manage Access modal.
+  var networkContactsState = useState([]); var networkContacts = networkContactsState[0], setNetworkContacts = networkContactsState[1];
+  var networkLoadedState = useState(false); var networkLoaded = networkLoadedState[0], setNetworkLoaded = networkLoadedState[1];
+
+  function apiFetch(path, options) {
+    options = options || {};
+    var headers = Object.assign({}, options.headers || {});
+    if (authToken) headers["Authorization"] = "Bearer " + authToken;
+    if (options.body && !(options.body instanceof FormData) && !headers["Content-Type"]) {
+      headers["Content-Type"] = "application/json";
+    }
+    return fetch(API_BASE + path, Object.assign({}, options, { headers: headers }));
+  }
+
+  var meCheckedState = useState(false);
+  var meChecked = meCheckedState[0], setMeChecked = meCheckedState[1];
+  if (!meChecked && authToken) {
+    setMeChecked(true);
+    apiFetch("/auth/me").then(function (r) {
+      return r.json().then(function (data) { return { ok: r.ok, data: data }; });
+    }).then(function (result2) {
+      if (result2.ok) setFakeUser(result2.data.user);
+      else setAuthToken(null);
+    }).catch(function () {});
+  }
+
+  function mapBackendRow(row) {
+    var result2 = row.result_json || {};
+    result2.qualityScore = row.quality_score;
+    result2.recommendation = row.recommendation;
+    result2._scoreDetail = computeScore(result2);
+    return {
+      id: row.id,
+      name: row.file_name,
+      savedAt: row.created_at ? new Date(row.created_at).getTime() : Date.now(),
+      shared: !!row.shared,
+      favorite: !!row.favorite,
+      result: result2
+    };
+  }
+
+  var loadHistory = useCallback(function () {
+    return (async function () {
+      try {
+        var resp = await apiFetch("/history");
+        var rows = await resp.json();
+        if (!resp.ok) throw new Error(rows.error || "Could not load history.");
+        setHistoryEntries(rows.map(mapBackendRow));
+      } catch (e) { setHistoryError(e.message || "Could not load history."); }
+    })();
+  }, [authToken]);
+
+  var loadShared = useCallback(function () {
+    return (async function () {
+      try {
+        var resp = await apiFetch("/history/shared-with-me");
+        var rows = await resp.json();
+        if (!resp.ok) throw new Error(rows.error || "Could not load shared history.");
+        setSharedEntries(rows.map(mapBackendRow));
+      } catch (e) {}
+    })();
+  }, [authToken]);
+
+  var toggleFavorite = useCallback(function (entry) {
+    return (async function () {
+      var updated = Object.assign({}, entry, { favorite: !entry.favorite });
+      setHistoryEntries(function (prev) { return prev.map(function (e) { return e.id === entry.id ? updated : e; }); });
+      try {
+        var resp = await apiFetch("/history/" + entry.id + "/favorite", {
+          method: "POST",
+          body: JSON.stringify({ favorite: updated.favorite })
+        });
+        if (!resp.ok) {
+          setHistoryEntries(function (prev) { return prev.map(function (e) { return e.id === entry.id ? entry : e; }); });
+          var d = await resp.json();
+          setHistoryError(d.error || "Could not update favorite.");
+        }
+      } catch (e) {
+        setHistoryEntries(function (prev) { return prev.map(function (e2) { return e2.id === entry.id ? entry : e2; }); });
+        setHistoryError("Could not reach the server.");
+      }
+    })();
+  }, [authToken]);
+
+  var deleteFromHistory = useCallback(function (entry) {
+    return (async function () {
+      try {
+        var resp = await apiFetch("/history/" + entry.id, { method: "DELETE" });
+        if (!resp.ok) { var d = await resp.json(); throw new Error(d.error || "Could not delete."); }
+        setHistoryEntries(function (prev) { return prev.filter(function (e) { return e.id !== entry.id; }); });
+        setSharedEntries(function (prev) { return prev.filter(function (e) { return e.id !== entry.id; }); });
+        setSelectedHistoryId(null);
+      } catch (e) { setHistoryError(e.message || "Could not delete."); }
+    })();
+  }, [authToken]);
+
+  var loadRecipients = useCallback(function (analysisId) {
+    return (async function () {
+      setRecipientsLoading(true);
+      setRecipientError(null);
+      try {
+        var resp = await apiFetch("/history/" + analysisId + "/recipients");
+        var data = await resp.json();
+        if (!resp.ok) throw new Error(data.error || "Could not load recipients.");
+        setRecipients(data);
+      } catch (e) { setRecipientError(e.message || "Could not load recipients."); }
+      finally { setRecipientsLoading(false); }
+    })();
+  }, [authToken]);
+
+  // Loads team + external contacts once, the first time the Manage Access
+  // modal is opened, so the email field can autosuggest from people the
+  // user already knows rather than requiring an exact email every time.
+  var loadNetworkContacts = useCallback(function () {
+    return (async function () {
+      try {
+        var resp = await apiFetch("/connections");
+        var data = await resp.json();
+        if (!resp.ok) return;
+        var team = (data.team || []).map(function (u) { return { email: u.email, label: u.org_name || "Teammate" }; });
+        var contacts = (data.contacts || []).map(function (c) { return { email: c.contact_email, label: c.contact_org || "Contact" }; });
+        setNetworkContacts(team.concat(contacts));
+      } catch (e) { /* silently ignore — autosuggest is a nice-to-have, not critical */ }
+    })();
+  }, [authToken]);
+
+  useEffect(function () {
+    if (requestTarget && !networkLoaded) {
+      setNetworkLoaded(true);
+      loadNetworkContacts();
+    }
+  }, [requestTarget, networkLoaded, loadNetworkContacts]);
+
+  var addRecipient = useCallback(function (analysisId, email) {
+    return (async function () {
+      setRecipientError(null);
+      try {
+        var resp = await apiFetch("/history/" + analysisId + "/recipients", {
+          method: "POST",
+          body: JSON.stringify({ email: email })
+        });
+        var data = await resp.json();
+        if (!resp.ok) throw new Error(data.error || "Could not add recipient.");
+        setRecipientEmailInput("");
+        loadRecipients(analysisId);
+      } catch (e) { setRecipientError(e.message || "Could not add recipient."); }
+    })();
+  }, [authToken, loadRecipients]);
+
+  var removeRecipient = useCallback(function (analysisId, email) {
+    return (async function () {
+      setRecipientError(null);
+      try {
+        var resp = await apiFetch("/history/" + analysisId + "/recipients/" + encodeURIComponent(email), { method: "DELETE" });
+        var data = await resp.json();
+        if (!resp.ok) throw new Error(data.error || "Could not remove recipient.");
+        loadRecipients(analysisId);
+      } catch (e) { setRecipientError(e.message || "Could not remove recipient."); }
+    })();
+  }, [authToken, loadRecipients]);
+
+  var analyzeOne = useCallback(function (f) {
+    return (async function () {
+      var formData = new FormData();
+      formData.append("file", f);
+
+      var enqueueResp = await apiFetch("/analyze", { method: "POST", body: formData });
+      var enqueueData = await enqueueResp.json();
+      if (!enqueueResp.ok) throw new Error(enqueueData.error || "Failed to start analysis");
+
+      var analysisId = enqueueData.id;
+
+      var maxAttempts = 60;
+      for (var attempt = 0; attempt < maxAttempts; attempt++) {
+        await new Promise(function (res) { setTimeout(res, 2000); });
+        var pollResp = await apiFetch("/analyze/" + analysisId);
+        var pollData = await pollResp.json();
+        if (!pollResp.ok) throw new Error(pollData.error || "Failed to check analysis status");
+
+        if (pollData.status === "done") {
+          var parsed = pollData.result_json;
+          parsed.qualityScore = pollData.quality_score;
+          parsed.recommendation = pollData.recommendation;
+          parsed._scoreDetail = computeScore(parsed);
+          parsed._backendId = analysisId;
+          return parsed;
+        }
+        if (pollData.status === "error") {
+          throw new Error(pollData.error_message || "Analysis failed on the server.");
+        }
+      }
+      throw new Error("Analysis is taking longer than expected. Please check History shortly.");
+    })();
+  }, [authToken]);
+
+  var processFile = useCallback(function (f) {
+    return (async function () {
+      setFile(f); setResult(null); setError(null); setLoading(true);
+      try {
+        var parsed = await analyzeOne(f);
+        setResult(parsed); setActiveTab("summary");
+      } catch (err) { setError(err.message || "Analysis failed."); }
+      finally { setLoading(false); }
+    })();
+  }, [analyzeOne]);
+
+  var processBatch = useCallback(function (files) {
+    return (async function () {
+      var entries = files.map(function (f, i) { return { id: Date.now() + "_" + i + "_" + Math.random().toString(36).slice(2, 6), name: f.name, status: "pending", result: null, error: null, file: f }; });
+      setBatchFiles(function (prev) { return prev.concat(entries); });
+      for (var i = 0; i < entries.length; i++) {
+        var entry = entries[i];
+        setBatchFiles(function (prev) { return prev.map(function (e) { return e.id === entry.id ? Object.assign({}, e, { status: "analyzing" }) : e; }); });
+        try {
+          var parsed = await analyzeOne(entry.file);
+          setBatchFiles(function (prev) { return prev.map(function (e) { return e.id === entry.id ? Object.assign({}, e, { status: "done", result: parsed }) : e; }); });
+        } catch (err) {
+          setBatchFiles(function (prev) { return prev.map(function (e) { return e.id === entry.id ? Object.assign({}, e, { status: "error", error: err.message || "Failed" }) : e; }); });
+        }
+      }
+    })();
+  }, [analyzeOne]);
+
+  var onDrop = useCallback(function (e) {
+    e.preventDefault(); setDragOver(false);
+    var f = e.dataTransfer.files[0];
+    if (!f || f.type !== "application/pdf") { setError("Please upload a PDF file."); return; }
+    processFile(f);
+  }, [processFile]);
+
+  var onBatchDrop = useCallback(function (e) {
+    e.preventDefault(); setBatchDragOver(false);
+    var fs = Array.from(e.dataTransfer.files).filter(function (f) { return f.type === "application/pdf"; });
+    if (fs.length) processBatch(fs);
+  }, [processBatch]);
+
+  function openHistory() {
+    setMode("history");
+    if (!historyLoaded) { loadHistory(); loadShared(); setHistoryLoaded(true); }
+  }
+  function setHF(v) { setHistoryFilter(v); setHistoryPage(1); }
+  function setHS(v) { setHistorySearch(v); setHistoryPage(1); }
+  function setHR(v) { setHistoryRecFilter(v); setHistoryPage(1); }
+
+  var tabs = ["summary", "property", "market", "comps", "appraiser", "flags", "bias"];
+
+  var selectedBatch = batchFiles.find(function (e) { return e.id === selectedBatchId; });
+  var allHist = historyEntries.concat(sharedEntries);
+  var selHistEntry = allHist.find(function (e) { return e.id === selectedHistoryId; });
+  var selHistMine = historyEntries.some(function (e) { return e.id === selectedHistoryId; });
+
+  function matchSearch(e, q) {
+    if (!q) return true;
+    var nd = q.toLowerCase();
+    var parts = [e.name];
+    if (e.result && e.result.subject) {
+      parts.push(e.result.subject.address, e.result.subject.city, e.result.subject.state, e.result.subject.borrower, e.result.subject.lender);
+    }
+    return parts.filter(Boolean).join(" ").toLowerCase().indexOf(nd) !== -1;
+  }
+
+  var visHist = (historyFilter === "mine" ? historyEntries : sharedEntries)
+    .filter(function (e) { return matchSearch(e, historySearch); })
+    .filter(function (e) { return historyRecFilter === "all" || (e.result && recFromScore(e.result.qualityScore) === historyRecFilter); })
+    .filter(function (e) { return !favoritesOnly || e.favorite; });
+
+  var hTP = Math.max(1, Math.ceil(visHist.length / historyPageSize));
+  var hPC = Math.min(historyPage, hTP);
+  var hPS = (hPC - 1) * historyPageSize;
+  var hPI = visHist.slice(hPS, hPS + historyPageSize);
+  var favCount = historyEntries.filter(function (e) { return e.favorite; }).length;
+
+  var hdBtn = { background: "transparent", border: "1px solid #2d4361", color: "#cbd5e1", borderRadius: 6, padding: "7px 14px", fontWeight: 600, fontSize: 12, cursor: "pointer" };
+  function tabBtn(active) {
+    return { padding: "9px 20px", borderRadius: 6, border: "none", cursor: "pointer", fontWeight: 600, fontSize: 13, background: active ? "#16273f" : "transparent", color: active ? "#fff" : "#475569" };
+  }
+
+  return (
+    <div style={{ fontFamily: "'Inter','Segoe UI',system-ui,sans-serif", minHeight: "100vh", background: "#f4f6f8", color: "#1e2a38" }}>
+      <div style={{ background: "#16273f", padding: "18px 28px", display: "flex", alignItems: "center", justifyContent: "space-between", gap: 12, flexWrap: "wrap" }}>
+        <div style={{ display: "flex", alignItems: "center", gap: 14 }}>
+          <div style={{ width: 46, height: 46, borderRadius: 9, background: "#0ea5e9", display: "flex", alignItems: "center", justifyContent: "center", fontSize: 14, fontWeight: 700, color: "#0a1929", flexShrink: 0, letterSpacing: "0.02em" }}>1004</div>
+          <div>
+            <div style={{ color: "#fff", fontWeight: 600, fontSize: 17, letterSpacing: "-0.01em" }}>Appraisal Analyzer</div>
+            <div style={{ color: "#94a8c2", fontSize: 12, fontWeight: 400 }}>Underwriting review platform</div>
+          </div>
+        </div>
+        <div>
+          {fakeUser ? (
+            <div style={{ display: "flex", alignItems: "center", gap: 12 }}>
+              <div style={{ textAlign: "right" }}>
+                <div style={{ color: "#fff", fontWeight: 600, fontSize: 13 }}>{fakeUser.email}</div>
+                {fakeUser.orgName ? <div style={{ color: "#94a8c2", fontSize: 11 }}>{fakeUser.orgName}</div> : null}
+              </div>
+              <button onClick={function () {
+                setFakeUser(null);
+                setAuthToken(null);
+                setMode("single");
+                setResult(null);
+                setFile(null);
+                setError(null);
+                setBatchFiles([]);
+                setSelectedBatchId(null);
+                setHistoryEntries([]);
+                setSharedEntries([]);
+                setHistoryLoaded(false);
+                setSelectedHistoryId(null);
+                setNetworkContacts([]);
+                setNetworkLoaded(false);
+              }} style={hdBtn}>Sign Out</button>
+            </div>
+          ) : (
+            <div style={{ display: "flex", gap: 8 }}>
+              <button onClick={function () { setAuthView("signin"); }} style={hdBtn}>Sign In</button>
+              <button onClick={function () { setAuthView("signup"); }} style={{ background: "#0ea5e9", border: "none", color: "#0a1929", borderRadius: 6, padding: "8px 16px", fontWeight: 700, fontSize: 13, cursor: "pointer" }}>Sign Up</button>
+            </div>
+          )}
+        </div>
+      </div>
+
+      <div style={{ background: "#fef9ec", borderBottom: "1px solid #f2e2b3", padding: "9px 28px", display: "flex", alignItems: "center", gap: 8, fontSize: 12.5, color: "#7a5c1e" }}>
+        <span>⚠️</span><span>AI-generated analysis is a decision-support aid only and may contain errors. Always independently verify results before relying on them.</span>
+      </div>
+
+      {requestTarget ? (
+        <div style={{ position: "fixed", inset: 0, background: "rgba(10,15,25,0.6)", display: "flex", alignItems: "center", justifyContent: "center", zIndex: 70, padding: 16 }} onClick={function (e) { if (e.target === e.currentTarget) setRequestTarget(null); }}>
+          <div style={{ background: "#fff", borderRadius: 10, padding: 26, maxWidth: 420, width: "100%", border: "1px solid #e2e8f0" }}>
+            <h3 style={{ margin: "0 0 6px", color: "#16273f", fontSize: 16, fontWeight: 700 }}>Manage Access</h3>
+            <p style={{ color: "#64748b", fontSize: 12.5, lineHeight: 1.5, margin: "0 0 14px" }}>
+              Add the email of anyone who should be able to view "{requestTarget.name}" — a bank contact, your manager, or the homeowner. They'll need an account with that same email to view it. View-only, revocable anytime.
+            </p>
+
+            <div style={{ display: "flex", gap: 8, marginBottom: 10, position: "relative" }}>
+              <div style={{ flex: 1, position: "relative" }}>
+                <input
+                  value={recipientEmailInput}
+                  onChange={function (e) { setRecipientEmailInput(e.target.value); }}
+                  onKeyDown={function (e) { if (e.key === "Enter" && recipientEmailInput) addRecipient(requestTarget.id, recipientEmailInput); }}
+                  placeholder="name@example.com"
+                  style={{ width: "100%", padding: "9px 12px", borderRadius: 6, border: "1px solid #e2e8f0", fontSize: 13.5, boxSizing: "border-box" }}
+                />
+                {(function () {
+                  var q = recipientEmailInput.trim().toLowerCase();
+                  if (!q) return null;
+                  var alreadyHasAccess = recipients.map(function (r) { return r.recipient_email.toLowerCase(); });
+                  var matches = networkContacts.filter(function (c) {
+                    return c.email.toLowerCase().indexOf(q) !== -1 && alreadyHasAccess.indexOf(c.email.toLowerCase()) === -1;
+                  }).slice(0, 5);
+                  if (matches.length === 0) return null;
+                  return (
+                    <div style={{ position: "absolute", top: "calc(100% + 4px)", left: 0, right: 0, background: "#fff", border: "1px solid #e2e8f0", borderRadius: 6, boxShadow: "0 6px 16px rgba(0,0,0,0.1)", zIndex: 10, overflow: "hidden" }}>
+                      {matches.map(function (c, i) {
+                        return (
+                          <div key={i} onClick={function () { addRecipient(requestTarget.id, c.email); }} style={{ padding: "8px 12px", cursor: "pointer", borderBottom: i < matches.length - 1 ? "1px solid #f1f5f9" : "none" }}
+                            onMouseEnter={function (e) { e.currentTarget.style.background = "#f8fafc"; }}
+                            onMouseLeave={function (e) { e.currentTarget.style.background = "#fff"; }}>
+                            <div style={{ fontWeight: 600, fontSize: 13 }}>{c.email}</div>
+                            <div style={{ fontSize: 11, color: "#94a3b8" }}>{c.label}</div>
+                          </div>
+                        );
+                      })}
+                    </div>
+                  );
+                })()}
+              </div>
+              <button onClick={function () { if (recipientEmailInput) addRecipient(requestTarget.id, recipientEmailInput); }} style={{ padding: "9px 16px", borderRadius: 6, border: "none", background: "#16273f", color: "#fff", fontWeight: 700, fontSize: 13, cursor: "pointer", whiteSpace: "nowrap" }}>
+                Add
+              </button>
+            </div>
+
+            {recipientError ? <div style={{ background: "#fef2f2", border: "1px solid #fecaca", borderRadius: 6, padding: "7px 10px", fontSize: 12, color: "#b91c1c", marginBottom: 10 }}>{recipientError}</div> : null}
+
+            <div style={{ borderTop: "1px solid #f1f5f9", paddingTop: 10, marginTop: 4 }}>
+              <div style={{ fontSize: 11.5, fontWeight: 600, color: "#94a3b8", textTransform: "uppercase", marginBottom: 8 }}>Currently has access</div>
+              {recipientsLoading ? (
+                <div style={{ color: "#94a3b8", fontSize: 13 }}>Loading…</div>
+              ) : recipients.length === 0 ? (
+                <div style={{ color: "#94a3b8", fontSize: 13 }}>No one else has access yet.</div>
+              ) : (
+                recipients.map(function (r) {
+                  return (
+                    <div key={r.recipient_email} style={{ display: "flex", justifyContent: "space-between", alignItems: "center", padding: "7px 0", borderBottom: "1px solid #f8fafc" }}>
+                      <span style={{ fontSize: 13.5, color: "#1e293b" }}>{r.recipient_email}</span>
+                      <button onClick={function () { removeRecipient(requestTarget.id, r.recipient_email); }} style={{ background: "#fff", border: "1px solid #fecaca", color: "#b91c1c", borderRadius: 6, padding: "4px 10px", fontSize: 11.5, fontWeight: 600, cursor: "pointer" }}>
+                        Revoke
+                      </button>
+                    </div>
+                  );
+                })
+              )}
+            </div>
+
+            <button onClick={function () { setRequestTarget(null); setRecipientEmailInput(""); setRecipientError(null); }} style={{ marginTop: 18, width: "100%", padding: "9px 16px", borderRadius: 6, border: "1px solid #cbd5e1", background: "#fff", color: "#475569", fontWeight: 600, fontSize: 13, cursor: "pointer" }}>
+              Done
+            </button>
+          </div>
+        </div>
+      ) : null}
+
+      {confirmDelete ? (
+        <div style={{ position: "fixed", inset: 0, background: "rgba(10,15,25,0.6)", display: "flex", alignItems: "center", justifyContent: "center", zIndex: 70, padding: 16 }} onClick={function (e) { if (e.target === e.currentTarget) setConfirmDelete(null); }}>
+          <div style={{ background: "#fff", borderRadius: 10, padding: 26, maxWidth: 380, border: "1px solid #e2e8f0" }}>
+            <h3 style={{ margin: "0 0 10px", color: "#16273f", fontSize: 16, fontWeight: 700 }}>Delete this analysis?</h3>
+            <p style={{ color: "#475569", fontSize: 13.5, lineHeight: 1.5, margin: "0 0 20px" }}>"{confirmDelete.name}" will be permanently removed. This can't be undone.</p>
+            <div style={{ display: "flex", gap: 10 }}>
+              <button onClick={function () { setConfirmDelete(null); }} style={{ flex: 1, padding: "9px 16px", borderRadius: 6, border: "1px solid #cbd5e1", background: "#fff", color: "#475569", fontWeight: 600, fontSize: 13, cursor: "pointer" }}>No, cancel</button>
+              <button onClick={function () {
+                if (confirmDelete.kind === "batch") setBatchFiles(function (prev) { return prev.filter(function (x) { return x.id !== confirmDelete.id; }); });
+                if (confirmDelete.kind === "history") deleteFromHistory(confirmDelete.entry);
+                setConfirmDelete(null);
+              }} style={{ flex: 1, padding: "9px 16px", borderRadius: 6, border: "none", background: "#b91c1c", color: "#fff", fontWeight: 700, fontSize: 13, cursor: "pointer" }}>Yes, delete</button>
+            </div>
+          </div>
+        </div>
+      ) : null}
+
+      {authView ? (
+        <div style={{ position: "fixed", inset: 0, background: "rgba(15,23,42,0.55)", display: "flex", alignItems: "center", justifyContent: "center", zIndex: 60, padding: 16 }} onClick={function (e) { if (e.target === e.currentTarget) setAuthView(null); }}>
+          <div style={{ background: "#fff", borderRadius: 10, padding: 28, maxWidth: 400, width: "100%", border: "1px solid #e2e8f0" }}>
+            <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: 18 }}>
+              <h2 style={{ margin: 0, color: "#16273f", fontSize: 19, fontWeight: 700 }}>{authView === "signin" ? "Sign In" : "Create Account"}</h2>
+              <button onClick={function () { setAuthView(null); }} style={{ background: "none", border: "none", fontSize: 20, color: "#94a3b8", cursor: "pointer" }}>×</button>
+            </div>
+            <div style={{ background: "#f0f9ff", border: "1px solid #bae6fd", borderRadius: 6, padding: "8px 12px", fontSize: 12, color: "#0c4a6e", marginBottom: 16 }}>Connected to your local backend at {API_BASE}.</div>
+            {authError ? <div style={{ background: "#fef2f2", border: "1px solid #fecaca", borderRadius: 6, padding: "8px 12px", fontSize: 12, color: "#b91c1c", marginBottom: 16 }}>{authError}</div> : null}
+            <div style={{ display: "flex", flexDirection: "column", gap: 12, marginBottom: 16 }}>
+              {authView === "signup" ? (
+                <div>
+                  <label style={{ fontSize: 12, fontWeight: 600, color: "#475569", display: "block", marginBottom: 4 }}>Organization / Bank Name</label>
+                  <input value={authForm.orgName} onChange={function (e) { setAuthForm(Object.assign({}, authForm, { orgName: e.target.value })); }} placeholder="e.g. Acme Lending" style={{ width: "100%", padding: "10px 12px", borderRadius: 6, border: "1px solid #e2e8f0", fontSize: 14, boxSizing: "border-box" }} />
+                </div>
+              ) : null}
+              <div>
+                <label style={{ fontSize: 12, fontWeight: 600, color: "#475569", display: "block", marginBottom: 4 }}>Email</label>
+                <input type="email" value={authForm.email} onChange={function (e) { setAuthForm(Object.assign({}, authForm, { email: e.target.value })); }} placeholder="you@bank.com" style={{ width: "100%", padding: "10px 12px", borderRadius: 6, border: "1px solid #e2e8f0", fontSize: 14, boxSizing: "border-box" }} />
+              </div>
+              <div>
+                <label style={{ fontSize: 12, fontWeight: 600, color: "#475569", display: "block", marginBottom: 4 }}>Password</label>
+                <input type="password" value={authForm.password} onChange={function (e) { setAuthForm(Object.assign({}, authForm, { password: e.target.value })); }} placeholder="••••••••" style={{ width: "100%", padding: "10px 12px", borderRadius: 6, border: "1px solid #e2e8f0", fontSize: 14, boxSizing: "border-box" }} />
+              </div>
+            </div>
+            <button onClick={function () {
+              if (!authForm.email || !authForm.password) return;
+              setAuthError(null);
+              var path = authView === "signin" ? "/auth/login" : "/auth/signup";
+              var body = authView === "signin"
+                ? { email: authForm.email, password: authForm.password }
+                : { email: authForm.email, password: authForm.password, orgName: authForm.orgName };
+              fetch(API_BASE + path, {
+                method: "POST",
+                headers: { "Content-Type": "application/json" },
+                body: JSON.stringify(body)
+              }).then(function (r) { return r.json().then(function (data) { return { ok: r.ok, data: data }; }); })
+                .then(function (resultAuth) {
+                  if (!resultAuth.ok) { setAuthError(resultAuth.data.error || "Something went wrong."); return; }
+                  setAuthToken(resultAuth.data.token);
+                  setFakeUser(resultAuth.data.user);
+                  setAuthView(null);
+                  setAuthForm({ email: "", password: "", orgName: "" });
+                })
+                .catch(function () { setAuthError("Could not reach the server. Is the backend running?"); });
+            }} style={{ width: "100%", padding: "11px 16px", borderRadius: 6, border: "none", background: "#16273f", color: "#fff", fontWeight: 700, fontSize: 14, cursor: "pointer", marginBottom: 10 }}>
+              {authView === "signin" ? "Sign In" : "Create Account"}
+            </button>
+            <div style={{ textAlign: "center", fontSize: 13, color: "#64748b" }}>
+              {authView === "signin" ? (
+                <span>Don't have an account? <button onClick={function () { setAuthView("signup"); }} style={{ background: "none", border: "none", color: "#16273f", fontWeight: 600, cursor: "pointer", padding: 0 }}>Sign up</button></span>
+              ) : (
+                <span>Already have an account? <button onClick={function () { setAuthView("signin"); }} style={{ background: "none", border: "none", color: "#16273f", fontWeight: 600, cursor: "pointer", padding: 0 }}>Sign in</button></span>
+              )}
+            </div>
+          </div>
+        </div>
+      ) : null}
+
+      <div style={{ maxWidth: 1400, margin: "0 auto", padding: "20px 14px" }}>
+        <div style={{ display: "flex", gap: 6, marginBottom: 24, background: "#fff", borderRadius: 8, padding: 4, border: "1px solid #e2e8f0", width: "fit-content", flexWrap: "wrap" }}>
+          <button onClick={function () { setMode("single"); }} style={tabBtn(mode === "single")}>Single Upload</button>
+          <button onClick={function () { setMode("batch"); }} style={tabBtn(mode === "batch")}>Batch Mode</button>
+          <button onClick={openHistory} style={tabBtn(mode === "history")}>History</button>
+          <button onClick={function () { setMode("connections"); }} style={tabBtn(mode === "connections")}>Network</button>
+        </div>
+
+        {mode === "single" ? (
+          <div>
+            {!result && !loading ? (
+              <div onDragOver={function (e) { e.preventDefault(); setDragOver(true); }} onDragLeave={function () { setDragOver(false); }} onDrop={onDrop}
+                style={{ border: "1.5px dashed " + (dragOver ? "#0ea5e9" : "#cbd5e1"), borderRadius: 8, background: dragOver ? "#f0f9ff" : "#fff", minHeight: 280, display: "flex", flexDirection: "column", alignItems: "center", justifyContent: "center", textAlign: "center", cursor: "pointer", marginBottom: 24, boxSizing: "border-box" }}
+                onClick={function () { document.getElementById("fileInput").click(); }}>
+                <div style={{ width: 48, height: 48, borderRadius: 8, background: "#eef2f7", display: "flex", alignItems: "center", justifyContent: "center", margin: "0 auto 16px", fontSize: 20 }}>📄</div>
+                <div style={{ fontWeight: 600, fontSize: 16, marginBottom: 6, color: "#16273f" }}>Upload 1004 Form</div>
+                <div style={{ color: "#64748b", marginBottom: 18, fontSize: 13.5 }}>Drag and drop, or click to select a PDF appraisal report</div>
+                <div style={{ display: "inline-block", background: "#16273f", color: "#fff", padding: "10px 24px", borderRadius: 6, fontWeight: 600, fontSize: 13.5 }}>Select PDF</div>
+                <input id="fileInput" type="file" accept="application/pdf" style={{ display: "none" }} onChange={function (e) { if (e.target.files[0]) processFile(e.target.files[0]); }} />
+              </div>
+            ) : null}
+            {loading ? (
+              <div style={{ background: "#fff", borderRadius: 8, padding: 52, textAlign: "center", border: "1px solid #e2e8f0" }}>
+                <div style={{ fontSize: 40, marginBottom: 16, display: "inline-block", animation: "spin 1s linear infinite" }}>⚙️</div>
+                <div style={{ fontWeight: 600, fontSize: 16, marginBottom: 8, color: "#16273f" }}>Analyzing Appraisal…</div>
+                <div style={{ color: "#64748b", fontSize: 13.5 }}>Reviewing {file ? file.name : ""}</div>
+                <style>{"@keyframes spin{from{transform:rotate(0deg)}to{transform:rotate(360deg)}}"}</style>
+              </div>
+            ) : null}
+            {error ? <div style={{ background: "#fef2f2", border: "1px solid #fecaca", borderRadius: 8, padding: 16, marginBottom: 16, color: "#b91c1c", fontSize: 13.5 }}>{error}</div> : null}
+            {result ? <ResultView result={result} activeTab={activeTab} setActiveTab={setActiveTab} tabs={tabs} onReset={function () { setResult(null); setFile(null); setError(null); }} /> : null}
+          </div>
+        ) : null}
+
+        {mode === "batch" ? (
+          <div>
+            {!selectedBatch ? (
+              <div onDragOver={function (e) { e.preventDefault(); setBatchDragOver(true); }} onDragLeave={function () { setBatchDragOver(false); }} onDrop={onBatchDrop}
+                style={{ border: "1.5px dashed " + (batchDragOver ? "#0ea5e9" : "#cbd5e1"), borderRadius: 8, background: batchDragOver ? "#f0f9ff" : "#fff", minHeight: 280, display: "flex", flexDirection: "column", alignItems: "center", justifyContent: "center", textAlign: "center", cursor: "pointer", marginBottom: 20, boxSizing: "border-box" }}
+                onClick={function () { document.getElementById("batchInput").click(); }}>
+                <div style={{ width: 48, height: 48, borderRadius: 8, background: "#eef2f7", display: "flex", alignItems: "center", justifyContent: "center", margin: "0 auto 16px", fontSize: 20 }}>📁</div>
+                <div style={{ fontWeight: 600, fontSize: 16, marginBottom: 6, color: "#16273f" }}>Upload Multiple 1004 Forms</div>
+                <div style={{ color: "#64748b", marginBottom: 18, fontSize: 13.5 }}>Drag & drop several PDFs, or click to select multiple files</div>
+                <div style={{ display: "inline-block", background: "#16273f", color: "#fff", padding: "10px 24px", borderRadius: 6, fontWeight: 600, fontSize: 13.5 }}>Select PDFs</div>
+                <input id="batchInput" type="file" accept="application/pdf" multiple style={{ display: "none" }} onChange={function (e) { var fs = Array.from(e.target.files || []); if (fs.length) processBatch(fs); }} />
+              </div>
+            ) : null}
+            {!selectedBatch && batchFiles.length > 0 ? (
+              <div>
+                <div style={{ fontWeight: 700, fontSize: 14, color: "#16273f", marginBottom: 10 }}>Batch Results ({batchFiles.filter(function (e) { return e.status === "done"; }).length}/{batchFiles.length} complete)</div>
+                <div style={{ overflowX: "auto", marginBottom: 16 }}>
+                  <table style={{ width: "100%", borderCollapse: "collapse", fontSize: 13, background: "#fff", borderRadius: 8, overflow: "hidden", border: "1px solid #e2e8f0" }}>
+                    <thead><tr style={{ background: "#16273f" }}>
+                      <th style={{ color: "#fff", padding: "10px 14px", textAlign: "left" }}>File</th>
+                      <th style={{ color: "#fff", padding: "10px 14px", textAlign: "left" }}>Address</th>
+                      <th style={{ color: "#fff", padding: "10px 14px", textAlign: "center" }}>Appraised Value</th>
+                      <th style={{ color: "#fff", padding: "10px 14px", textAlign: "center" }}>Score</th>
+                      <th style={{ color: "#fff", padding: "10px 14px", textAlign: "center" }}>Recommendation</th>
+                      <th style={{ color: "#fff", padding: "10px 14px", textAlign: "center" }}>Flags</th>
+                      <th style={{ color: "#fff", padding: "10px 14px", textAlign: "center" }}></th>
+                    </tr></thead>
+                    <tbody>
+                      {batchFiles.map(function (e, i) {
+                        var recBg = null, recFg = null, recLabel = null;
+                        if (e.status === "done") {
+                          var liveRec = recFromScore(e.result.qualityScore);
+                          var parts = recBadge(liveRec);
+                          recBg = parts[0]; recFg = parts[1]; recLabel = parts[2];
+                        }
+                        return (
+                          <tr key={e.id} style={{ background: i % 2 === 0 ? "#f8fafc" : "#fff", borderBottom: "1px solid #f1f5f9" }}>
+                            <td style={{ padding: "10px 14px", fontWeight: 600, maxWidth: 160, overflow: "hidden", textOverflow: "ellipsis" }}>{e.name}</td>
+                            <td style={{ padding: "10px 14px", color: "#64748b" }}>{e.result && e.result.subject ? e.result.subject.address : (e.status === "error" ? "—" : "...")}</td>
+                            <td style={{ padding: "10px 14px", textAlign: "center", fontWeight: 700 }}>{e.result && e.result.salesComparison ? e.result.salesComparison.appraisedValue : "—"}</td>
+                            <td style={{ padding: "10px 14px", textAlign: "center", fontWeight: 800, color: e.result ? scoreColor(e.result.qualityScore) : "#94a3b8" }}>
+                              {e.status === "done" ? e.result.qualityScore : e.status === "error" ? "—" : <span style={{ fontSize: 11 }}>analyzing…</span>}
+                            </td>
+                            <td style={{ padding: "10px 14px", textAlign: "center" }}>
+                              {e.status === "done" ? <span style={{ background: recBg, color: recFg, padding: "4px 11px", borderRadius: BR, fontWeight: 700, fontSize: 11 }}>{recLabel}</span> : null}
+                              {e.status === "error" ? <span style={{ color: "#dc2626", fontWeight: 600, fontSize: 12 }}>Error</span> : null}
+                              {(e.status === "pending" || e.status === "analyzing") ? <span style={{ color: "#94a3b8", fontSize: 12 }}>—</span> : null}
+                            </td>
+                            <td style={{ padding: "10px 14px", textAlign: "center" }}>{e.status === "done" ? (e.result.flags || []).length : "—"}</td>
+                            <td style={{ padding: "10px 14px", textAlign: "center" }}>
+                              {e.status === "done" ? (
+                                <div style={{ display: "flex", gap: 6, justifyContent: "center" }}>
+                                  <button onClick={function () { setSelectedBatchId(e.id); }} style={{ background: "#16273f", color: "#fff", border: "none", borderRadius: 6, padding: "5px 12px", fontWeight: 600, fontSize: 12, cursor: "pointer" }}>View</button>
+                                  <button onClick={function () { setConfirmDelete({ kind: "batch", id: e.id, name: e.name }); }} title="Delete" style={{ background: "#fff", color: "#b91c1c", border: "1px solid #fecaca", borderRadius: 6, padding: "5px 9px", fontSize: 13, cursor: "pointer" }}>🗑</button>
+                                </div>
+                              ) : null}
+                              {e.status === "error" ? <span title={e.error} style={{ fontSize: 11, color: "#dc2626" }}>⚠️</span> : null}
+                            </td>
+                          </tr>
+                        );
+                      })}
+                    </tbody>
+                  </table>
+                </div>
+                <button onClick={function () { setBatchFiles([]); }} style={{ width: "100%", padding: 10, background: "#fff", border: "1px solid #cbd5e1", borderRadius: 6, cursor: "pointer", fontWeight: 600, color: "#475569", fontSize: 13 }}>Clear Batch</button>
+              </div>
+            ) : null}
+            {selectedBatch ? (function () {
+              var doneList = batchFiles.filter(function (e) { return e.status === "done"; });
+              var idx = doneList.findIndex(function (e) { return e.id === selectedBatchId; });
+              var hasPrev = idx > 0;
+              var hasNext = idx >= 0 && idx < doneList.length - 1;
+              function navBtn(disabled) {
+                return { padding: "8px 16px", borderRadius: 6, border: "1px solid #cbd5e1", background: disabled ? "#f8fafc" : "#fff", color: disabled ? "#cbd5e1" : "#475569", fontWeight: 600, fontSize: 13, cursor: disabled ? "default" : "pointer" };
+              }
+              return (
+                <div>
+                  <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: 16, flexWrap: "wrap", gap: 8 }}>
+                    <button onClick={function () { setSelectedBatchId(null); }} style={{ background: "#fff", border: "1px solid #cbd5e1", borderRadius: 6, padding: "8px 16px", fontWeight: 600, color: "#475569", fontSize: 13, cursor: "pointer" }}>← Back to Batch Results</button>
+                    <div style={{ display: "flex", gap: 8, alignItems: "center" }}>
+                      {idx >= 0 ? <span style={{ fontSize: 12.5, color: "#94a3b8" }}>{idx + 1} of {doneList.length}</span> : null}
+                      <button onClick={function () { if (hasPrev) setSelectedBatchId(doneList[idx - 1].id); }} disabled={!hasPrev} style={navBtn(!hasPrev)}>‹ Previous</button>
+                      <button onClick={function () { if (hasNext) setSelectedBatchId(doneList[idx + 1].id); }} disabled={!hasNext} style={navBtn(!hasNext)}>Next ›</button>
+                    </div>
+                  </div>
+                  <ResultView result={selectedBatch.result} activeTab={activeTab} setActiveTab={setActiveTab} tabs={tabs} />
+                </div>
+              );
+            })() : null}
+          </div>
+        ) : null}
+
+        {mode === "history" ? (
+          <div>
+            {selHistEntry ? (function () {
+              var idx = hPI.findIndex(function (e) { return e.id === selectedHistoryId; });
+              var hasPrev = idx > 0;
+              var hasNext = idx >= 0 && idx < hPI.length - 1;
+              function navBtn(disabled) {
+                return { padding: "8px 16px", borderRadius: 6, border: "1px solid #cbd5e1", background: disabled ? "#f8fafc" : "#fff", color: disabled ? "#cbd5e1" : "#475569", fontWeight: 600, fontSize: 13, cursor: disabled ? "default" : "pointer" };
+              }
+              return (
+                <div>
+                  <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: 16, flexWrap: "wrap", gap: 8 }}>
+                    <button onClick={function () { setSelectedHistoryId(null); }} style={{ background: "#fff", border: "1px solid #cbd5e1", borderRadius: 6, padding: "8px 16px", fontWeight: 600, color: "#475569", fontSize: 13, cursor: "pointer" }}>← Back to History</button>
+                    <div style={{ display: "flex", gap: 8, alignItems: "center" }}>
+                      {idx >= 0 ? <span style={{ fontSize: 12.5, color: "#94a3b8" }}>{idx + 1} of {hPI.length} on this page</span> : null}
+                      <button onClick={function () { if (hasPrev) setSelectedHistoryId(hPI[idx - 1].id); }} disabled={!hasPrev} style={navBtn(!hasPrev)}>‹ Previous</button>
+                      <button onClick={function () { if (hasNext) setSelectedHistoryId(hPI[idx + 1].id); }} disabled={!hasNext} style={navBtn(!hasNext)}>Next ›</button>
+                    </div>
+                  </div>
+                  <div style={{ display: "flex", justifyContent: "flex-end", marginBottom: 16 }}>
+                    {selHistMine ? (
+                      <div style={{ display: "flex", gap: 8, alignItems: "center", flexWrap: "wrap" }}>
+                        <button onClick={function () { toggleFavorite(selHistEntry); }} title={selHistEntry.favorite ? "Remove from favorites" : "Add to favorites"} style={{ background: selHistEntry.favorite ? "#fffbeb" : "#fff", border: "1px solid " + (selHistEntry.favorite ? "#fbbf24" : "#cbd5e1"), borderRadius: 6, padding: "8px 14px", fontWeight: 600, fontSize: 13, cursor: "pointer", color: selHistEntry.favorite ? "#92400e" : "#475569", display: "flex", alignItems: "center", gap: 6 }}>
+                          <span style={{ color: selHistEntry.favorite ? "#f59e0b" : "#cbd5e1" }}>★</span> {selHistEntry.favorite ? "Favorited" : "Add to Favorites"}
+                        </button>
+                        <button onClick={function () { setRequestTarget(selHistEntry); loadRecipients(selHistEntry.id); }} style={{ background: "#fff", color: "#475569", border: "1px solid #cbd5e1", borderRadius: 6, padding: "8px 14px", fontWeight: 600, fontSize: 13, cursor: "pointer" }}>
+                          Manage Access
+                        </button>
+                        <button onClick={function () { setConfirmDelete({ kind: "history", id: selHistEntry.id, name: selHistEntry.name, entry: selHistEntry }); }} style={{ background: "#fef2f2", color: "#b91c1c", border: "1px solid #fecaca", borderRadius: 6, padding: "8px 14px", fontWeight: 600, fontSize: 13, cursor: "pointer" }}>Delete</button>
+                      </div>
+                    ) : null}
+                  </div>
+                  <ResultView result={selHistEntry.result} activeTab={activeTab} setActiveTab={setActiveTab} tabs={tabs} />
+                </div>
+              );
+            })() : (
+              <div>
+                <div style={{ display: "flex", gap: 8, marginBottom: 16, flexWrap: "wrap", alignItems: "center" }}>
+                  <button onClick={function () { setHF("mine"); }} style={{ padding: "7px 16px", borderRadius: 6, border: "1px solid #e2e8f0", cursor: "pointer", fontWeight: 600, fontSize: 13, background: historyFilter === "mine" ? "#16273f" : "#fff", color: historyFilter === "mine" ? "#fff" : "#475569" }}>My Analyses ({historyEntries.length}{favCount > 0 ? (" · ★" + favCount) : ""})</button>
+                  <button onClick={function () { setHF("shared"); }} style={{ padding: "7px 16px", borderRadius: 6, border: "1px solid #e2e8f0", cursor: "pointer", fontWeight: 600, fontSize: 13, background: historyFilter === "shared" ? "#16273f" : "#fff", color: historyFilter === "shared" ? "#fff" : "#475569" }}>Shared With Me ({sharedEntries.length})</button>
+                </div>
+
+                {historyError ? <div style={{ background: "#fef2f2", borderRadius: 8, padding: 14, color: "#b91c1c", marginBottom: 14, fontSize: 13 }}>{historyError}</div> : null}
+
+                <div style={{ display: "flex", gap: 8, marginBottom: 16, flexWrap: "wrap", alignItems: "center" }}>
+                  <select value={historyRecFilter} onChange={function (e) { setHR(e.target.value); }} style={{ padding: "7px 12px", borderRadius: 6, border: "1px solid #e2e8f0", fontSize: 13, background: "#fff", color: "#475569", fontWeight: 600, cursor: "pointer" }}>
+                    <option value="all">All Recommendations</option>
+                    <option value="approve">Looks Good</option>
+                    <option value="review">Worth a Closer Look</option>
+                    <option value="reject">Needs Careful Review</option>
+                  </select>
+                  <button onClick={function () { setFavoritesOnly(!favoritesOnly); setHistoryPage(1); }} style={{ padding: "7px 14px", borderRadius: 6, border: "1px solid " + (favoritesOnly ? "#fbbf24" : "#e2e8f0"), background: favoritesOnly ? "#fffbeb" : "#fff", color: favoritesOnly ? "#92400e" : "#475569", fontWeight: 600, fontSize: 13, cursor: "pointer", display: "flex", alignItems: "center", gap: 6 }}>
+                    <span style={{ color: favoritesOnly ? "#f59e0b" : "#cbd5e1" }}>★</span> Favorites Only
+                  </button>
+                  <div style={{ flex: 1, minWidth: 200, position: "relative" }}>
+                    <input value={historySearch} onChange={function (e) { setHS(e.target.value); }} placeholder="Search by name, address, or city..." style={{ width: "100%", padding: "8px 14px 8px 34px", borderRadius: 6, border: "1px solid #e2e8f0", fontSize: 13, background: "#fff", boxSizing: "border-box" }} />
+                    <span style={{ position: "absolute", left: 12, top: 8, color: "#94a3b8", fontSize: 14 }}>🔍</span>
+                    {historySearch ? <button onClick={function () { setHS(""); }} style={{ position: "absolute", right: 8, top: 6, background: "none", border: "none", color: "#94a3b8", cursor: "pointer", fontSize: 16, padding: "2px 6px" }}>×</button> : null}
+                  </div>
+                  <select value={historyPageSize} onChange={function (e) { setHistoryPageSize(Number(e.target.value)); setHistoryPage(1); }} style={{ padding: "7px 10px", borderRadius: 6, border: "1px solid #e2e8f0", fontSize: 13, background: "#fff", color: "#475569", fontWeight: 600, cursor: "pointer" }}>
+                    <option value={25}>25 / page</option>
+                    <option value={50}>50 / page</option>
+                    <option value={100}>100 / page</option>
+                  </select>
+                </div>
+
+                {visHist.length === 0 ? (
+                  <div style={{ background: "#fff", borderRadius: 8, padding: 40, textAlign: "center", color: "#94a3b8", border: "1px solid #e2e8f0" }}>
+                    {historySearch ? ("No results matching \"" + historySearch + "\".") : historyFilter === "mine" ? "No saved analyses yet. Upload a 1004 form to get started." : "No analyses have been shared with you yet."}
+                  </div>
+                ) : (
+                  <div>
+                    <div style={{ overflowX: "auto" }}>
+                      <table style={{ width: "100%", borderCollapse: "collapse", fontSize: 13, background: "#fff", borderRadius: 8, overflow: "hidden", border: "1px solid #e2e8f0" }}>
+                        <thead><tr style={{ background: "#16273f" }}>
+                          <th style={{ color: "#fff", padding: "10px 14px", textAlign: "center", width: 36 }}></th>
+                          <th style={{ color: "#fff", padding: "10px 14px", textAlign: "left" }}>File</th>
+                          <th style={{ color: "#fff", padding: "10px 14px", textAlign: "left" }}>Address</th>
+                          <th style={{ color: "#fff", padding: "10px 14px", textAlign: "center" }}>Saved</th>
+                          <th style={{ color: "#fff", padding: "10px 14px", textAlign: "center" }}>Score</th>
+                          <th style={{ color: "#fff", padding: "10px 14px", textAlign: "center" }}>Recommendation</th>
+                          <th style={{ color: "#fff", padding: "10px 14px", textAlign: "center" }}></th>
+                        </tr></thead>
+                        <tbody>
+                          {hPI.map(function (e, i) {
+                            var recBg = null, recFg = null, recLabel = null;
+                            var liveRec = e.result ? recFromScore(e.result.qualityScore) : null;
+                            if (liveRec) {
+                              var parts = recBadge(liveRec);
+                              recBg = parts[0]; recFg = parts[1]; recLabel = parts[2];
+                            }
+                            return (
+                              <tr key={e.id} style={{ background: i % 2 === 0 ? "#f8fafc" : "#fff", borderBottom: "1px solid #f1f5f9" }}>
+                                <td style={{ padding: "10px 14px", textAlign: "center" }}>
+                                  {historyFilter === "mine" ? (
+                                    <button onClick={function () { toggleFavorite(e); }} title={e.favorite ? "Remove from favorites" : "Add to favorites"} style={{ background: "none", border: "none", cursor: "pointer", fontSize: 17, color: e.favorite ? "#f59e0b" : "#cbd5e1", padding: 0, lineHeight: 1 }}>★</button>
+                                  ) : (e.favorite ? <span style={{ fontSize: 17, color: "#f59e0b" }}>★</span> : null)}
+                                </td>
+                                <td style={{ padding: "10px 14px", fontWeight: 600, maxWidth: 160, overflow: "hidden", textOverflow: "ellipsis" }}>{e.name}</td>
+                                <td style={{ padding: "10px 14px", color: "#64748b" }}>{e.result && e.result.subject ? e.result.subject.address : "—"}</td>
+                                <td style={{ padding: "10px 14px", textAlign: "center", color: "#64748b", fontSize: 12 }}>{e.savedAt ? new Date(e.savedAt).toLocaleDateString() : "—"}</td>
+                                <td style={{ padding: "10px 14px", textAlign: "center", fontWeight: 800, color: scoreColor(e.result ? e.result.qualityScore : 0) }}>{e.result ? (e.result.qualityScore != null ? e.result.qualityScore : "—") : "—"}</td>
+                                <td style={{ padding: "10px 14px", textAlign: "center" }}>
+                                  {recLabel ? <span style={{ background: recBg, color: recFg, padding: "4px 11px", borderRadius: BR, fontWeight: 700, fontSize: 11 }}>{recLabel}</span> : null}
+                                </td>
+                                <td style={{ padding: "10px 14px", textAlign: "center" }}>
+                                  <div style={{ display: "flex", gap: 6, justifyContent: "center" }}>
+                                    <button onClick={function () { setSelectedHistoryId(e.id); }} style={{ background: "#16273f", color: "#fff", border: "none", borderRadius: 6, padding: "5px 12px", fontWeight: 600, fontSize: 12, cursor: "pointer" }}>View</button>
+                                    {historyFilter === "mine" ? <button onClick={function () { setConfirmDelete({ kind: "history", id: e.id, name: e.name, entry: e }); }} title="Delete" style={{ background: "#fff", color: "#b91c1c", border: "1px solid #fecaca", borderRadius: 6, padding: "5px 9px", fontSize: 13, cursor: "pointer" }}>🗑</button> : null}
+                                    {historyFilter === "mine" ? <button onClick={function () { setRequestTarget(e); loadRecipients(e.id); }} title="Manage who can view this report" style={{ background: "#fff", color: "#0369a1", border: "1px solid #bae6fd", borderRadius: 6, padding: "5px 9px", fontSize: 11, cursor: "pointer" }}>Manage Access</button> : null}
+                                  </div>
+                                </td>
+                              </tr>
+                            );
+                          })}
+                        </tbody>
+                      </table>
+                    </div>
+                    <PaginationBar page={hPC} totalPages={hTP} start={hPS} pageSize={historyPageSize} totalItems={visHist.length} onPage={setHistoryPage} />
+                  </div>
+                )}
+              </div>
+            )}
+          </div>
+        ) : null}
+
+        {mode === "connections" ? <ConnectionsTab apiFetch={apiFetch} /> : null}
+      </div>
+    </div>
+  );
+}
