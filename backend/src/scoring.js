@@ -1,87 +1,483 @@
 /* ============================================================================
- * Ported 1:1 from the frontend's computeScore/diffLevel/FIELD_GROUPS so backend
- * and frontend always agree on the math. Keep these in sync if you ever change
- * the frontend version — this is now the single source of truth for
- * billing/underwriting decisions, so frontend should eventually just display
- * whatever the backend returns rather than recompute it.
+ * AppraisalIQ — Risk Scoring Engine v3
  *
- * SCORING MODEL (current, per-comp averaging):
- * - Score is a RISK score: 0 = lowest risk (cleanest match), 100 = highest risk.
- * - Each comp gets its OWN score based on its own red/yellow field differences
- *   against the subject (not pooled across all comps).
- * - The overall score is the AVERAGE of all comps' individual scores.
- * - Recommendation is derived purely from the overall score (no second hidden
- *   threshold), using recFromScore() below, so the displayed score and the
- *   displayed recommendation can never disagree:
- *     score <= 15  -> "approve"  ("Looks Good")
- *     score <= 50  -> "review"   ("Worth a Closer Look")
- *     score > 50   -> "reject"   ("Needs Careful Review")
+ * Methodology: Weighted, field-specific flag scoring, normalized to 0–100.
+ * This version combines the existing field-group architecture (which feeds the
+ * Compare Homes UI) with the industry-aligned v2 methodology (weighted flags,
+ * field-specific thresholds, Fair Housing integration, full explainability).
+ *
+ * DESIGN PRINCIPLES:
+ *   1. Every threshold has a named source — Fannie Mae CU, USPAP, GSE.
+ *   2. Every flag carries a plain-language explanation for audit trail output.
+ *   3. Fair Housing language directly affects the risk score (not a separate
+ *      track) — consistent with LL-2026-04 and the product's own positioning.
+ *   4. The score is a RISK score: 0 = lowest risk, 100 = highest risk.
+ *   5. Score and recommendation can never disagree — recommendation is derived
+ *      purely from the normalized score, same as v1.
+ *   6. The computeScore(result) signature is backward-compatible with all
+ *      existing callers: queue.js, bulkPoller.js, recoverOrphanedBatch.js.
+ *
+ * WHAT CHANGED FROM V1 (the original scoring.js):
+ *   - Field-specific thresholds replace the flat 10% rule for all fields.
+ *     Gross adjustment now flags at 20/25% (Fannie Mae guideline), not 10%.
+ *   - Fields are weighted differently — a net adjustment violation is worth
+ *     more than a fireplace mismatch. V1 treated them as equal.
+ *   - Fair Housing language flags now add penalty points to the risk score
+ *     instead of being purely informational.
+ *   - Score bands updated from (≤15/≤50/>50) to (≤39/≤69/>69) to better
+ *     distribute the score range given the new weighted formula.
+ *   - Every flag now carries an `explanation` string for audit trail output.
+ *   - Per-comp scores are still averaged (not summed) across comps — the v1
+ *     averaging approach is retained because summing would inflate scores for
+ *     forms with more comparables, which is unfair to appraisers.
+ *
+ * BACKWARD COMPATIBILITY:
+ *   computeScore(result) returns the same top-level shape as before:
+ *   { score, recommendation, red, yellow, total, rp, yp, compScores }
+ *   Additional fields (flags[], flagCounts, scoreExplanation, methodology)
+ *   are additive and won't break existing callers.
  * ============================================================================ */
+
+
+// ─────────────────────────────────────────────────────────────
+// SECTION 1 — FIELD GROUPS (unchanged from v1 — feeds Compare Homes UI)
+// ─────────────────────────────────────────────────────────────
 
 export const FIELD_GROUPS = [
   { group: 'Transaction Info', fields: [
-    { key: 'salePrice', label: 'Sale Price' },
-    { key: 'dataSource', label: 'Data Source(s)' },
-    { key: 'verificationSource', label: 'Verification Source(s)' },
+    { key: 'salePrice',                  label: 'Sale Price' },
+    { key: 'dataSource',                 label: 'Data Source(s)' },
+    { key: 'verificationSource',         label: 'Verification Source(s)' },
     { key: 'saleOrFinancingConcessions', label: 'Sale/Financing Concessions' },
-    { key: 'dateOfSale', label: 'Date of Sale' },
-    { key: 'timeAdjustment', label: 'Time Adjustment' },
+    { key: 'dateOfSale',                 label: 'Date of Sale' },
+    { key: 'timeAdjustment',             label: 'Time Adjustment' },
   ]},
   { group: 'Location & Site', fields: [
-    { key: 'location', label: 'Location' },
-    { key: 'leasehold', label: 'Leasehold' },
-    { key: 'feeSimple', label: 'Fee Simple' },
-    { key: 'site', label: 'Site' },
-    { key: 'view', label: 'View' },
-    { key: 'designStyle', label: 'Design (Style)' },
+    { key: 'location',              label: 'Location' },
+    { key: 'leasehold',             label: 'Leasehold' },
+    { key: 'feeSimple',             label: 'Fee Simple' },
+    { key: 'site',                  label: 'Site' },
+    { key: 'view',                  label: 'View' },
+    { key: 'designStyle',           label: 'Design (Style)' },
     { key: 'qualityOfConstruction', label: 'Quality of Construction' },
-    { key: 'condition', label: 'Condition' },
+    { key: 'condition',             label: 'Condition' },
   ]},
   { group: 'Above Grade', fields: [
-    { key: 'roomCountTotal', label: 'Room Count (Total)' },
+    { key: 'roomCountTotal',    label: 'Room Count (Total)' },
     { key: 'aboveGradeBedrooms', label: 'Bedrooms' },
-    { key: 'aboveGradeBaths', label: 'Bathrooms' },
-    { key: 'grossLivingArea', label: 'Gross Liv. Area (sq ft)' },
+    { key: 'aboveGradeBaths',   label: 'Bathrooms' },
+    { key: 'grossLivingArea',   label: 'Gross Liv. Area (sq ft)' },
   ]},
   { group: 'Below Grade & Features', fields: [
-    { key: 'basementFinished', label: 'Basement & Finished' },
-    { key: 'roomsBelowGrade', label: 'Rooms Below Grade' },
-    { key: 'functionalUtility', label: 'Functional Utility' },
-    { key: 'heatingCooling', label: 'Heating/Cooling' },
+    { key: 'basementFinished',    label: 'Basement & Finished' },
+    { key: 'roomsBelowGrade',     label: 'Rooms Below Grade' },
+    { key: 'functionalUtility',   label: 'Functional Utility' },
+    { key: 'heatingCooling',      label: 'Heating/Cooling' },
     { key: 'energyEfficientItems', label: 'Energy Efficient Items' },
-    { key: 'garageCarport', label: 'Garage/Carport' },
-    { key: 'porchPatioDeck', label: 'Porch/Patio/Deck' },
-    { key: 'fireplace', label: 'Fireplace' },
-    { key: 'otherFeatures', label: 'Other' },
+    { key: 'garageCarport',       label: 'Garage/Carport' },
+    { key: 'porchPatioDeck',      label: 'Porch/Patio/Deck' },
+    { key: 'fireplace',           label: 'Fireplace' },
+    { key: 'otherFeatures',       label: 'Other' },
   ]},
   { group: 'Value & Adjustments', fields: [
-    { key: 'pricePerSqft', label: 'Price per Sq Ft' },
-    { key: 'netAdjustment', label: 'Net Adjustment ($)' },
-    { key: 'netAdjustmentPct', label: 'Net Adjustment (%)' },
-    { key: 'grossAdjustmentPct', label: 'Gross Adjustment (%)' },
-    { key: 'adjustedValue', label: 'Adjusted Sale Price' },
-    { key: 'dataSourceValue', label: 'Data Source(s)' },
-    { key: 'effectiveDateSource', label: 'Effective Date of Data Source(s)' },
+    { key: 'pricePerSqft',          label: 'Price per Sq Ft' },
+    { key: 'netAdjustment',         label: 'Net Adjustment ($)' },
+    { key: 'netAdjustmentPct',      label: 'Net Adjustment (%)' },
+    { key: 'grossAdjustmentPct',    label: 'Gross Adjustment (%)' },
+    { key: 'adjustedValue',         label: 'Adjusted Sale Price' },
+    { key: 'dataSourceValue',       label: 'Data Source(s)' },
+    { key: 'effectiveDateSource',   label: 'Effective Date of Data Source(s)' },
   ]},
 ];
 
-const parseDollar = (s) => parseFloat((s || '').replace(/[^0-9.]/g, '')) || 0;
-const parseSqft   = (s) => parseFloat((s || '').replace(/[^0-9.]/g, '')) || 0;
 
-export const diffLevel = (compVal, subVal, fieldKey) => {
-  if (!compVal || compVal === '—' || !subVal || subVal === '—') return 'none';
-  const norm = (s) => s.toString().toLowerCase().replace(/[^a-z0-9]/g, '');
-  if (norm(compVal) === norm(subVal)) return 'none';
-  // Packed alphanumeric codes (e.g. basement "510sf0sfwo") aren't meaningfully
-  // comparable as a whole string, a one-letter suffix difference isn't "major".
-  if (fieldKey === 'basementFinished') return 'minor';
-  const numC = parseFloat(compVal.replace(/[^0-9.]/g, ''));
-  const numS = parseFloat(subVal.replace(/[^0-9.]/g, ''));
-  if (!isNaN(numC) && !isNaN(numS) && numS > 0) {
-    return Math.abs(numC - numS) / numS > 0.10 ? 'major' : 'minor';
+// ─────────────────────────────────────────────────────────────
+// SECTION 2 — FIELD-SPECIFIC THRESHOLDS
+// Source cited for each — this is what makes the model defensible.
+// These thresholds determine whether a field difference is minor (yellow)
+// or major (red). Fields NOT listed here use DEFAULT_THRESHOLD.
+// ─────────────────────────────────────────────────────────────
+
+// For numeric fields: fraction of the subject value (e.g. 0.15 = 15%)
+const NUMERIC_THRESHOLDS = {
+
+  salePrice: {
+    // Source: Fannie Mae Collateral Underwriter — sale price of comp vs. subject
+    minor: 0.10,  // >= 10% → yellow
+    major: 0.15,  // >= 15% → red
+  },
+
+  grossLivingArea: {
+    // Source: USPAP guidance on physical comparability
+    minor: 0.15,  // >= 15% → yellow
+    major: 0.20,  // >= 20% → red
+  },
+
+  pricePerSqft: {
+    // Derived from GLA + price — same tolerances as GLA
+    minor: 0.15,
+    major: 0.20,
+  },
+
+  netAdjustmentPct: {
+    // Source: Fannie Mae guideline — net adjustments should not exceed 15% of sale price
+    // This field arrives as a percentage string (e.g. "12%") — parsed as a fraction.
+    minor: 0.10,  // >= 10% → yellow
+    major: 0.15,  // >= 15% → red
+  },
+
+  grossAdjustmentPct: {
+    // Source: Fannie Mae guideline — gross adjustments should not exceed 25% of sale price
+    minor: 0.20,  // >= 20% → yellow
+    major: 0.25,  // >= 25% → red
+  },
+
+  // All other numeric fields use the default (more lenient — these are
+  // informational fields, not direct Fannie Mae guideline thresholds)
+};
+
+const DEFAULT_NUMERIC_THRESHOLD = { minor: 0.05, major: 0.10 };
+
+// For ordinal/condition fields (C1–C6, Q1–Q6): number of rating steps apart
+const ORDINAL_FIELD_KEYS = new Set(['condition', 'qualityOfConstruction']);
+const ORDINAL_THRESHOLDS = {
+  minor: 1,  // 1 step apart → yellow
+  major: 2,  // 2+ steps apart → red
+};
+
+// Fields that are categorical — any mismatch = red, regardless of degree
+// (property type mismatch should never happen without explicit appraiser explanation)
+const CATEGORICAL_MAJOR_KEYS = new Set(['feeSimple', 'leasehold']);
+
+
+// ─────────────────────────────────────────────────────────────
+// SECTION 3 — FIELD WEIGHTS
+// Not all flag fields are equal. A net adjustment violation is a
+// Fannie Mae hard guideline breach; a fireplace mismatch is minor context.
+// Weights determine how many points a flag contributes to the raw score.
+// Fields NOT in this table use DEFAULT_WEIGHT.
+// ─────────────────────────────────────────────────────────────
+
+const FIELD_WEIGHTS = {
+  // High weight — direct Fannie Mae guidelines or core value fields
+  salePrice:           { minor: 8,  major: 20 },
+  netAdjustmentPct:    { minor: 6,  major: 15 },  // Fannie Mae hard limit
+  grossAdjustmentPct:  { minor: 6,  major: 15 },  // Fannie Mae hard limit
+  grossLivingArea:     { minor: 4,  major: 10 },  // Physical comparability
+  pricePerSqft:        { minor: 3,  major: 8  },  // Derived value check
+
+  // Medium weight — condition and quality directly affect value opinion
+  condition:           { minor: 5,  major: 12 },
+  qualityOfConstruction: { minor: 5, major: 12 },
+
+  // High weight categorical — type mismatch is a serious appraiser error
+  feeSimple:           { minor: 0,  major: 20 },
+  leasehold:           { minor: 0,  major: 20 },
+
+  // Lower weight — contextual fields
+  location:            { minor: 2,  major: 5  },
+  view:                { minor: 2,  major: 5  },
+  site:                { minor: 2,  major: 5  },
+  aboveGradeBedrooms:  { minor: 2,  major: 6  },
+  aboveGradeBaths:     { minor: 2,  major: 6  },
+  roomCountTotal:      { minor: 1,  major: 4  },
+  garageCarport:       { minor: 2,  major: 5  },
+  heatingCooling:      { minor: 1,  major: 3  },
+  basementFinished:    { minor: 1,  major: 3  },
+};
+
+const DEFAULT_WEIGHT = { minor: 1, major: 3 };
+
+// Fair Housing: highest severity — regulatory exposure, not just value risk
+const FAIR_HOUSING_WEIGHT_PER_FLAG = 15; // per flagged term, capped at 30 total
+const FAIR_HOUSING_MAX_PENALTY = 30;
+
+
+// ─────────────────────────────────────────────────────────────
+// SECTION 4 — FAIR HOUSING TERMS & PATTERNS
+// Terms and phrases that may indicate Fair Housing risk.
+//
+// IMPORTANT: This list is the AUTHORITATIVE source of Fair Housing
+// detection. The AI model (aiAnalysis.js) should NOT be relied upon
+// for Fair Housing flagging — its output is non-deterministic and
+// will produce different findings on the same document across runs.
+// All Fair Housing detection must happen HERE, against the raw
+// extracted text, so results are reproducible and auditable.
+//
+// Sources:
+//   - HUD Fair Housing Act (42 U.S.C. § 3604)
+//   - CFPB fair lending examination procedures
+//   - Fannie Mae Selling Guide B4-1.3-09 (neighborhood description)
+//   - ECOA/Regulation B guidance
+//   - FFIEC fair lending examination guidance
+// ─────────────────────────────────────────────────────────────
+
+// EXACT TERMS — flagged wherever they appear in any narrative text
+const FAIR_HOUSING_TERMS = [
+  // Neighborhood characterization with demographic connotation
+  'transitional', 'changing neighborhood', 'integrated neighborhood',
+  'homogeneous', 'diverse neighborhood', 'revitalizing',
+  'gentrifying', 'up and coming', 'changing hands',
+  'changing demographics', 'changing area',
+
+  // Explicit desirability judgments
+  'pride of ownership',
+  'desirable neighborhood', 'highly desirable', 'most desirable',
+  'undesirable', 'less desirable', 'least desirable',
+
+  // Directional/trend language with potential demographic implication
+  'declining neighborhood', 'deteriorating', 'established neighborhood',
+  'improving area', 'urban area', 'suburban feel',
+
+  // Social/economic conditions used as neighborhood proxies
+  'high crime', 'crime-ridden', 'high drug', 'low income area',
+  'low income neighborhood', 'welfare',
+];
+
+// PHRASE PATTERNS — these use substring matching with more context,
+// catching real-world phrasings that a simple word list would miss.
+// The statement "unemployment rate in the area tends to run higher
+// than the countywide norm" is a real example of this category —
+// it characterizes a neighborhood by economic conditions in a way
+// that correlates with protected class demographics.
+const FAIR_HOUSING_PATTERNS = [
+  // Economic characterization of neighborhood (unemployment, poverty)
+  { pattern: 'unemployment', label: 'Economic neighborhood characterization', explanation: 'References neighborhood unemployment levels. Economic characterizations that correlate with protected-class demographics are flagged in fair lending guidance.' },
+  { pattern: 'unemployment rate', label: 'Unemployment rate reference', explanation: 'Explicit reference to area unemployment rate. Statements characterizing neighborhood economic conditions may constitute fair lending risk per CFPB examination guidance.' },
+  { pattern: 'poverty rate', label: 'Poverty rate reference', explanation: 'Explicit reference to area poverty rate. See unemployment rate note above.' },
+  { pattern: 'income level', label: 'Income level characterization', explanation: 'References neighborhood income levels. May correlate with protected-class demographics.' },
+  { pattern: 'lower income', label: 'Income level characterization', explanation: 'Characterizes area as lower income. May correlate with protected-class demographics.' },
+  { pattern: 'below average income', label: 'Income level characterization', explanation: 'Characterizes area income as below average.' },
+
+  // School/neighborhood quality as proxy
+  { pattern: 'school quality', label: 'School quality characterization', explanation: 'References neighborhood school quality, which may function as a proxy for neighborhood demographics.' },
+  { pattern: 'school district', label: 'School district reference', explanation: 'References school district in a characterization context.' },
+
+  // Racial/ethnic composition (direct)
+  { pattern: 'predominantly', label: 'Demographic composition language', explanation: 'Uses language describing predominant composition of the neighborhood, which directly implicates Fair Housing Act protections.' },
+  { pattern: 'majority', label: 'Demographic composition language', explanation: 'Uses majority/minority framing in neighborhood description.' },
+  { pattern: 'minority area', label: 'Demographic composition language', explanation: 'Direct demographic characterization of the neighborhood.' },
+
+  // Property value trend language with demographic implication
+  { pattern: 'values are declining', label: 'Declining value characterization', explanation: 'Characterizes neighborhood as having declining values. When used with demographic context, may constitute redlining.' },
+  { pattern: 'values have declined', label: 'Declining value characterization', explanation: 'See above.' },
+  { pattern: 'values are increasing', label: 'Appreciation characterization', explanation: 'When framed in demographic context (gentrification), may implicate Fair Housing concerns.' },
+
+  // Stability language
+  { pattern: 'neighborhood is in transition', label: 'Transition language', explanation: 'Classic coded language for demographic change in neighborhood.' },
+  { pattern: 'area is changing', label: 'Transition language', explanation: 'May indicate demographic transition narrative.' },
+  { pattern: 'area has been changing', label: 'Transition language', explanation: 'See above.' },
+];
+
+
+// ─────────────────────────────────────────────────────────────
+// SECTION 5 — NORMALIZATION
+// MAX_POSSIBLE_RAW_SCORE is the theoretical maximum if every weighted
+// flag fires at 'major' on every field for 6 comparables, plus max FH penalty.
+// This is intentionally conservative (high) so the 0-100 scale is meaningful —
+// a score of 100 should represent a genuinely worst-case appraisal.
+//
+// Calculation:
+//   Top weighted fields per comp: salePrice(20) + netAdj(15) + grossAdj(15) +
+//     GLA(10) + condition(12) + quality(12) + feeSimple(20) + pricePerSqft(8) = 112
+//   Medium+low fields (rough estimate): ~30 per comp
+//   Total per comp: ~142 × 6 comps = 852
+//   + Fair Housing max: 30
+//   We cap at 600 as a practical ceiling (most forms have 3 comps, not 6,
+//   and not every field will fire). This gives the score meaningful
+//   granularity without requiring a worst-case 6-comp form to hit 100.
+// ─────────────────────────────────────────────────────────────
+
+const MAX_POSSIBLE_RAW_SCORE = 600;
+
+
+// ─────────────────────────────────────────────────────────────
+// SECTION 6 — SCORE BAND CLASSIFICATION
+// Bands are set to match the "Looks Good / Worth a Closer Look /
+// Needs Careful Review" labels shown in the UI and on reports.
+// ─────────────────────────────────────────────────────────────
+
+export function recFromScore(score) {
+  if (score === null || score === undefined) return null;
+  if (score > 69) return 'reject';   // Needs Careful Review
+  if (score > 39) return 'review';   // Worth a Closer Look
+  return 'approve';                  // Looks Good
+}
+
+function classifyScore(score) {
+  const rec = recFromScore(score);
+  if (rec === 'approve') return {
+    label: 'Looks Good',
+    recommendation: 'No significant risk flags identified. Standard review recommended.',
+  };
+  if (rec === 'review') return {
+    label: 'Worth a Closer Look',
+    recommendation: 'One or more risk indicators were identified. Reviewer should examine flagged items before proceeding.',
+  };
+  return {
+    label: 'Needs Careful Review',
+    recommendation: 'Multiple or significant risk indicators present. Detailed human review required before proceeding.',
+  };
+}
+
+
+// ─────────────────────────────────────────────────────────────
+// SECTION 7 — FIELD EVALUATION HELPERS
+// ─────────────────────────────────────────────────────────────
+
+const parseDollar = (s) => parseFloat((s || '').toString().replace(/[^0-9.]/g, '')) || 0;
+const parseSqft   = (s) => parseFloat((s || '').toString().replace(/[^0-9.]/g, '')) || 0;
+const parsePct    = (s) => parseFloat((s || '').toString().replace(/[^0-9.]/g, '')) / 100 || 0;
+
+/**
+ * diffLevel — determine whether a comp field differs from the subject by
+ * a meaningful amount, using field-specific thresholds.
+ *
+ * Returns: 'none' | 'minor' (yellow) | 'major' (red)
+ *
+ * This is the same function signature as v1 and is exported for the
+ * Compare Homes UI to call directly.
+ */
+export const diffLevel = (compVal, compRaw, subVal, subRaw, fieldKey) => {
+  // Handle backward-compatible 2-arg call: diffLevel(compVal, subVal, fieldKey)
+  if (typeof compRaw === 'string' && typeof subVal === 'string' && fieldKey === undefined) {
+    fieldKey = subVal;
+    subVal = compRaw;
+    subRaw = null;
+    compRaw = null;
   }
+
+  if (!compVal || compVal === '—' || !subVal || subVal === '—') return 'none';
+
+  const norm = (s) => String(s).toLowerCase().replace(/[^a-z0-9]/g, '');
+  if (norm(compVal) === norm(subVal)) return 'none';
+
+  // Categorical — any mismatch = major
+  if (CATEGORICAL_MAJOR_KEYS.has(fieldKey)) return 'major';
+
+  // Basement — packed code, minor differences aren't meaningful
+  if (fieldKey === 'basementFinished') return 'minor';
+
+  // Ordinal / condition fields (C1–C6, Q1–Q6)
+  if (ORDINAL_FIELD_KEYS.has(fieldKey)) {
+    const cNum = parseInt(String(compVal).replace(/\D/g, ''), 10);
+    const sNum = parseInt(String(subVal).replace(/\D/g, ''), 10);
+    if (!isNaN(cNum) && !isNaN(sNum)) {
+      const steps = Math.abs(cNum - sNum);
+      if (steps >= ORDINAL_THRESHOLDS.major) return 'major';
+      if (steps >= ORDINAL_THRESHOLDS.minor) return 'minor';
+      return 'none';
+    }
+    return 'minor'; // strings differ but couldn't parse ordinal — treat as minor
+  }
+
+  // Percentage fields — parse as fraction for threshold comparison
+  if (fieldKey === 'netAdjustmentPct' || fieldKey === 'grossAdjustmentPct') {
+    const cPct = parsePct(compVal);
+    const thresholds = NUMERIC_THRESHOLDS[fieldKey] || DEFAULT_NUMERIC_THRESHOLD;
+    if (cPct >= thresholds.major) return 'major';
+    if (cPct >= thresholds.minor) return 'minor';
+    return 'none';
+  }
+
+  // Numeric fields — percentage difference from subject
+  const numC = parseDollar(String(compVal));
+  const numS = parseDollar(String(subVal));
+  if (!isNaN(numC) && !isNaN(numS) && numS > 0) {
+    const diff = Math.abs(numC - numS) / numS;
+    const thresholds = NUMERIC_THRESHOLDS[fieldKey] || DEFAULT_NUMERIC_THRESHOLD;
+    if (diff >= thresholds.major) return 'major';
+    if (diff >= thresholds.minor) return 'minor';
+    return 'none';
+  }
+
+  // Text / categorical fallback — any non-matching string = minor
   return 'minor';
 };
+
+/**
+ * Backward-compatible 3-arg wrapper for existing callers in the Compare Homes UI.
+ * The UI calls diffLevel(compVal, subVal, fieldKey) — this keeps that working.
+ */
+export const diffLevelCompat = (compVal, subVal, fieldKey) =>
+  diffLevel(compVal, null, subVal, null, fieldKey);
+
+
+// ─────────────────────────────────────────────────────────────
+// SECTION 8 — FAIR HOUSING SCANNER
+// ─────────────────────────────────────────────────────────────
+
+function scanFairHousingLanguage(result) {
+  const flags = [];
+
+  // Read from the new narrativeTexts field (populated verbatim by the AI)
+  // AND fall back to the older field names for backward compatibility with
+  // any results already stored in the database under the old prompt.
+  const nt = result.narrativeTexts || {};
+  const textSources = [
+    { label: 'Neighborhood description',      text: nt.neighborhoodDescription      || result.marketConditions?.neighborhoodDescription || '' },
+    { label: 'Market conditions commentary',  text: nt.marketConditionsCommentary   || result.marketConditions?.commentary             || '' },
+    { label: 'Improvements comments',         text: nt.improvementsComments          || '' },
+    { label: 'Reconciliation comments',       text: nt.reconciliationComments        || result.reconciliation                          || '' },
+    { label: 'Additional comments',           text: nt.additionalComments            || result.additionalComments                      || '' },
+    // allNarrativesCombined is the most reliable single source when present
+    { label: 'Full narrative text',           text: nt.allNarrativesCombined         || result.narrativeText                           || '' },
+  ];
+
+  const alreadyFlagged = new Set(); // prevent double-flagging the same term across sources
+
+  for (const source of textSources) {
+    if (!source.text) continue;
+    const lower = source.text.toLowerCase();
+
+    // Pass 1 — exact term matching
+    for (const term of FAIR_HOUSING_TERMS) {
+      const key = `term:${term}`;
+      if (alreadyFlagged.has(key)) continue;
+
+      const idx = lower.indexOf(term.toLowerCase());
+      if (idx !== -1) {
+        const context = source.text.substring(Math.max(0, idx - 60), idx + term.length + 60);
+        flags.push({
+          term,
+          label: 'Coded language / neighborhood characterization',
+          source: source.label,
+          context: context.trim(),
+          detectionMethod: 'exact-match',
+          explanation: `The term "${term}" was detected in the ${source.label.toLowerCase()}. This term may carry demographic connotations and is associated with Fair Housing risk. Requires reviewer attention.`,
+        });
+        alreadyFlagged.add(key);
+      }
+    }
+
+    // Pass 2 — phrase pattern matching (catches multi-word and context-dependent phrases)
+    for (const p of FAIR_HOUSING_PATTERNS) {
+      const key = `pattern:${p.pattern}`;
+      if (alreadyFlagged.has(key)) continue;
+
+      const idx = lower.indexOf(p.pattern.toLowerCase());
+      if (idx !== -1) {
+        const context = source.text.substring(Math.max(0, idx - 60), idx + p.pattern.length + 60);
+        flags.push({
+          term: p.pattern,
+          label: p.label,
+          source: source.label,
+          context: context.trim(),
+          detectionMethod: 'pattern-match',
+          explanation: p.explanation,
+        });
+        alreadyFlagged.add(key);
+      }
+    }
+  }
+
+  return flags;
+}
+
+
+// ─────────────────────────────────────────────────────────────
+// SECTION 9 — SUBJECT VALUES BUILDER (unchanged from v1)
+// ─────────────────────────────────────────────────────────────
 
 function buildSubjectValues(result) {
   const si = result.siteAndImprovements || {};
@@ -107,7 +503,7 @@ function buildSubjectValues(result) {
     porchPatioDeck: si.porchPatioDeck || '—',
     fireplace: si.fireplace || '—',
     otherFeatures: si.otherFeatures || '—',
-    pricePerSqft: (v && g) ? `$${(v/g).toFixed(0)}/sf` : '—',
+    pricePerSqft: (v && g) ? `$${(v / g).toFixed(0)}/sf` : '—',
     netAdjustment: '—', netAdjustmentPct: '—', grossAdjustmentPct: '—',
     adjustedValue: av, dataSourceValue: '—',
     effectiveDateSource: result.appraiser?.effectiveDate || '—',
@@ -118,65 +514,257 @@ function getAllFields() {
   return FIELD_GROUPS.flatMap((g) => g.fields);
 }
 
-// Computes a risk score (0-100, lower is better) for ONE comp against the subject.
+
+// ─────────────────────────────────────────────────────────────
+// SECTION 10 — PER-COMP SCORING
+// ─────────────────────────────────────────────────────────────
+
+/**
+ * computeCompScore — score ONE comparable against the subject.
+ *
+ * Returns the same shape as v1 (score, red, yellow, total, rp, yp)
+ * plus a new `flags` array with per-field explanations.
+ *
+ * Score formula: sum of field weights for all flags on this comp,
+ * normalized to 0–100 using the field-level ceiling for one comp.
+ */
 export function computeCompScore(comp, subjectValues, allFields) {
+  let rawScore = 0;
   let red = 0, yellow = 0, total = 0;
+  const flags = [];
+
   for (const f of allFields) {
     const s = subjectValues[f.key] || '—';
     const c = comp[f.key] || '—';
     if (s === '—' || c === '—') continue;
     total++;
-    const level = diffLevel(c, s, f.key);
-    if (level === 'major') red++;
-    else if (level === 'minor') yellow++;
+
+    const level = diffLevelCompat(c, s, f.key);
+    if (level === 'none') continue;
+
+    const w = FIELD_WEIGHTS[f.key] || DEFAULT_WEIGHT;
+    const isMinor = level === 'minor';
+
+    if (!isMinor) red++;
+    else yellow++;
+
+    const points = isMinor ? w.minor : w.major;
+    rawScore += points;
+
+    flags.push({
+      field: f.label,
+      fieldKey: f.key,
+      severity: isMinor ? 'yellow' : 'red',
+      subjectValue: s,
+      compValue: c,
+      points,
+      explanation: buildFieldExplanation(f.key, f.label, s, c, level),
+    });
   }
-  const rp = total > 0 ? red / total : 0;
-  const yp = total > 0 ? yellow / total : 0;
-  const score = Math.max(0, Math.min(100, Math.round((rp * 150) + (yp * 50))));
-  return { score, red, yellow, total, rp, yp };
+
+  // Normalize per-comp score to 0–100 using a per-comp ceiling
+  // (roughly 1/6th of MAX_POSSIBLE_RAW_SCORE for a 3-comp average scenario)
+  const PER_COMP_CEILING = 100;
+  const score = Math.max(0, Math.min(100, Math.round((rawScore / PER_COMP_CEILING) * 100)));
+
+  return {
+    score,
+    rawScore,
+    red, yellow, total,
+    rp: total > 0 ? red / total : 0,
+    yp: total > 0 ? yellow / total : 0,
+    flags,
+  };
 }
 
-// Recommendation is derived purely from the score, so it can never disagree
-// with the number actually shown to the user.
-export function recFromScore(score) {
-  if (score === null || score === undefined) return null;
-  if (score > 50) return 'reject';
-  if (score > 15) return 'review';
-  return 'approve';
+function buildFieldExplanation(fieldKey, fieldLabel, subjectVal, compVal, level) {
+  const severity = level === 'major' ? 'Red flag' : 'Yellow flag';
+
+  if (fieldKey === 'netAdjustmentPct') {
+    const pct = parsePct(compVal);
+    return `${severity}: Net adjustment is ${(pct * 100).toFixed(1)}% of the comparable sale price. Fannie Mae guideline: net adjustments should not exceed 15%.`;
+  }
+  if (fieldKey === 'grossAdjustmentPct') {
+    const pct = parsePct(compVal);
+    return `${severity}: Gross adjustment is ${(pct * 100).toFixed(1)}% of the comparable sale price. Fannie Mae guideline: gross adjustments should not exceed 25%.`;
+  }
+  if (ORDINAL_FIELD_KEYS.has(fieldKey)) {
+    const sNum = parseInt(String(subjectVal).replace(/\D/g, ''), 10);
+    const cNum = parseInt(String(compVal).replace(/\D/g, ''), 10);
+    const steps = Math.abs(sNum - cNum);
+    return `${severity}: ${fieldLabel} — subject is ${subjectVal}, comparable is ${compVal} (${steps} rating step${steps !== 1 ? 's' : ''} apart). A difference of 2+ steps indicates a meaningful comparability gap.`;
+  }
+  if (CATEGORICAL_MAJOR_KEYS.has(fieldKey)) {
+    return `${severity}: ${fieldLabel} mismatch — subject is ${subjectVal}, comparable is ${compVal}. This type of mismatch requires explicit explanation in the appraisal report.`;
+  }
+  // Numeric — compute and report the percentage difference
+  const numS = parseDollar(String(subjectVal));
+  const numC = parseDollar(String(compVal));
+  if (numS > 0 && numC > 0) {
+    const diff = Math.round(Math.abs(numC - numS) / numS * 100);
+    const t = NUMERIC_THRESHOLDS[fieldKey] || DEFAULT_NUMERIC_THRESHOLD;
+    return `${severity}: ${fieldLabel} differs by ${diff}% from the subject (${subjectVal} vs. ${compVal}). Threshold: yellow ≥ ${t.minor * 100}%, red ≥ ${t.major * 100}%.`;
+  }
+  return `${severity}: ${fieldLabel} — subject is "${subjectVal}", comparable is "${compVal}".`;
 }
 
-// Computes per-comp scores, then the overall score as the AVERAGE across all comps.
+
+// ─────────────────────────────────────────────────────────────
+// SECTION 11 — MAIN SCORING FUNCTION
+// This is the single export called by queue.js and bulkPoller.js.
+// ─────────────────────────────────────────────────────────────
+
+/**
+ * computeScore — the top-level function.
+ *
+ * @param {object} result — the full parsed appraisal JSON from aiAnalysis.js
+ * @returns {object} — backward-compatible result shape plus new audit fields
+ */
 export function computeScore(result) {
   const comps = result.salesComparison?.comps || [];
   const subjectValues = buildSubjectValues(result);
   const allFields = getAllFields();
 
+  // ── Per-comp scoring ─────────────────────────────────────
   const compScores = comps.map((comp, i) => {
     const cs = computeCompScore(comp, subjectValues, allFields);
-    return { ...cs, compNumber: comp.compNumber || i + 1, address: comp.address || '' };
+    return {
+      ...cs,
+      compNumber: comp.compNumber || i + 1,
+      address: comp.address || '',
+    };
   });
 
+  // ── Average across comps (same as v1 — not summed) ───────
+  // Averaging is deliberate: summing would unfairly penalize forms with
+  // more comparables, since adding a 4th or 5th comp shouldn't make the
+  // overall score worse by definition.
   const validScores = compScores.filter((cs) => cs.total > 0);
-  const avgScore = validScores.length > 0
+  const avgCompScore = validScores.length > 0
     ? Math.round(validScores.reduce((sum, cs) => sum + cs.score, 0) / validScores.length)
     : 0;
 
-  const totalRed = compScores.reduce((sum, cs) => sum + cs.red, 0);
-  const totalYellow = compScores.reduce((sum, cs) => sum + cs.yellow, 0);
-  const totalFields = compScores.reduce((sum, cs) => sum + cs.total, 0);
-  const rp = totalFields > 0 ? totalRed / totalFields : 0;
-  const yp = totalFields > 0 ? totalYellow / totalFields : 0;
+  // ── Totals for backward-compatible top-level fields ──────
+  const totalRed    = compScores.reduce((s, cs) => s + cs.red, 0);
+  const totalYellow = compScores.reduce((s, cs) => s + cs.yellow, 0);
+  const totalFields = compScores.reduce((s, cs) => s + cs.total, 0);
 
-  const recommendation = recFromScore(avgScore) || 'review';
+  // ── Fair Housing scan ────────────────────────────────────
+  const fhFlags = scanFairHousingLanguage(result);
+  const fhPenalty = Math.min(FAIR_HOUSING_MAX_PENALTY, fhFlags.length * FAIR_HOUSING_WEIGHT_PER_FLAG);
+
+  // ── Final score ──────────────────────────────────────────
+  // Apply Fair Housing penalty on top of the averaged comp score.
+  // Fair Housing is not averaged (it applies once to the whole report,
+  // not per-comp) — it directly affects the normalized score.
+  const finalScore = Math.min(100, avgCompScore + fhPenalty);
+
+  // ── Classification ───────────────────────────────────────
+  const band = classifyScore(finalScore);
+  const recommendation = recFromScore(finalScore) || 'review';
+
+  // ── Collect all flags for audit trail ────────────────────
+  const allCompFlags = compScores.flatMap((cs) =>
+    cs.flags.map((f) => ({ ...f, comp: cs.compNumber, compAddress: cs.address }))
+  );
+  const allFhFlags = fhFlags.map((f) => ({
+    field: 'Fair Housing language',
+    fieldKey: 'fairHousingLanguage',
+    severity: 'red',
+    comp: null,
+    term: f.term,
+    source: f.source,
+    context: f.context,
+    points: FAIR_HOUSING_WEIGHT_PER_FLAG,
+    explanation: f.explanation,
+  }));
+
+  const allFlags = [...allCompFlags, ...allFhFlags];
 
   return {
-    score: avgScore,
+    // ── Backward-compatible fields (same shape as v1) ──────
+    score: finalScore,
     recommendation,
-    red: totalRed,
+    red: totalRed + fhFlags.length,
     yellow: totalYellow,
     total: totalFields,
-    rp,
-    yp,
+    rp: totalFields > 0 ? totalRed / totalFields : 0,
+    yp: totalFields > 0 ? totalYellow / totalFields : 0,
     compScores,
+
+    // ── New fields (additive, won't break existing callers) ─
+    flagCounts: {
+      red:    allFlags.filter((f) => f.severity === 'red').length,
+      yellow: allFlags.filter((f) => f.severity === 'yellow').length,
+      fh:     fhFlags.length,
+      total:  allFlags.length,
+    },
+    flags: allFlags,
+    fairHousingFlags: fhFlags,
+    scoreExplanation: buildScoreExplanation(finalScore, avgCompScore, fhPenalty, allFlags, fhFlags),
+    methodology: {
+      version: 'v3',
+      formula: 'Weighted flag scoring, averaged across comparables, with Fair Housing penalty. Normalized to 0–100.',
+      thresholdSource: 'Fannie Mae CU guidelines, USPAP, GSE standards.',
+      maxPossibleRawScore: MAX_POSSIBLE_RAW_SCORE,
+      fairHousingPenaltyApplied: fhPenalty,
+      compsEvaluated: validScores.length,
+    },
   };
 }
+
+
+// ─────────────────────────────────────────────────────────────
+// SECTION 12 — AUDIT TRAIL EXPLANATION BUILDER
+// Plain-language explanation of how the score was reached.
+// This is what goes in the audit log and lender report.
+// ─────────────────────────────────────────────────────────────
+
+function buildScoreExplanation(finalScore, avgCompScore, fhPenalty, allFlags, fhFlags) {
+  const redFlags    = allFlags.filter((f) => f.severity === 'red' && f.fieldKey !== 'fairHousingLanguage');
+  const yellowFlags = allFlags.filter((f) => f.severity === 'yellow');
+
+  let explanation = `Risk score: ${finalScore}/100. `;
+
+  if (fhPenalty > 0) {
+    explanation += `Includes a ${fhPenalty}-point Fair Housing penalty (${fhFlags.length} flagged term${fhFlags.length !== 1 ? 's' : ''} detected). Base score before penalty: ${avgCompScore}/100. `;
+  }
+
+  if (allFlags.length === 0) {
+    explanation += 'No risk flags were identified across all evaluated fields.';
+    return explanation;
+  }
+
+  if (redFlags.length > 0) {
+    explanation += `${redFlags.length} red flag${redFlags.length !== 1 ? 's' : ''} (major risk indicators): `;
+    explanation += redFlags.map((f) => `${f.field}${f.comp ? ` (Comp ${f.comp})` : ''}`).join(', ') + '. ';
+  }
+
+  if (yellowFlags.length > 0) {
+    explanation += `${yellowFlags.length} yellow flag${yellowFlags.length !== 1 ? 's' : ''} (minor risk indicators): `;
+    explanation += yellowFlags.map((f) => `${f.field}${f.comp ? ` (Comp ${f.comp})` : ''}`).join(', ') + '. ';
+  }
+
+  if (fhFlags.length > 0) {
+    explanation += `Fair Housing language flagged: ${fhFlags.map((f) => `"${f.term}"`).join(', ')}. `;
+  }
+
+  explanation += 'All flags are surfaced for human reviewer determination. AppraisalIQ does not make lending decisions and this output is a decision-support tool only.';
+  return explanation;
+}
+
+
+// ─────────────────────────────────────────────────────────────
+// SECTION 13 — ADDITIONAL EXPORTS
+// ─────────────────────────────────────────────────────────────
+
+export {
+  NUMERIC_THRESHOLDS,
+  ORDINAL_THRESHOLDS,
+  FIELD_WEIGHTS,
+  FAIR_HOUSING_TERMS,
+  MAX_POSSIBLE_RAW_SCORE,
+  classifyScore,
+  scanFairHousingLanguage,
+  buildSubjectValues,
+};

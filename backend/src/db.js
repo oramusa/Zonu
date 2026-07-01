@@ -306,3 +306,470 @@ export async function updateOrgName(userId, orgName) {
 }
 
 
+
+export async function createTeam(ownerId, name) {
+  const trimmed = (name || '').trim();
+  if (!trimmed) throw new Error('Team name is required.');
+  const { rows } = await pool.query(
+    `INSERT INTO teams (name, owner_id) VALUES ($1, $2) RETURNING id, name, owner_id, created_at`,
+    [trimmed, ownerId]
+  );
+  await pool.query(
+    `INSERT INTO team_members (team_id, user_id) VALUES ($1, $2) ON CONFLICT DO NOTHING`,
+    [rows[0].id, ownerId]
+  );
+  return rows[0];
+}
+
+export async function renameTeam(teamId, ownerId, name) {
+  const trimmed = (name || '').trim();
+  if (!trimmed) throw new Error('Team name is required.');
+  const { rows } = await pool.query(
+    `UPDATE teams SET name = $1 WHERE id = $2 AND owner_id = $3 RETURNING id, name, owner_id, created_at`,
+    [trimmed, teamId, ownerId]
+  );
+  if (rows.length === 0) throw new Error('Team not found or you are not the owner.');
+  return rows[0];
+}
+
+export async function deleteTeam(teamId, ownerId) {
+  const { rows } = await pool.query(
+    `DELETE FROM teams WHERE id = $1 AND owner_id = $2 RETURNING id`,
+    [teamId, ownerId]
+  );
+  if (rows.length === 0) throw new Error('Team not found or you are not the owner.');
+  return rows[0];
+}
+
+export async function listMyTeams(userId) {
+  const { rows: teams } = await pool.query(
+    `SELECT DISTINCT t.id, t.name, t.owner_id, t.created_at, (t.owner_id = $1) AS is_owner
+     FROM teams t
+     LEFT JOIN team_members tm ON tm.team_id = t.id
+     WHERE t.owner_id = $1 OR tm.user_id = $1
+     ORDER BY t.created_at ASC`,
+    [userId]
+  );
+
+  for (const team of teams) {
+    const { rows: members } = await pool.query(
+      `SELECT u.id, u.email, u.org_name
+       FROM team_members tm
+       JOIN users u ON u.id = tm.user_id
+       WHERE tm.team_id = $1
+       ORDER BY u.email`,
+      [team.id]
+    );
+    team.members = members;
+  }
+  return teams;
+}
+
+async function assertOwnsTeam(teamId, ownerId) {
+  const { rows } = await pool.query(`SELECT id FROM teams WHERE id = $1 AND owner_id = $2`, [teamId, ownerId]);
+  if (rows.length === 0) throw new Error('Team not found or you are not the owner.');
+}
+
+export async function addTeamMember(teamId, ownerId, email) {
+  await assertOwnsTeam(teamId, ownerId);
+  const target = await findUserByEmail(email);
+  if (!target) throw new Error('No account found with that email.');
+  await pool.query(
+    `INSERT INTO team_members (team_id, user_id) VALUES ($1, $2) ON CONFLICT DO NOTHING`,
+    [teamId, target.id]
+  );
+  return { id: target.id, email: target.email, org_name: target.org_name };
+}
+
+export async function removeTeamMember(teamId, ownerId, memberUserId) {
+  await assertOwnsTeam(teamId, ownerId);
+  if (memberUserId === ownerId) throw new Error('The owner cannot be removed from their own team.');
+  const { rows } = await pool.query(
+    `DELETE FROM team_members WHERE team_id = $1 AND user_id = $2 RETURNING user_id`,
+    [teamId, memberUserId]
+  );
+  if (rows.length === 0) throw new Error('That person is not a member of this team.');
+  return rows[0];
+}
+
+export async function moveTeamMember(fromTeamId, toTeamId, ownerId, memberUserId) {
+  await assertOwnsTeam(fromTeamId, ownerId);
+  await assertOwnsTeam(toTeamId, ownerId);
+  if (memberUserId === ownerId) throw new Error('The owner cannot be moved out of their own team.');
+
+  const client = await pool.connect();
+  try {
+    await client.query('BEGIN');
+    const removed = await client.query(
+      `DELETE FROM team_members WHERE team_id = $1 AND user_id = $2 RETURNING user_id`,
+      [fromTeamId, memberUserId]
+    );
+    if (removed.rows.length === 0) {
+      throw new Error('That person is not a member of the source team.');
+    }
+    await client.query(
+      `INSERT INTO team_members (team_id, user_id) VALUES ($1, $2) ON CONFLICT DO NOTHING`,
+      [toTeamId, memberUserId]
+    );
+    await client.query('COMMIT');
+  } catch (err) {
+    await client.query('ROLLBACK');
+    throw err;
+  } finally {
+    client.release();
+  }
+  return { ok: true };
+}
+
+export async function createBulkJob(ownerId, totalFiles) {
+  const { rows } = await pool.query(
+    `INSERT INTO bulk_jobs (owner_id, status, total_files) VALUES ($1, 'processing', $2) RETURNING id`,
+    [ownerId, totalFiles]
+  );
+  return rows[0].id;
+}
+
+export async function addBulkJobItem(bulkJobId, fileName, anthropicBatchId, anthropicCustomId, analysisId) {
+  await pool.query(
+    `INSERT INTO bulk_job_items (bulk_job_id, file_name, anthropic_batch_id, anthropic_custom_id, analysis_id)
+     VALUES ($1, $2, $3, $4, $5)`,
+    [bulkJobId, fileName, anthropicBatchId, anthropicCustomId, analysisId]
+  );
+}
+
+export async function listPendingBatchIds() {
+  const { rows } = await pool.query(
+    `SELECT DISTINCT anthropic_batch_id FROM bulk_job_items WHERE status = 'pending'`
+  );
+  return rows.map((r) => r.anthropic_batch_id);
+}
+
+export async function getBulkJobItemByCustomId(anthropicBatchId, anthropicCustomId) {
+  const { rows } = await pool.query(
+    `SELECT * FROM bulk_job_items WHERE anthropic_batch_id = $1 AND anthropic_custom_id = $2`,
+    [anthropicBatchId, anthropicCustomId]
+  );
+  return rows[0] || null;
+}
+
+export async function markBulkItemDone(itemId) {
+  await pool.query(`UPDATE bulk_job_items SET status = 'done' WHERE id = $1`, [itemId]);
+}
+
+export async function markBulkItemError(itemId, errorMessage) {
+  await pool.query(`UPDATE bulk_job_items SET status = 'error', error_message = $1 WHERE id = $2`, [errorMessage, itemId]);
+}
+
+export async function refreshBulkJobStatus(bulkJobId) {
+  const { rows } = await pool.query(
+    `SELECT
+       COUNT(*) FILTER (WHERE status = 'done') AS completed,
+       COUNT(*) FILTER (WHERE status = 'error') AS failed,
+       COUNT(*) FILTER (WHERE status = 'pending') AS pending
+     FROM bulk_job_items WHERE bulk_job_id = $1`,
+    [bulkJobId]
+  );
+  const { completed, failed, pending } = rows[0];
+  const isDone = Number(pending) === 0;
+  await pool.query(
+    `UPDATE bulk_jobs
+     SET completed_files = $1, failed_files = $2,
+         status = CASE WHEN $3 THEN 'completed' ELSE status END,
+         completed_at = CASE WHEN $3 THEN now() ELSE completed_at END
+     WHERE id = $4`,
+    [completed, failed, isDone, bulkJobId]
+  );
+}
+
+const PLAN_SEAT_DEFAULTS = { individual: 1, team: 5, enterprise: 0 };
+
+export async function createIndividualAccountForUser(userId) {
+  const { rows } = await pool.query(
+    `INSERT INTO accounts (plan, owner_id, seat_limit) VALUES ('individual', $1, 1) RETURNING id, plan, owner_id, seat_limit, status`,
+    [userId]
+  );
+  await pool.query(
+    `INSERT INTO account_members (account_id, user_id, role) VALUES ($1, $2, 'owner')`,
+    [rows[0].id, userId]
+  );
+  return rows[0];
+}
+
+export async function getAccountForUser(userId) {
+  const { rows } = await pool.query(
+    `SELECT a.id, a.plan, a.owner_id, a.seat_limit, a.status, a.created_at, a.billing_type, a.custom_price_cents, a.contract_start_date, a.contract_end_date, a.billing_contact_email, a.payment_terms, a.contract_notes,
+            am.role AS my_role
+     FROM account_members am
+     JOIN accounts a ON a.id = am.account_id
+     WHERE am.user_id = $1`,
+    [userId]
+  );
+  return rows[0] || null;
+}
+
+export async function listAccountMembers(accountId) {
+  const { rows } = await pool.query(
+    `SELECT u.id, u.email, u.org_name, am.role, am.added_at
+     FROM account_members am
+     JOIN users u ON u.id = am.user_id
+     WHERE am.account_id = $1
+     ORDER BY am.role = 'owner' DESC, u.email`,
+    [accountId]
+  );
+  return rows;
+}
+
+async function assertAccountOwner(accountId, userId) {
+  const { rows } = await pool.query(
+    `SELECT id FROM accounts WHERE id = $1 AND owner_id = $2`,
+    [accountId, userId]
+  );
+  if (rows.length === 0) throw new Error('Account not found or you are not the owner.');
+}
+
+export async function upgradeToTeamPlan(userId, seatLimit = PLAN_SEAT_DEFAULTS.team) {
+  const account = await getAccountForUser(userId);
+  if (!account) throw new Error('No account found for this user.');
+  if (account.owner_id !== userId) throw new Error('Only the account owner can change the plan.');
+
+  const { rows } = await pool.query(
+    `UPDATE accounts SET plan = 'team', seat_limit = $1, updated_at = now() WHERE id = $2 RETURNING id, plan, owner_id, seat_limit, status`,
+    [seatLimit, account.id]
+  );
+  return rows[0];
+}
+
+export async function addAccountMember(accountId, ownerId, email, role = 'member') {
+  await assertAccountOwner(accountId, ownerId);
+  const target = await findUserByEmail(email);
+  if (!target) throw new Error('No account found with that email.');
+
+  const existing = await getAccountForUser(target.id);
+  if (existing) throw new Error('That person already belongs to an account. They must leave it first.');
+
+  await pool.query(
+    `INSERT INTO account_members (account_id, user_id, role) VALUES ($1, $2, $3)`,
+    [accountId, target.id, role]
+  );
+  return { id: target.id, email: target.email, role };
+}
+
+export async function removeAccountMember(accountId, ownerId, memberUserId) {
+  await assertAccountOwner(accountId, ownerId);
+  if (memberUserId === ownerId) throw new Error('The owner cannot be removed from their own account.');
+
+  const { rows } = await pool.query(
+    `DELETE FROM account_members WHERE account_id = $1 AND user_id = $2 RETURNING user_id`,
+    [accountId, memberUserId]
+  );
+  if (rows.length === 0) throw new Error('That person is not a member of this account.');
+
+  await createIndividualAccountForUser(memberUserId);
+  return rows[0];
+}
+
+export async function createEnterpriseAccount(ownerId, opts) {
+  const {
+    seatLimit, customPriceCents, contractStartDate, contractEndDate,
+    billingContactEmail, paymentTerms, contractNotes,
+  } = opts;
+
+  await pool.query(`DELETE FROM account_members WHERE user_id = $1`, [ownerId]);
+
+  const { rows } = await pool.query(
+    `INSERT INTO accounts
+       (plan, owner_id, seat_limit, billing_type, custom_price_cents,
+        contract_start_date, contract_end_date, billing_contact_email,
+        payment_terms, contract_notes)
+     VALUES ('enterprise', $1, $2, 'invoiced', $3, $4, $5, $6, $7, $8)
+     RETURNING *`,
+    [ownerId, seatLimit, customPriceCents || null, contractStartDate || null,
+     contractEndDate || null, billingContactEmail || null, paymentTerms || null,
+     contractNotes || null]
+  );
+
+  await pool.query(
+    `INSERT INTO account_members (account_id, user_id, role) VALUES ($1, $2, 'owner')`,
+    [rows[0].id, ownerId]
+  );
+
+  return rows[0];
+}
+
+export async function updateEnterpriseContract(accountId, opts) {
+  const {
+    seatLimit, customPriceCents, contractStartDate, contractEndDate,
+    billingContactEmail, paymentTerms, contractNotes,
+  } = opts;
+
+  const { rows } = await pool.query(
+    `UPDATE accounts SET
+       seat_limit = COALESCE($1, seat_limit),
+       custom_price_cents = COALESCE($2, custom_price_cents),
+       contract_start_date = COALESCE($3, contract_start_date),
+       contract_end_date = COALESCE($4, contract_end_date),
+       billing_contact_email = COALESCE($5, billing_contact_email),
+       payment_terms = COALESCE($6, payment_terms),
+       contract_notes = COALESCE($7, contract_notes),
+       updated_at = now()
+     WHERE id = $8 AND billing_type = 'invoiced'
+     RETURNING *`,
+    [seatLimit, customPriceCents, contractStartDate, contractEndDate,
+     billingContactEmail, paymentTerms, contractNotes, accountId]
+  );
+  if (rows.length === 0) throw new Error('Invoiced account not found.');
+  return rows[0];
+}
+// Append to the end of backend/src/db.js
+
+// Estimate cost using the Batch API's discounted rate, since this is what
+// bulk processing actually uses. Rounded up slightly as a safety buffer —
+// better to ask for marginally more balance than to come up short mid-job.
+export const ESTIMATED_CENTS_PER_FILE = 20; // ~$0.20/file estimate (Batch API rate + buffer)
+
+export async function getCreditsBalance(accountId) {
+  const { rows } = await pool.query(`SELECT credits_balance_cents FROM accounts WHERE id = $1`, [accountId]);
+  if (rows.length === 0) throw new Error('Account not found.');
+  return rows[0].credits_balance_cents;
+}
+
+// Adds credits to an account (a prepayment/top-up). Use this when a customer
+// wires/checks/pays for a block of credits before a bulk job — admin-only,
+// called via a script, not exposed to the customer-facing app.
+export async function addCredits(accountId, amountCents, reason) {
+  const client = await pool.connect();
+  try {
+    await client.query('BEGIN');
+    const { rows } = await client.query(
+      `UPDATE accounts SET credits_balance_cents = credits_balance_cents + $1, updated_at = now()
+       WHERE id = $2 RETURNING credits_balance_cents`,
+      [amountCents, accountId]
+    );
+    if (rows.length === 0) throw new Error('Account not found.');
+    const newBalance = rows[0].credits_balance_cents;
+    await client.query(
+      `INSERT INTO credit_transactions (account_id, amount_cents, reason, balance_after_cents)
+       VALUES ($1, $2, $3, $4)`,
+      [accountId, amountCents, reason, newBalance]
+    );
+    await client.query('COMMIT');
+    return newBalance;
+  } catch (err) {
+    await client.query('ROLLBACK');
+    throw err;
+  } finally {
+    client.release();
+  }
+}
+
+// Debits credits for a bulk job's estimated cost. Throws if the balance is
+// insufficient — the caller (bulk.js) should check this BEFORE submitting
+// anything to Anthropic, so you never advance cost you haven't been paid for.
+export async function debitCredits(accountId, amountCents, reason, bulkJobId) {
+  const client = await pool.connect();
+  try {
+    await client.query('BEGIN');
+    const { rows: current } = await client.query(
+      `SELECT credits_balance_cents FROM accounts WHERE id = $1 FOR UPDATE`,
+      [accountId]
+    );
+    if (current.length === 0) throw new Error('Account not found.');
+    if (current[0].credits_balance_cents < amountCents) {
+      throw new Error(
+        `Insufficient credits. Balance: $${(current[0].credits_balance_cents / 100).toFixed(2)}, ` +
+        `required: $${(amountCents / 100).toFixed(2)}. Top up credits before submitting this job.`
+      );
+    }
+    const { rows } = await client.query(
+      `UPDATE accounts SET credits_balance_cents = credits_balance_cents - $1, updated_at = now()
+       WHERE id = $2 RETURNING credits_balance_cents`,
+      [amountCents, accountId]
+    );
+    const newBalance = rows[0].credits_balance_cents;
+    await client.query(
+      `INSERT INTO credit_transactions (account_id, amount_cents, reason, bulk_job_id, balance_after_cents)
+       VALUES ($1, $2, $3, $4, $5)`,
+      [accountId, -amountCents, reason, bulkJobId, newBalance]
+    );
+    await client.query('COMMIT');
+    return newBalance;
+  } catch (err) {
+    await client.query('ROLLBACK');
+    throw err;
+  } finally {
+    client.release();
+  }
+}
+
+export async function listCreditTransactions(accountId, limit = 50) {
+  const { rows } = await pool.query(
+    `SELECT id, amount_cents, reason, bulk_job_id, balance_after_cents, created_at
+     FROM credit_transactions WHERE account_id = $1 ORDER BY created_at DESC LIMIT $2`,
+    [accountId, limit]
+  );
+  return rows;
+}
+
+// Append to the end of backend/src/db.js
+
+export async function recordEnterpriseLead(userId, email) {
+  await pool.query(
+    `INSERT INTO enterprise_leads (user_id, email) VALUES ($1, $2)`,
+    [userId, email]
+  );
+}
+
+// Quick way to check for new leads — query directly via psql, or call this
+// from a small script if you want it scripted later:
+//   psql $DATABASE_URL -c "SELECT * FROM enterprise_leads WHERE contacted = false;"
+export async function listUncontactedEnterpriseLeads() {
+  const { rows } = await pool.query(
+    `SELECT * FROM enterprise_leads WHERE contacted = false ORDER BY created_at ASC`
+  );
+  return rows;
+}
+
+
+export async function grantBulkProjectBilling(accountId, opts) {
+  const { customPriceCents, contractStartDate, contractEndDate, billingContactEmail, paymentTerms, contractNotes } = opts || {};
+ 
+  const { rows } = await pool.query(
+    `UPDATE accounts SET
+       billing_type = 'invoiced',
+       custom_price_cents = COALESCE($1, custom_price_cents),
+       contract_start_date = COALESCE($2, contract_start_date),
+       contract_end_date = COALESCE($3, contract_end_date),
+       billing_contact_email = COALESCE($4, billing_contact_email),
+       payment_terms = COALESCE($5, payment_terms),
+       contract_notes = COALESCE($6, contract_notes),
+       updated_at = now()
+     WHERE id = $7
+     RETURNING *`,
+    [customPriceCents || null, contractStartDate || null, contractEndDate || null,
+     billingContactEmail || null, paymentTerms || null, contractNotes || null, accountId]
+  );
+  if (rows.length === 0) throw new Error('Account not found.');
+  return rows[0];
+}
+ 
+// Reverts an account back to standard self-serve billing — e.g. once a bulk
+// project wraps up and they go back to pure day-to-day usage. Plan and seats
+// are untouched; only the invoiced-billing flag and contract fields clear.
+export async function revokeBulkProjectBilling(accountId) {
+  const { rows } = await pool.query(
+    `UPDATE accounts SET
+       billing_type = 'self_serve',
+       custom_price_cents = NULL,
+       contract_start_date = NULL,
+       contract_end_date = NULL,
+       payment_terms = NULL,
+       contract_notes = NULL,
+       updated_at = now()
+     WHERE id = $1
+     RETURNING *`,
+    [accountId]
+  );
+  if (rows.length === 0) throw new Error('Account not found.');
+  return rows[0];
+}
+ 

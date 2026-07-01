@@ -1,0 +1,555 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<title>1004 Appraisal Analyzer — AI-Powered Appraisal Review</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;500;600;700&family=IBM+Plex+Sans:wght@400;500;600;700&display=swap" rel="stylesheet">
+<style>
+  :root{
+    --ink:#0F1B2E;
+    --ink-2:#16273f;
+    --paper:#F7F9FC;
+    --paper-2:#EEF2F7;
+    --line:#D8DEE7;
+    --stamp-red:#DC2626;
+    --stamp-green:#16A34A;
+    --brass:#0D9488;
+    --muted:#9AA7B8;
+    --muted-2:#5b6b80;
+    --max:1120px;
+  }
+  *{box-sizing:border-box;}
+  html{scroll-behavior:smooth;}
+  body{
+    margin:0;
+    background:var(--ink);
+    color:var(--paper);
+    font-family:'IBM Plex Sans',sans-serif;
+    -webkit-font-smoothing:antialiased;
+  }
+  .mono{font-family:'IBM Plex Mono',monospace;}
+  .wrap{max-width:var(--max);margin:0 auto;padding:0 28px;}
+  a{color:inherit;text-decoration:none;}
+  img{max-width:100%;display:block;}
+
+  /* ---------- nav ---------- */
+  header{
+    position:sticky;top:0;z-index:50;
+    background:rgba(15,27,46,0.88);
+    backdrop-filter:blur(8px);
+    border-bottom:1px solid rgba(255,255,255,0.08);
+  }
+  .nav{display:flex;align-items:center;justify-content:space-between;padding:16px 28px;max-width:var(--max);margin:0 auto;}
+  .brand{display:flex;align-items:center;gap:10px;font-weight:600;font-size:15px;letter-spacing:0.02em;}
+  .brand .mark{
+    width:30px;height:30px;border-radius:4px;background:var(--paper);
+    color:var(--ink);display:flex;align-items:center;justify-content:center;
+    font-family:'IBM Plex Mono',monospace;font-weight:700;font-size:11px;
+  }
+  .nav-cta{display:flex;gap:10px;}
+  .btn{
+    display:inline-flex;align-items:center;justify-content:center;
+    padding:10px 18px;border-radius:3px;font-size:13.5px;font-weight:600;
+    cursor:pointer;border:1px solid transparent;letter-spacing:0.01em;
+    transition:transform .12s ease, box-shadow .12s ease;
+  }
+  .btn:hover{transform:translateY(-1px);}
+  .btn-primary{background:var(--paper);color:var(--ink);}
+  .btn-primary:hover{box-shadow:0 6px 18px rgba(244,239,226,0.25);}
+  .btn-ghost{border-color:rgba(244,239,226,0.35);color:var(--paper);}
+  .btn-ghost:hover{border-color:var(--paper);}
+  .btn-sm{padding:8px 14px;font-size:12.5px;}
+
+  /* ---------- hero ---------- */
+  .hero{padding:90px 0 70px;position:relative;overflow:hidden;}
+  .hero-grid{display:grid;grid-template-columns:1.05fr 0.95fr;gap:56px;align-items:center;}
+  .eyebrow{
+    font-family:'IBM Plex Mono',monospace;font-size:12px;letter-spacing:0.12em;
+    color:var(--brass);text-transform:uppercase;margin-bottom:18px;display:flex;align-items:center;gap:10px;
+  }
+  .eyebrow::before{content:"";width:18px;height:1px;background:var(--brass);display:inline-block;}
+  h1{
+    font-family:'IBM Plex Mono',monospace;
+    font-weight:700;
+    font-size:clamp(34px,4.6vw,54px);
+    line-height:1.06;
+    letter-spacing:-0.01em;
+    margin:0 0 22px;
+    color:var(--paper);
+  }
+  h1 .accent{color:var(--brass);}
+  .lede{font-size:17px;line-height:1.65;color:var(--muted);max-width:480px;margin:0 0 32px;}
+  .hero-actions{display:flex;gap:14px;align-items:center;flex-wrap:wrap;}
+  .hero-note{font-size:12.5px;color:var(--muted);margin-top:14px;font-family:'IBM Plex Mono',monospace;}
+
+  /* ---------- signature form panel ---------- */
+  .form-panel{
+    background:var(--paper);
+    color:var(--ink);
+    border-radius:3px;
+    box-shadow:0 30px 70px -20px rgba(0,0,0,0.55), 0 0 0 1px rgba(0,0,0,0.06);
+    transform:rotate(0.6deg);
+    position:relative;
+  }
+  .form-panel::before{
+    content:"";position:absolute;inset:0;border-radius:3px;
+    background:repeating-linear-gradient(0deg, transparent, transparent 27px, rgba(0,0,0,0.045) 28px);
+    pointer-events:none;
+  }
+  .form-head{
+    display:flex;justify-content:space-between;align-items:flex-start;
+    padding:18px 20px 14px;border-bottom:1px solid var(--line);
+  }
+  .form-head .ftitle{font-family:'IBM Plex Mono',monospace;font-weight:700;font-size:12.5px;letter-spacing:0.04em;}
+  .form-head .fsub{font-size:11px;color:var(--muted-2);margin-top:3px;}
+  .form-head .fcode{font-family:'IBM Plex Mono',monospace;font-size:10.5px;color:var(--muted-2);text-align:right;}
+  .frow{
+    display:grid;grid-template-columns:120px 1fr 70px;gap:10px;align-items:center;
+    padding:11px 20px;border-bottom:1px solid var(--line);font-size:13px;position:relative;
+  }
+  .frow .flabel{font-family:'IBM Plex Mono',monospace;font-size:10.5px;color:var(--muted-2);text-transform:uppercase;letter-spacing:0.03em;}
+  .frow .fval{font-weight:500;}
+  .frow.bad .fval{color:var(--stamp-red);text-decoration:line-through;text-decoration-color:rgba(220,38,38,0.65);text-decoration-thickness:1.5px;}
+  .flag{font-family:'IBM Plex Mono',monospace;font-size:10px;font-weight:700;text-align:right;letter-spacing:0.02em;}
+  .flag.ok{color:var(--stamp-green);}
+  .flag.no{color:var(--stamp-red);}
+  .stamp{
+    position:absolute;right:14px;top:50%;
+    border:2px solid var(--stamp-red);color:var(--stamp-red);
+    font-family:'IBM Plex Mono',monospace;font-weight:700;font-size:10px;letter-spacing:0.06em;
+    padding:3px 7px;border-radius:3px;transform:translateY(-50%) rotate(-7deg);
+    opacity:0;
+  }
+  .form-foot{
+    padding:16px 20px 20px;display:flex;justify-content:space-between;align-items:center;
+  }
+  .score-pill{
+    font-family:'IBM Plex Mono',monospace;font-size:11px;font-weight:700;
+    background:rgba(22,163,74,0.12);color:var(--stamp-green);
+    padding:6px 12px;border-radius:3px;letter-spacing:0.02em;
+  }
+  .form-foot .fnote{font-size:11px;color:var(--muted-2);font-family:'IBM Plex Mono',monospace;}
+
+  @keyframes stampIn{
+    0%{opacity:0;transform:translateY(-50%) rotate(-7deg) scale(1.8);}
+    60%{opacity:1;transform:translateY(-50%) rotate(-7deg) scale(0.92);}
+    100%{opacity:1;transform:translateY(-50%) rotate(-7deg) scale(1);}
+  }
+  .stamp.show{animation:stampIn .45s ease-out forwards;}
+
+  /* ---------- sections ---------- */
+  section{padding:86px 0;}
+  .section-head{max-width:620px;margin:0 0 48px;}
+  .section-head h2{
+    font-family:'IBM Plex Mono',monospace;font-size:clamp(24px,3vw,32px);
+    line-height:1.2;margin:0 0 14px;font-weight:700;
+  }
+  .section-head p{color:var(--muted);font-size:15.5px;line-height:1.6;margin:0;}
+
+  .field-notes{display:grid;grid-template-columns:repeat(3,1fr);gap:24px;}
+  .note-card{
+    border:1px solid rgba(255,255,255,0.1);border-radius:3px;padding:24px 22px;
+    background:rgba(255,255,255,0.02);
+  }
+  .note-tag{
+    font-family:'IBM Plex Mono',monospace;font-size:11px;letter-spacing:0.06em;
+    display:inline-block;padding:4px 9px;border-radius:3px;margin-bottom:16px;font-weight:700;
+  }
+  .note-tag.risk{background:rgba(220,38,38,0.16);color:#f87171;}
+  .note-tag.time{background:rgba(13,148,136,0.16);color:#2dd4bf;}
+  .note-tag.trust{background:rgba(22,163,74,0.16);color:#4ade80;}
+  .note-card h3{font-size:17px;margin:0 0 10px;font-weight:600;}
+  .note-card p{color:var(--muted);font-size:14px;line-height:1.6;margin:0;}
+
+  .feature-row{display:grid;grid-template-columns:1fr 1fr;gap:60px;align-items:center;margin-bottom:90px;}
+  .feature-row.reverse{direction:rtl;}
+  .feature-row.reverse > *{direction:ltr;}
+  .feature-eyebrow{font-family:'IBM Plex Mono',monospace;font-size:11.5px;color:var(--brass);letter-spacing:0.08em;text-transform:uppercase;margin-bottom:14px;}
+  .feature-row h3{font-size:25px;margin:0 0 14px;font-weight:600;line-height:1.25;}
+  .feature-row p{color:var(--muted);font-size:15px;line-height:1.65;margin:0 0 20px;}
+  .feature-list{list-style:none;padding:0;margin:0;}
+  .feature-list li{
+    display:flex;gap:10px;font-size:14px;color:var(--paper);padding:7px 0;
+  }
+  .feature-list li::before{content:"—";color:var(--brass);font-family:'IBM Plex Mono',monospace;}
+
+  .bias-card{
+    background:rgba(255,255,255,0.03);border:1px solid rgba(255,255,255,0.1);
+    border-radius:3px;padding:26px;font-size:14.5px;line-height:1.8;color:var(--muted);
+  }
+  .bias-card .quote{position:relative;}
+  .bias-flag{
+    background:rgba(220,38,38,0.22);color:#fca5a5;padding:1px 3px;border-radius:2px;
+    text-decoration:underline;text-decoration-color:var(--stamp-red);
+  }
+  .bias-margin{
+    font-family:'IBM Plex Mono',monospace;font-size:10.5px;color:var(--stamp-red);
+    border-left:2px solid var(--stamp-red);padding-left:10px;margin-top:14px;letter-spacing:0.02em;
+  }
+
+  .comp-table{width:100%;border-collapse:collapse;font-size:13px;background:rgba(255,255,255,0.03);border-radius:3px;overflow:hidden;}
+  .comp-table th{
+    font-family:'IBM Plex Mono',monospace;font-size:10px;text-transform:uppercase;letter-spacing:0.04em;
+    color:var(--muted);text-align:left;padding:10px 12px;border-bottom:1px solid rgba(255,255,255,0.12);font-weight:600;
+  }
+  .comp-table td{padding:11px 12px;border-bottom:1px solid rgba(255,255,255,0.07);color:var(--paper);}
+  .comp-table tr:last-child td{border-bottom:none;}
+  .pill{font-family:'IBM Plex Mono',monospace;font-size:10.5px;font-weight:700;padding:3px 8px;border-radius:3px;}
+  .pill.ok{background:rgba(22,163,74,0.18);color:#4ade80;}
+  .pill.warn{background:rgba(13,148,136,0.18);color:#2dd4bf;}
+  .pill.bad{background:rgba(220,38,38,0.2);color:#f87171;}
+
+  /* ---------- trust ---------- */
+  .trust{background:var(--ink-2);}
+  .trust-grid{display:grid;grid-template-columns:repeat(3,1fr);gap:26px;}
+  .trust-card{
+    border:1px solid rgba(255,255,255,0.1);border-radius:3px;padding:24px;
+    position:relative;
+  }
+  .seal{
+    width:34px;height:34px;border-radius:50%;border:1.5px solid var(--brass);
+    display:flex;align-items:center;justify-content:center;margin-bottom:16px;
+    font-family:'IBM Plex Mono',monospace;color:var(--brass);font-size:14px;font-weight:700;
+  }
+  .trust-card h4{font-size:15.5px;margin:0 0 8px;font-weight:600;}
+  .trust-card p{font-size:13.5px;color:var(--muted);line-height:1.6;margin:0;}
+
+  /* ---------- pricing ---------- */
+  .pricing-grid{display:grid;grid-template-columns:repeat(3,1fr);gap:22px;align-items:stretch;}
+  .price-card{
+    border:1px solid rgba(255,255,255,0.12);border-radius:3px;padding:30px 26px;
+    display:flex;flex-direction:column;background:rgba(255,255,255,0.02);
+  }
+  .price-card.feat{border-color:var(--brass);background:rgba(13,148,136,0.06);position:relative;}
+  .price-card .ptag{
+    font-family:'IBM Plex Mono',monospace;font-size:10.5px;color:var(--brass);letter-spacing:0.08em;
+    text-transform:uppercase;margin-bottom:6px;
+  }
+  .price-card h3{font-size:19px;margin:0 0 4px;font-weight:600;}
+  .price-card .pdesc{font-size:13px;color:var(--muted);margin-bottom:22px;}
+  .price-num{font-family:'IBM Plex Mono',monospace;font-size:36px;font-weight:700;margin-bottom:4px;}
+  .price-num span{font-size:14px;color:var(--muted);font-weight:500;}
+  .price-custom{font-family:'IBM Plex Mono',monospace;font-size:22px;font-weight:700;margin-bottom:4px;}
+  .price-sub{font-size:12.5px;color:var(--muted);margin-bottom:24px;font-family:'IBM Plex Mono',monospace;}
+  .price-card ul{list-style:none;padding:0;margin:0 0 26px;flex:1;}
+  .price-card li{font-size:13.5px;color:var(--paper);padding:7px 0;border-top:1px solid rgba(255,255,255,0.07);}
+  .price-card li:first-child{border-top:none;}
+
+  /* ---------- final cta ---------- */
+  .final-cta{
+    background:var(--paper);color:var(--ink);text-align:center;padding:90px 0;
+    position:relative;overflow:hidden;
+  }
+  .final-cta h2{font-family:'IBM Plex Mono',monospace;font-size:clamp(26px,3.6vw,38px);margin:0 0 16px;font-weight:700;}
+  .final-cta p{color:var(--muted-2);font-size:15.5px;margin:0 0 30px;}
+  .final-cta .btn-primary{background:var(--ink);color:var(--paper);}
+  .final-cta .btn-ghost{border-color:rgba(15,27,46,0.3);color:var(--ink);}
+
+  footer{padding:40px 0;border-top:1px solid rgba(255,255,255,0.08);}
+  .foot-row{display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:14px;}
+  .foot-row .mono{font-size:12px;color:var(--muted);}
+
+  .reveal{opacity:0;transform:translateY(16px);transition:opacity .6s ease, transform .6s ease;}
+  .reveal.in{opacity:1;transform:translateY(0);}
+
+  @media(max-width:880px){
+    .hero-grid{grid-template-columns:1fr;}
+    .field-notes{grid-template-columns:1fr;}
+    .feature-row{grid-template-columns:1fr;gap:30px;}
+    .feature-row.reverse{direction:ltr;}
+    .trust-grid{grid-template-columns:1fr;}
+    .pricing-grid{grid-template-columns:1fr;}
+    .form-panel{transform:rotate(0);}
+    h1{font-size:32px;}
+  }
+  @media (prefers-reduced-motion: reduce){
+    html{scroll-behavior:auto;}
+    .reveal{transition:none;opacity:1;transform:none;}
+    .stamp.show{animation:none;opacity:1;}
+  }
+</style>
+</head>
+<body>
+
+<header>
+  <div class="nav">
+    <div class="brand"><span class="mark">1004</span> Appraisal Analyzer</div>
+    <div class="nav-cta">
+      <a class="btn btn-ghost btn-sm" href="#pricing">Pricing</a>
+      <a class="btn btn-primary btn-sm" href="/?signup=true" id="navStartFree">Start Free</a>
+    </div>
+  </div>
+</header>
+
+<section class="hero">
+  <div class="wrap hero-grid">
+    <div>
+      <div class="eyebrow">Form 1004 · Sales Comparison Review</div>
+      <h1>Catch the bad comp<br>before it costs you<br>the <span class="accent">deal.</span></h1>
+      <p class="lede">AI-powered review of Fannie Mae 1004 appraisals — flags risky comps, computes a deterministic risk score, and screens every narrative for Fair Housing exposure. Built for underwriters who don't have time to re-read forty pages by hand.</p>
+      <div class="hero-actions">
+        <a class="btn btn-primary" href="/?signup=true" id="heroStartFree">Start Free — 5 reports included</a>
+        <a class="btn btn-ghost" href="mailto:sales@YOURDOMAIN.com?subject=1004%20Analyzer%20-%20Enterprise%20Inquiry">Talk to Sales</a>
+      </div>
+      <div class="hero-note">No card required for the free reports. Cancel anytime.</div>
+    </div>
+
+    <div class="form-panel reveal" id="formPanel">
+      <div class="form-head">
+        <div>
+          <div class="ftitle">SALES COMPARISON ANALYSIS</div>
+          <div class="fsub">142 Birchwood Ln · Subject Property</div>
+        </div>
+        <div class="fcode">FORM 1004<br>REV. 03/26</div>
+      </div>
+
+      <div class="frow">
+        <div class="flabel">Comp 1</div>
+        <div class="fval">$418,000 · GLA 1,840 sf</div>
+        <div class="flag ok">CLEAR</div>
+      </div>
+      <div class="frow bad" style="position:relative;">
+        <div class="flabel">Comp 2</div>
+        <div class="fval">$461,500 · Net Adj 22%</div>
+        <div class="flag no">RECHECK</div>
+        <div class="stamp" id="stampEl">FLAGGED</div>
+      </div>
+      <div class="frow">
+        <div class="flabel">Comp 3</div>
+        <div class="fval">$409,250 · GLA 1,795 sf</div>
+        <div class="flag ok">CLEAR</div>
+      </div>
+
+      <div class="form-foot">
+        <div class="score-pill">RISK SCORE — 12 / 100</div>
+        <div class="fnote">Recommendation: Looks Good</div>
+      </div>
+    </div>
+  </div>
+</section>
+
+<section>
+  <div class="wrap">
+    <div class="section-head reveal">
+      <h2>The review process underwriters actually deal with.</h2>
+      <p>Every appraisal is a wall of numbers. The mistakes that matter are buried in adjustment percentages, stale comps, and a paragraph nobody reads twice.</p>
+    </div>
+    <div class="field-notes">
+      <div class="note-card reveal">
+        <span class="note-tag risk">RISK</span>
+        <h3>One bad comp slips through</h3>
+        <p>A net adjustment over 15%, a comp that's secretly an active listing, a GLA mismatch nobody caught at 4pm on a Friday — and it's now baked into the appraised value.</p>
+      </div>
+      <div class="note-card reveal">
+        <span class="note-tag time">TIME</span>
+        <h3>Forty pages, every time</h3>
+        <p>Manual review means reading the same sections of every form, by hand, on every file — comps, adjustments, market conditions, narrative comments — with no memory of what to look for from the last one.</p>
+      </div>
+      <div class="note-card reveal">
+        <span class="note-tag trust">TRUST</span>
+        <h3>Fair Housing risk hides in prose</h3>
+        <p>Coded language in a neighborhood description is easy to miss and expensive to defend later. It needs a second reader who never gets tired of looking.</p>
+      </div>
+    </div>
+  </div>
+</section>
+
+<section>
+  <div class="wrap">
+    <div class="feature-row reveal">
+      <div>
+        <div class="feature-eyebrow">Compare Homes</div>
+        <h3>Every comp, side by side, with the differences already circled.</h3>
+        <p>Each field from the subject property is checked against every comparable automatically — no more cross-referencing five pages by eye.</p>
+        <ul class="feature-list">
+          <li>Per-comp deterministic risk score, 0–100</li>
+          <li>Red/yellow flags on any field that differs materially</li>
+          <li>Price and GLA charts generated from the same data</li>
+        </ul>
+      </div>
+      <div>
+        <table class="comp-table">
+          <thead><tr><th>Field</th><th>Subject</th><th>Comp 1</th><th>Comp 2</th></tr></thead>
+          <tbody>
+            <tr><td>Sale Price</td><td>—</td><td>$418,000</td><td>$461,500</td></tr>
+            <tr><td>GLA</td><td>1,820 sf</td><td>1,840 sf</td><td><span class="pill warn">+9.8%</span></td></tr>
+            <tr><td>Net Adj %</td><td>—</td><td><span class="pill ok">4%</span></td><td><span class="pill bad">22%</span></td></tr>
+            <tr><td>Condition</td><td>Updated</td><td>Updated</td><td><span class="pill warn">Fair</span></td></tr>
+          </tbody>
+        </table>
+      </div>
+    </div>
+
+    <div class="feature-row reverse reveal">
+      <div>
+        <div class="feature-eyebrow">Fair Housing Review</div>
+        <h3>A second reader for every narrative paragraph.</h3>
+        <p>Neighborhood descriptions, market commentary, and reconciliation notes are screened for language that could raise Fair Housing Act concerns — quoted, categorized, and explained.</p>
+        <ul class="feature-list">
+          <li>Flags coded/proxy language, not just explicit terms</li>
+          <li>Informational only — never affects the risk score</li>
+          <li>Every finding cites the exact phrase and why it matters</li>
+        </ul>
+      </div>
+      <div class="bias-card">
+        <div class="quote">"...located in a <span class="bias-flag">highly desirable, transitional neighborhood</span> with strong potential for continued appreciation as the area changes hands..."</div>
+        <div class="bias-margin">FLAG: Coded language — "transitional neighborhood" can imply demographic change. Medium risk.</div>
+      </div>
+    </div>
+  </div>
+</section>
+
+<section class="trust">
+  <div class="wrap">
+    <div class="section-head reveal">
+      <h2>Built for institutions that can't afford to guess.</h2>
+      <p>What we store, what we don't, and how decisions are made — stated plainly, not buried in a privacy policy nobody reads.</p>
+    </div>
+    <div class="trust-grid">
+      <div class="trust-card reveal">
+        <div class="seal">✓</div>
+        <h4>No source documents retained</h4>
+        <p>Original PDFs are processed and discarded. We keep the extracted analysis — not the underlying mortgage document.</p>
+      </div>
+      <div class="trust-card reveal">
+        <div class="seal">$</div>
+        <h4>Deterministic scoring</h4>
+        <p>Risk scores are computed by a fixed, auditable formula — not a black-box model guess that changes between runs.</p>
+      </div>
+      <div class="trust-card reveal">
+        <div class="seal">→</div>
+        <h4>Built for scale</h4>
+        <p>From a single upload to a portfolio-wide bulk review, the same scoring logic applies — reviewed consistently, every time.</p>
+      </div>
+    </div>
+  </div>
+</section>
+
+<section id="pricing">
+  <div class="wrap">
+    <div class="section-head reveal">
+      <h2>Pricing that scales with your team, not against it.</h2>
+      <p>Start solo, add seats as you grow, or talk to us about a contract built for your institution.</p>
+    </div>
+    <div class="pricing-grid">
+      <div class="price-card reveal">
+        <div class="ptag">Individual</div>
+        <h3>For solo appraisers &amp; underwriters</h3>
+        <div class="price-num">$20<span>/mo</span></div>
+        <div class="price-sub">5 analyses included</div>
+        <ul>
+          <li>Single + batch upload</li>
+          <li>Compare Homes &amp; risk scoring</li>
+          <li>Fair Housing review</li>
+          <li>$3 per additional analysis</li>
+        </ul>
+        <a class="btn btn-primary" href="#signup">Start Free</a>
+      </div>
+      <div class="price-card feat reveal">
+        <div class="ptag">Team / Professional</div>
+        <h3>For lending teams &amp; AMCs</h3>
+        <div class="price-num">$49<span>/mo base</span></div>
+        <div class="price-sub">5 seats included · 50 analyses/mo · +$9/seat</div>
+        <ul>
+          <li>Everything in Individual</li>
+          <li>Up to 200 files per batch</li>
+          <li>$2 per additional analysis</li>
+          <li>Teams, Network &amp; shared history</li>
+        </ul>
+        <a class="btn btn-primary" href="#signup">Start Free</a>
+      </div>
+      <div class="price-card reveal">
+        <div class="ptag">Enterprise</div>
+        <h3>For banks &amp; institutional lenders</h3>
+        <div class="price-custom">Custom</div>
+        <div class="price-sub">Negotiated contract, invoiced</div>
+        <ul>
+          <li>Volume / bulk processing</li>
+          <li>Custom seat allocation</li>
+          <li>SSO, audit export, dedicated support</li>
+          <li>Invoice billing, net terms</li>
+        </ul>
+        <a class="btn btn-ghost" href="mailto:sales@YOURDOMAIN.com?subject=1004%20Analyzer%20-%20Enterprise%20Inquiry" style="border-color:rgba(255,255,255,0.25);">Talk to Sales</a>
+      </div>
+    </div>
+  </div>
+</section>
+
+<section class="final-cta" id="signup">
+  <div class="wrap">
+    <h2 class="reveal">Run your next appraisal review in minutes, not hours.</h2>
+    <p class="reveal">Five reports, no card required. See your first risk score today.</p>
+    <div class="hero-actions" style="justify-content:center;">
+      <a class="btn btn-primary" href="/?signup=true" id="finalStartFree">Start Free</a>
+      <a class="btn btn-ghost" href="mailto:sales@YOURDOMAIN.com?subject=1004%20Analyzer%20-%20Enterprise%20Inquiry" id="contact">Talk to Sales</a>
+    </div>
+  </div>
+</section>
+
+<footer>
+  <div class="wrap foot-row">
+    <div class="mono">© 2026 1004 Appraisal Analyzer — decision-support, not a substitute for professional judgment.</div>
+    <div class="mono">Form 1004 · Sales Comparison Approach</div>
+  </div>
+</footer>
+
+<script>
+  // If the person already has an active login session (same localStorage key
+  // the app itself uses), swap "Start Free" into "Go to Dashboard" pointing
+  // straight at the app — so a logged-in user landing here isn't funneled
+  // back through signup with no obvious way back to where they were.
+  (function () {
+    var token = null;
+    try { token = localStorage.getItem("appraisal_auth_token"); } catch (e) {}
+    if (!token) return;
+
+    var ids = ["navStartFree", "heroStartFree", "finalStartFree"];
+    ids.forEach(function (id) {
+      var el = document.getElementById(id);
+      if (!el) return;
+      el.href = "/";
+      el.textContent = "Go to Dashboard";
+    });
+  })();
+</script>
+
+<script>
+  // Scroll-reveal for sections, respecting reduced-motion via CSS above.
+  var revealEls = document.querySelectorAll('.reveal');
+  if ('IntersectionObserver' in window) {
+    var obs = new IntersectionObserver(function(entries){
+      entries.forEach(function(entry){
+        if (entry.isIntersecting) {
+          entry.target.classList.add('in');
+          obs.unobserve(entry.target);
+        }
+      });
+    }, { threshold: 0.15 });
+    revealEls.forEach(function(el){ obs.observe(el); });
+  } else {
+    revealEls.forEach(function(el){ el.classList.add('in'); });
+  }
+
+  // One orchestrated moment: the "FLAGGED" stamp lands once the hero panel is visible.
+  var panel = document.getElementById('formPanel');
+  var stamp = document.getElementById('stampEl');
+  if ('IntersectionObserver' in window && panel && stamp) {
+    var stampObs = new IntersectionObserver(function(entries){
+      entries.forEach(function(entry){
+        if (entry.isIntersecting) {
+          setTimeout(function(){ stamp.classList.add('show'); }, 500);
+          stampObs.unobserve(entry.target);
+        }
+      });
+    }, { threshold: 0.4 });
+    stampObs.observe(panel);
+  } else if (stamp) {
+    stamp.classList.add('show');
+  }
+</script>
+
+</body>
+</html>

@@ -1,5 +1,9 @@
 import React, { useState, useCallback, useEffect } from "react";
 import ConnectionsTab from "./ConnectionsTab";
+import TeamsTab from "./TeamsTab";
+import AccountTab from "./AccountTab";
+import BulkUploadTab from "./BulkUploadTab";
+import { colors, fonts, radius, pageBg, card, label as themeLabel, input as themeInput, btnPrimary, btnGhost, eyebrow, headingMono } from "./theme";
 
 var SYSTEM_PROMPT = [
   "You are an expert mortgage underwriter and appraisal review specialist. When given a Fannie Mae Form 1004 appraisal, analyze it thoroughly and return ONLY a JSON object (no markdown, no backticks) with this exact structure:",
@@ -117,7 +121,7 @@ function scoreColor(s) {
 function sevColor(s) {
   if (s === "high") return "#dc2626";
   if (s === "medium") return "#d97706";
-  if (s === "low") return "#0ea5e9";
+  if (s === "low") return colors.brass;
   return "#6b7280";
 }
 
@@ -135,7 +139,7 @@ function recBadge(r) {
   return ["#fef3c7", "#92400e", "Worth a Closer Look"];
 }
 
-var BR = 6; // badge border radius
+var BR = radius; // badge border radius, matching the sharp-corner theme throughout
 
 function diffLevel(cv, sv, fk) {
   if (!cv || cv === "—" || !sv || sv === "—") return "none";
@@ -317,7 +321,7 @@ function FieldLabel(props) {
           e.stopPropagation();
           if (open) { setOpen(false); } else { handleOpen(); }
         }}
-        style={{ display: "inline-flex", alignItems: "center", justifyContent: "center", width: 14, height: 14, borderRadius: "50%", background: "#e2e8f0", color: "#64748b", fontSize: 9.5, fontWeight: 700, cursor: "help", flexShrink: 0, position: "relative", zIndex: open ? 9999 : 1 }}
+        style={{ display: "inline-flex", alignItems: "center", justifyContent: "center", width: 14, height: 14, borderRadius: "50%", background: "#D8DEE7", color: "#64748b", fontSize: 9.5, fontWeight: 700, cursor: "help", flexShrink: 0, position: "relative", zIndex: open ? 9999 : 1 }}
       >
         ?
         {open ? (
@@ -327,7 +331,7 @@ function FieldLabel(props) {
             zIndex: 9999,
             top: flipDown ? "calc(100% + 6px)" : "auto",
             bottom: flipDown ? "auto" : "calc(100% + 6px)",
-            background: "#1e293b",
+            background: "#0F1B2E",
             color: "#fff",
             padding: "8px 10px",
             borderRadius: 6,
@@ -351,7 +355,7 @@ function FieldLabel(props) {
 function kv(k, v) {
   if (!v) return null;
   return (
-    <div key={k} style={{ background: "#f8fafc", borderRadius: 6, padding: "10px 14px" }}>
+    <div key={k} style={{ background: "#EEF2F7", borderRadius: 6, padding: "10px 14px" }}>
       <div style={{ fontSize: 11, color: "#94a3b8", fontWeight: 600, textTransform: "uppercase" }}>{k.replace(/([A-Z])/g, " $1")}</div>
       <div style={{ fontWeight: 600, marginTop: 2 }}>{v}</div>
     </div>
@@ -361,7 +365,7 @@ function kv(k, v) {
 function kvTip(label, value, tooltip) {
   if (!value) return null;
   return (
-    <div key={label} style={{ background: "#f8fafc", borderRadius: 6, padding: "10px 14px" }}>
+    <div key={label} style={{ background: "#EEF2F7", borderRadius: 6, padding: "10px 14px" }}>
       <div style={{ fontSize: 11, color: "#94a3b8", fontWeight: 600, textTransform: "uppercase" }}>
         <FieldLabel label={label} tooltip={tooltip} />
       </div>
@@ -402,14 +406,14 @@ function CompareTable(props) {
 
   return (
     <div>
-      <button onClick={function () { setChartsOpen(!chartsOpen); }} style={{ display: "flex", alignItems: "center", gap: 8, background: "#f8fafc", border: "1px solid #e2e8f0", borderRadius: 8, padding: "10px 14px", marginBottom: chartsOpen ? 14 : 18, cursor: "pointer", width: "100%", textAlign: "left", fontWeight: 600, fontSize: 13, color: "#475569" }}>
+      <button onClick={function () { setChartsOpen(!chartsOpen); }} style={{ display: "flex", alignItems: "center", gap: 8, background: "#EEF2F7", border: "1px solid #D8DEE7", borderRadius: 8, padding: "10px 14px", marginBottom: chartsOpen ? 14 : 18, cursor: "pointer", width: "100%", textAlign: "left", fontWeight: 600, fontSize: 13, color: "#5b6b80" }}>
         <span style={{ transform: chartsOpen ? "rotate(90deg)" : "rotate(0deg)", transition: "transform 0.15s", display: "inline-block", fontSize: 11 }}>▶</span>
         Price & Size Charts {chartsOpen ? "" : "(tap to view)"}
       </button>
 
       {chartsOpen && maxP > 0 ? (
         <div style={{ marginBottom: 20 }}>
-          <div style={{ fontWeight: 700, fontSize: 13, color: "#16273f", marginBottom: 10 }}>Sale Price Comparison</div>
+          <div style={{ fontWeight: 700, fontSize: 13, color: "#0F1B2E", marginBottom: 10 }}>Sale Price Comparison</div>
           <div style={{ display: "flex", alignItems: "flex-end", gap: 8, height: 100, padding: "0 4px" }}>
             {priceRows.map(function (p, i) {
               var h = maxP > 0 ? (p.value / maxP) * 75 : 0;
@@ -417,9 +421,9 @@ function CompareTable(props) {
               if (p.value <= 0) return null;
               return (
                 <div key={i} style={{ flex: 1, display: "flex", flexDirection: "column", alignItems: "center", gap: 3 }}>
-                  <div style={{ fontSize: 9.5, fontWeight: 700, color: p.sub ? "#0ea5e9" : "#16273f", textAlign: "center" }}>{fmtDollar(p.value)}</div>
-                  <div style={{ width: "100%", height: h, background: p.sub ? "#0ea5e9" : "#64748b", borderRadius: "3px 3px 0 0" }}></div>
-                  <div style={{ fontSize: 9.5, fontWeight: p.sub ? 700 : 500, color: p.sub ? "#0ea5e9" : "#475569", textAlign: "center" }}>{p.label}</div>
+                  <div style={{ fontSize: 9.5, fontWeight: 700, color: p.sub ? "#0D9488" : "#0F1B2E", textAlign: "center" }}>{fmtDollar(p.value)}</div>
+                  <div style={{ width: "100%", height: h, background: p.sub ? "#0D9488" : "#64748b", borderRadius: "3px 3px 0 0" }}></div>
+                  <div style={{ fontSize: 9.5, fontWeight: p.sub ? 700 : 500, color: p.sub ? "#0D9488" : "#5b6b80", textAlign: "center" }}>{p.label}</div>
                 </div>
               );
             })}
@@ -429,18 +433,18 @@ function CompareTable(props) {
 
       {chartsOpen && maxG > 0 ? (
         <div style={{ marginBottom: 20 }}>
-          <div style={{ fontWeight: 700, fontSize: 13, color: "#16273f", marginBottom: 8 }}>Gross Living Area</div>
+          <div style={{ fontWeight: 700, fontSize: 13, color: "#0F1B2E", marginBottom: 8 }}>Gross Living Area</div>
           {glaRows.map(function (p, i) {
             var pct = maxG > 0 ? (p.value / maxG) * 100 : 0;
             if (p.value <= 0) return null;
             return (
               <div key={i} style={{ marginBottom: 6 }}>
                 <div style={{ display: "flex", justifyContent: "space-between", fontSize: 12, marginBottom: 2 }}>
-                  <span style={{ fontWeight: p.sub ? 700 : 500, color: p.sub ? "#0ea5e9" : "#475569" }}>{p.label}</span>
+                  <span style={{ fontWeight: p.sub ? 700 : 500, color: p.sub ? "#0D9488" : "#5b6b80" }}>{p.label}</span>
                   <span style={{ fontWeight: 600 }}>{p.value.toLocaleString()} sq ft</span>
                 </div>
-                <div style={{ background: "#e2e8f0", borderRadius: 4, height: 8 }}>
-                  <div style={{ width: pct + "%", height: "100%", background: p.sub ? "#0ea5e9" : "#64748b", borderRadius: 4 }}></div>
+                <div style={{ background: "#D8DEE7", borderRadius: 4, height: 8 }}>
+                  <div style={{ width: pct + "%", height: "100%", background: p.sub ? "#0D9488" : "#64748b", borderRadius: 4 }}></div>
                 </div>
               </div>
             );
@@ -448,13 +452,13 @@ function CompareTable(props) {
         </div>
       ) : null}
 
-      <div style={{ border: "1px solid #e2e8f0", borderRadius: 8, overflow: "hidden" }}>
+      <div style={{ border: "1px solid #D8DEE7", borderRadius: 8, overflow: "hidden" }}>
         <div style={{ overflow: "auto", maxHeight: "calc(100vh - 280px)", minHeight: "500px" }}>
           <table style={{ width: "100%", borderCollapse: "collapse", fontSize: 12.5, tableLayout: "fixed", minWidth: 600 }}>
             <thead style={{ position: "sticky", top: 0, zIndex: 3 }}>
               <tr>
-                <th style={{ background: "#16273f", color: "#fff", padding: "11px 14px", textAlign: "left", width: 170, position: "sticky", left: 0, fontWeight: 600, borderRight: "1px solid #2d4361" }}>Field</th>
-                <th style={{ background: "#0ea5e9", color: "#fff", padding: "11px 14px", textAlign: "center", minWidth: 110 }}>
+                <th style={{ background: "#0F1B2E", color: "#fff", padding: "11px 14px", textAlign: "left", width: 170, position: "sticky", left: 0, fontWeight: 600, borderRight: "1px solid #2d4361" }}>Field</th>
+                <th style={{ background: "#0D9488", color: "#fff", padding: "11px 14px", textAlign: "center", minWidth: 110 }}>
                   <div style={{ fontWeight: 700 }}>Subject</div>
                   <div style={{ fontSize: 10.5, opacity: 0.9 }}>{((result.subject && result.subject.address) || "").split(",")[0]}</div>
                 </th>
@@ -487,16 +491,16 @@ function CompareTable(props) {
                 return (
                   <React.Fragment key={group}>
                     <tr>
-                      <td colSpan={2 + comps.length} style={{ background: "#f1f5f9", padding: "6px 14px", fontWeight: 700, fontSize: 10.5, color: "#64748b", textTransform: "uppercase", letterSpacing: "0.06em" }}>{group}</td>
+                      <td colSpan={2 + comps.length} style={{ background: "#EEF2F7", padding: "6px 14px", fontWeight: 700, fontSize: 10.5, color: "#64748b", textTransform: "uppercase", letterSpacing: "0.06em" }}>{group}</td>
                     </tr>
                     {fields.map(function (f, ri) {
                       var s = sv[f.key] || "—";
                       return (
                         <tr key={f.key} style={{ background: ri % 2 === 0 ? "#fff" : "#fafbfc" }}>
-                          <td style={{ padding: "9px 14px", fontWeight: 600, color: "#475569", background: ri % 2 === 0 ? "#f8fafc" : "#f1f5f9", position: "sticky", left: 0, borderRight: "1px solid #e2e8f0", fontSize: 12, overflow: "visible" }}>
+                          <td style={{ padding: "9px 14px", fontWeight: 600, color: "#5b6b80", background: ri % 2 === 0 ? "#EEF2F7" : "#EEF2F7", position: "sticky", left: 0, borderRight: "1px solid #D8DEE7", fontSize: 12, overflow: "visible" }}>
                             <FieldLabel label={f.label} tooltip={FIELD_TOOLTIPS[f.key]} />
                           </td>
-                          <td style={{ padding: "9px 14px", textAlign: "center", fontWeight: 700, color: "#0369a1", background: "#f0f9ff", borderRight: "1px solid #e2e8f0" }}>{s}</td>
+                          <td style={{ padding: "9px 14px", textAlign: "center", fontWeight: 700, color: "#0D9488", background: "rgba(13,148,136,0.08)", borderRight: "1px solid #D8DEE7" }}>{s}</td>
                           {comps.map(function (c, ci) {
                             var v = c[f.key] || "—";
                             var l = diffLevel(v, s, f.key);
@@ -505,7 +509,7 @@ function CompareTable(props) {
                             var bg = "transparent";
                             if (maj) bg = "#fef2f2";
                             else if (minr) bg = "#fffbeb";
-                            var color = "#1e293b";
+                            var color = "#0F1B2E";
                             if (maj) color = "#b91c1c";
                             else if (minr) color = "#92400e";
                             return (
@@ -515,7 +519,7 @@ function CompareTable(props) {
                                 background: bg,
                                 color: color,
                                 fontWeight: (maj || minr) ? 600 : 400,
-                                borderRight: ci < comps.length - 1 ? "1px solid #f1f5f9" : "none",
+                                borderRight: ci < comps.length - 1 ? "1px solid #EEF2F7" : "none",
                                 maxWidth: 160,
                                 overflow: "hidden",
                                 textOverflow: "ellipsis",
@@ -574,7 +578,7 @@ function ResultView(props) {
         <div style={{ fontSize: 26, lineHeight: 1 }}>{plainLanguageIcon(result.recommendation)}</div>
         <div style={{ flex: 1 }}>
           <div style={{ fontSize: 16, fontWeight: 700, color: headlineColor, marginBottom: 4 }}>{plainLanguageSummary(result)}</div>
-          <div style={{ fontSize: 13, color: "#475569" }}>
+          <div style={{ fontSize: 13, color: "#5b6b80" }}>
             {(result.subject && result.subject.address) || ""}{(result.subject && result.subject.city) ? (", " + result.subject.city) : ""}
             {(result.salesComparison && result.salesComparison.appraisedValue) ? (" · Appraised at " + result.salesComparison.appraisedValue) : ""}
           </div>
@@ -586,12 +590,12 @@ function ResultView(props) {
 
       {showDetails ? (
         <div style={{ display: "grid", gridTemplateColumns: "repeat(3,1fr)", gap: 14, marginBottom: 22 }}>
-          <div style={{ background: "#fff", borderRadius: 8, padding: 22, textAlign: "center", border: "1px solid #e2e8f0" }}>
+          <div style={{ background: "#fff", borderRadius: 8, padding: 22, textAlign: "center", border: "1px solid #D8DEE7" }}>
             <div style={{ fontSize: 11.5, color: "#64748b", marginBottom: 8, fontWeight: 600, letterSpacing: "0.04em" }}>RISK SCORE</div>
             <div style={{ fontSize: 38, fontWeight: 700, color: scoreColor(result.qualityScore) }}>{result.qualityScore}</div>
             <div style={{ fontSize: 12, color: "#94a3b8" }}>average across comps · 0 = lowest risk</div>
             {sd && sd.compScores && sd.compScores.length > 0 ? (
-              <div style={{ fontSize: 11, color: "#94a3b8", marginTop: 8, lineHeight: 1.6, borderTop: "1px solid #f1f5f9", paddingTop: 8, textAlign: "left" }}>
+              <div style={{ fontSize: 11, color: "#94a3b8", marginTop: 8, lineHeight: 1.6, borderTop: "1px solid #EEF2F7", paddingTop: 8, textAlign: "left" }}>
                 {sd.compScores.map(function (cs, i) {
                   return (
                     <div key={i} style={{ display: "flex", justifyContent: "space-between", marginBottom: 2 }}>
@@ -603,11 +607,11 @@ function ResultView(props) {
               </div>
             ) : null}
           </div>
-          <div style={{ background: "#fff", borderRadius: 8, padding: 22, textAlign: "center", border: "1px solid #e2e8f0" }}>
+          <div style={{ background: "#fff", borderRadius: 8, padding: 22, textAlign: "center", border: "1px solid #D8DEE7" }}>
             <div style={{ fontSize: 11.5, color: "#64748b", marginBottom: 8, fontWeight: 600, letterSpacing: "0.04em" }}>RECOMMENDATION</div>
             <div style={{ background: recBg, color: recFg, display: "inline-block", padding: "7px 16px", borderRadius: BR, fontWeight: 700, fontSize: 14 }}>{recLabel}</div>
           </div>
-          <div style={{ background: "#fff", borderRadius: 8, padding: 22, textAlign: "center", border: "1px solid #e2e8f0" }}>
+          <div style={{ background: "#fff", borderRadius: 8, padding: 22, textAlign: "center", border: "1px solid #D8DEE7" }}>
             <div style={{ fontSize: 11.5, color: "#64748b", marginBottom: 8, fontWeight: 600, letterSpacing: "0.04em" }}>FLAGS</div>
             <div style={{ display: "flex", justifyContent: "center", gap: 8, flexWrap: "wrap" }}>
               {["high", "medium", "low"].map(function (s) {
@@ -622,7 +626,7 @@ function ResultView(props) {
       ) : null}
 
       {result.salesComparison && result.salesComparison.appraisedValue ? (
-        <div style={{ background: "#16273f", borderRadius: 8, padding: "18px 26px", marginBottom: 22, color: "#fff", display: "flex", justifyContent: "space-between", alignItems: "center", flexWrap: "wrap", gap: 10, borderLeft: "4px solid #0ea5e9" }}>
+        <div style={{ background: "#0F1B2E", borderRadius: 8, padding: "18px 26px", marginBottom: 22, color: "#fff", display: "flex", justifyContent: "space-between", alignItems: "center", flexWrap: "wrap", gap: 10, borderLeft: "4px solid #0D9488" }}>
           <div>
             <div style={{ fontSize: 11.5, color: "#94a8c2", fontWeight: 600, letterSpacing: "0.04em" }}>APPRAISED VALUE</div>
             <div style={{ fontSize: 30, fontWeight: 700 }}>{result.salesComparison.appraisedValue}</div>
@@ -635,7 +639,7 @@ function ResultView(props) {
         </div>
       ) : null}
 
-      <div style={{ display: "flex", gap: 4, marginBottom: 18, flexWrap: "wrap", borderBottom: "1px solid #e2e8f0" }}>
+      <div style={{ display: "flex", gap: 4, marginBottom: 18, flexWrap: "wrap", borderBottom: "1px solid #D8DEE7" }}>
         {tabs.map(function (t) {
           var label;
           if (t === "flags") label = "Flags (" + (result.flags || []).length + ")";
@@ -645,7 +649,7 @@ function ResultView(props) {
           var biasLevel = result.biasAnalysis ? result.biasAnalysis.riskLevel : null;
           var showBiasDot = t === "bias" && biasLevel && biasLevel !== "none";
           return (
-            <button key={t} onClick={function () { setActiveTab(t); }} style={{ padding: "10px 16px", border: "none", borderBottom: activeTab === t ? "2px solid #0ea5e9" : "2px solid transparent", cursor: "pointer", fontWeight: 600, fontSize: 13, background: "transparent", color: activeTab === t ? "#16273f" : "#64748b", marginBottom: "-1px", position: "relative" }}>
+            <button key={t} onClick={function () { setActiveTab(t); }} style={{ padding: "10px 16px", border: "none", borderBottom: activeTab === t ? "2px solid #0D9488" : "2px solid transparent", cursor: "pointer", fontWeight: 600, fontSize: 13, background: "transparent", color: activeTab === t ? "#0F1B2E" : "#64748b", marginBottom: "-1px", position: "relative" }}>
               {label}
               {showBiasDot ? (
                 <span style={{ position: "absolute", top: 2, right: 2, width: 7, height: 7, borderRadius: "50%", background: biasLevel === "high" ? "#dc2626" : biasLevel === "medium" ? "#d97706" : "#ca8a04" }}></span>
@@ -655,12 +659,12 @@ function ResultView(props) {
         })}
       </div>
 
-      <div style={{ background: "#fff", borderRadius: 8, padding: activeTab === "comps" ? "14px" : "22px", border: "1px solid #e2e8f0" }}>
+      <div style={{ background: "#fff", borderRadius: 8, padding: activeTab === "comps" ? "14px" : "22px", border: "1px solid #D8DEE7" }}>
         {activeTab === "summary" ? (
           <div>
-            <h3 style={{ margin: "0 0 12px", color: "#16273f" }}>Quality Summary</h3>
-            <p style={{ color: "#475569", lineHeight: 1.7, margin: "0 0 20px" }}>{result.qualitySummary}</p>
-            <h3 style={{ margin: "0 0 12px", color: "#16273f" }}>Key Details</h3>
+            <h3 style={{ margin: "0 0 12px", color: "#0F1B2E" }}>Quality Summary</h3>
+            <p style={{ color: "#5b6b80", lineHeight: 1.7, margin: "0 0 20px" }}>{result.qualitySummary}</p>
+            <h3 style={{ margin: "0 0 12px", color: "#0F1B2E" }}>Key Details</h3>
             <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 10 }}>
               {kv("Borrower", result.subject ? result.subject.borrower : null)}
               {kv("Lender", result.subject ? result.subject.lender : null)}
@@ -675,11 +679,11 @@ function ResultView(props) {
         ) : null}
         {activeTab === "property" ? (
           <div>
-            <h3 style={{ margin: "0 0 16px", color: "#16273f" }}>Subject Property</h3>
+            <h3 style={{ margin: "0 0 16px", color: "#0F1B2E" }}>Subject Property</h3>
             <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 10, marginBottom: 20 }}>
               {Object.entries(result.subject || {}).map(function (entry) { return kv(entry[0], entry[1]); })}
             </div>
-            <h3 style={{ margin: "0 0 16px", color: "#16273f" }}>Site & Improvements</h3>
+            <h3 style={{ margin: "0 0 16px", color: "#0F1B2E" }}>Site & Improvements</h3>
             <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 10 }}>
               {Object.entries(result.siteAndImprovements || {}).map(function (entry) { return kv(entry[0], entry[1]); })}
             </div>
@@ -687,7 +691,7 @@ function ResultView(props) {
         ) : null}
         {activeTab === "market" ? (
           <div>
-            <h3 style={{ margin: "0 0 16px", color: "#16273f" }}>Market Conditions</h3>
+            <h3 style={{ margin: "0 0 16px", color: "#0F1B2E" }}>Market Conditions</h3>
             <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 10 }}>
               {Object.entries(result.marketConditions || {}).map(function (entry) { return kv(entry[0], entry[1]); })}
             </div>
@@ -696,7 +700,7 @@ function ResultView(props) {
         {activeTab === "comps" ? <CompareTable result={result} /> : null}
         {activeTab === "appraiser" ? (
           <div>
-            <h3 style={{ margin: "0 0 16px", color: "#16273f" }}>Appraiser Information</h3>
+            <h3 style={{ margin: "0 0 16px", color: "#0F1B2E" }}>Appraiser Information</h3>
             <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 10 }}>
               {Object.entries(result.appraiser || {}).map(function (entry) { return kv(entry[0], entry[1]); })}
             </div>
@@ -704,13 +708,13 @@ function ResultView(props) {
         ) : null}
         {activeTab === "flags" ? (
           <div>
-            <h3 style={{ margin: "0 0 4px", color: "#16273f" }}>Review Flags</h3>
+            <h3 style={{ margin: "0 0 4px", color: "#0F1B2E" }}>Review Flags</h3>
             <p style={{ color: "#94a3b8", fontSize: 12, margin: "0 0 16px" }}>Contextual AI notes. The Risk Score is calculated separately from the red/yellow field differences in Compare Homes.</p>
             {sortedFlags.length === 0 ? (
               <div style={{ textAlign: "center", padding: 32, color: "#16a34a", fontWeight: 600 }}>No flags found, appraisal looks clean!</div>
             ) : (
               sortedFlags.map(function (f, i) {
-                var bg = "#f0f9ff";
+                var bg = "rgba(13,148,136,0.08)";
                 if (f.severity === "high") bg = "#fef2f2";
                 else if (f.severity === "medium") bg = "#fffbeb";
                 return (
@@ -718,7 +722,7 @@ function ResultView(props) {
                     <div style={{ fontWeight: 700, color: sevColor(f.severity), minWidth: 60, fontSize: 12, textTransform: "uppercase", paddingTop: 2 }}>{f.severity}</div>
                     <div>
                       <div style={{ fontWeight: 600, fontSize: 13, marginBottom: 2 }}>{f.category}</div>
-                      <div style={{ color: "#475569", fontSize: 13 }}>{f.message}</div>
+                      <div style={{ color: "#5b6b80", fontSize: 13 }}>{f.message}</div>
                     </div>
                   </div>
                 );
@@ -737,23 +741,23 @@ function ResultView(props) {
           else if (ba.riskLevel === "high") { levelBg = "#fef2f2"; levelColor = "#991b1b"; levelLabel = "High Concern"; }
           return (
             <div>
-              <h3 style={{ margin: "0 0 4px", color: "#16273f" }}>Fair Housing Language Review</h3>
+              <h3 style={{ margin: "0 0 4px", color: "#0F1B2E" }}>Fair Housing Language Review</h3>
               <p style={{ color: "#94a3b8", fontSize: 12, margin: "0 0 16px" }}>
                 Scans narrative comments and descriptions for language that may raise Fair Housing Act concerns. This is informational only and does not affect the Risk Score. Always use independent professional judgment, this is not legal advice.
               </p>
               <div style={{ display: "inline-block", background: levelBg, color: levelColor, padding: "6px 14px", borderRadius: BR, fontWeight: 700, fontSize: 13, marginBottom: 16 }}>
                 {levelLabel}
               </div>
-              {ba.summary ? <p style={{ color: "#475569", lineHeight: 1.7, margin: "0 0 18px" }}>{ba.summary}</p> : null}
+              {ba.summary ? <p style={{ color: "#5b6b80", lineHeight: 1.7, margin: "0 0 18px" }}>{ba.summary}</p> : null}
               {ba.findings && ba.findings.length > 0 ? (
                 <div>
-                  <h4 style={{ margin: "0 0 10px", color: "#16273f", fontSize: 13.5 }}>Flagged Language</h4>
+                  <h4 style={{ margin: "0 0 10px", color: "#0F1B2E", fontSize: 13.5 }}>Flagged Language</h4>
                   {ba.findings.map(function (f, i) {
                     return (
                       <div key={i} style={{ background: "#fffbeb", border: "1px solid #fde68a", borderRadius: 8, padding: 14, marginBottom: 10 }}>
                         <div style={{ fontStyle: "italic", color: "#78350f", fontSize: 13.5, marginBottom: 6 }}>"{f.quote}"</div>
                         <div style={{ fontWeight: 700, fontSize: 11.5, color: "#92400e", textTransform: "uppercase", marginBottom: 4 }}>{f.category}</div>
-                        <div style={{ color: "#475569", fontSize: 13 }}>{f.explanation}</div>
+                        <div style={{ color: "#5b6b80", fontSize: 13 }}>{f.explanation}</div>
                       </div>
                     );
                   })}
@@ -767,7 +771,7 @@ function ResultView(props) {
       </div>
 
       {onReset ? (
-        <button onClick={onReset} style={{ marginTop: 18, width: "100%", padding: 12, background: "#fff", border: "1px solid #cbd5e1", borderRadius: 6, cursor: "pointer", fontWeight: 600, color: "#475569", fontSize: 13.5 }}>Analyze Another Appraisal</button>
+        <button onClick={onReset} style={{ marginTop: 18, width: "100%", padding: 12, background: "#fff", border: "1px solid #D8DEE7", borderRadius: 6, cursor: "pointer", fontWeight: 600, color: "#5b6b80", fontSize: 13.5 }}>Analyze Another Appraisal</button>
       ) : null}
     </div>
   );
@@ -783,7 +787,7 @@ function PaginationBar(props) {
   var atFirst = page === 1;
   var atLast = page === totalPages;
   function btn(disabled) {
-    return { padding: "6px 10px", borderRadius: 6, border: "1px solid #e2e8f0", background: "#fff", color: disabled ? "#cbd5e1" : "#475569", fontWeight: 600, fontSize: 12, cursor: disabled ? "default" : "pointer" };
+    return { padding: "6px 10px", borderRadius: 6, border: "1px solid #D8DEE7", background: "#fff", color: disabled ? "#D8DEE7" : "#5b6b80", fontWeight: 600, fontSize: 12, cursor: disabled ? "default" : "pointer" };
   }
   return (
     <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginTop: 14, flexWrap: "wrap", gap: 8 }}>
@@ -791,7 +795,7 @@ function PaginationBar(props) {
       <div style={{ display: "flex", gap: 6, alignItems: "center" }}>
         <button onClick={function () { onPage(1); }} disabled={atFirst} style={btn(atFirst)}>« First</button>
         <button onClick={function () { onPage(Math.max(1, page - 1)); }} disabled={atFirst} style={btn(atFirst)}>‹ Prev</button>
-        <span style={{ fontSize: 12.5, color: "#475569", padding: "0 6px" }}>Page {page} of {totalPages}</span>
+        <span style={{ fontSize: 12.5, color: "#5b6b80", padding: "0 6px" }}>Page {page} of {totalPages}</span>
         <button onClick={function () { onPage(Math.min(totalPages, page + 1)); }} disabled={atLast} style={btn(atLast)}>Next ›</button>
         <button onClick={function () { onPage(totalPages); }} disabled={atLast} style={btn(atLast)}>Last »</button>
       </div>
@@ -803,8 +807,13 @@ var API_BASE = "http://localhost:5174/api";
 
 export default function App() {
   var modeState = useState("single"); var mode = modeState[0], setMode = modeState[1];
-  var authViewState = useState(null); var authView = authViewState[0], setAuthView = authViewState[1];
-  var authFormState = useState({ email: "", password: "", orgName: "" }); var authForm = authFormState[0], setAuthForm = authFormState[1];
+  var authViewState = useState(function () {
+    try {
+      return new URLSearchParams(window.location.search).get("signup") === "true" ? "signup" : null;
+    } catch (e) { return null; }
+  });
+  var authView = authViewState[0], setAuthView = authViewState[1];
+  var authFormState = useState({ email: "", password: "", orgName: "", plan: "individual" }); var authForm = authFormState[0], setAuthForm = authFormState[1];
   var fakeUserState = useState(null); var fakeUser = fakeUserState[0], setFakeUser = fakeUserState[1];
   var authTokenState = useState(function () {
     try { return localStorage.getItem("appraisal_auth_token") || null; } catch (e) { return null; }
@@ -818,6 +827,7 @@ export default function App() {
     } catch (e) {}
   }
   var authErrorState = useState(null); var authError = authErrorState[0], setAuthError = authErrorState[1];
+  var enterpriseConfirmedState = useState(false); var enterpriseConfirmed = enterpriseConfirmedState[0], setEnterpriseConfirmed = enterpriseConfirmedState[1];
   var fileState = useState(null); var file = fileState[0], setFile = fileState[1];
   var loadingState = useState(false); var loading = loadingState[0], setLoading = loadingState[1];
   var resultState = useState(null); var result = resultState[0], setResult = resultState[1];
@@ -1021,9 +1031,12 @@ export default function App() {
 
       var analysisId = enqueueData.id;
 
-      var maxAttempts = 60;
+      // Poll every 3 seconds for up to 5 minutes (100 attempts).
+      // Raised from 60×2s=120s because verbatim narrative extraction
+      // takes longer than the old short-summary approach.
+      var maxAttempts = 100;
       for (var attempt = 0; attempt < maxAttempts; attempt++) {
-        await new Promise(function (res) { setTimeout(res, 2000); });
+        await new Promise(function (res) { setTimeout(res, 3000); });
         var pollResp = await apiFetch("/analyze/" + analysisId);
         var pollData = await pollResp.json();
         if (!pollResp.ok) throw new Error(pollData.error || "Failed to check analysis status");
@@ -1040,7 +1053,12 @@ export default function App() {
           throw new Error(pollData.error_message || "Analysis failed on the server.");
         }
       }
-      throw new Error("Analysis is taking longer than expected. Please check History shortly.");
+      // Timed out — result is still processing but taking unusually long.
+      // Switch to History view so the user sees it appear automatically
+      // when it completes, rather than sitting on a stuck loading screen.
+      setMode("history");
+      openHistory();
+      throw new Error("Analysis is taking longer than expected — switching to History where your result will appear automatically when ready.");
     })();
   }, [authToken]);
 
@@ -1049,11 +1067,28 @@ export default function App() {
       setFile(f); setResult(null); setError(null); setLoading(true);
       try {
         var parsed = await analyzeOne(f);
-        setResult(parsed); setActiveTab("summary");
-      } catch (err) { setError(err.message || "Analysis failed."); }
-      finally { setLoading(false); }
+        setResult(parsed);
+        // Refresh history so the new result appears immediately if user
+        // switches to History tab, without needing a manual refresh.
+        loadHistory();
+      } catch (e) {
+        // If it timed out, we already switched to History — don't show error
+        if (e.message && e.message.includes("switching to History")) {
+          // Start polling History every 5 seconds until the result appears
+          var refreshCount = 0;
+          var refreshInterval = setInterval(async function () {
+            refreshCount++;
+            await loadHistory();
+            if (refreshCount >= 24) clearInterval(refreshInterval); // stop after 2 min
+          }, 5000);
+        } else {
+          setError(e.message || "Analysis failed.");
+        }
+      } finally {
+        setLoading(false);
+      }
     })();
-  }, [analyzeOne]);
+  }, [analyzeOne, loadHistory]);
 
   var processBatch = useCallback(function (files) {
     return (async function () {
@@ -1121,27 +1156,136 @@ export default function App() {
   var hPI = visHist.slice(hPS, hPS + historyPageSize);
   var favCount = historyEntries.filter(function (e) { return e.favorite; }).length;
 
-  var hdBtn = { background: "transparent", border: "1px solid #2d4361", color: "#cbd5e1", borderRadius: 6, padding: "7px 14px", fontWeight: 600, fontSize: 12, cursor: "pointer" };
-  function tabBtn(active) {
-    return { padding: "9px 20px", borderRadius: 6, border: "none", cursor: "pointer", fontWeight: 600, fontSize: 13, background: active ? "#16273f" : "transparent", color: active ? "#fff" : "#475569" };
+  var hdBtn = { background: "transparent", border: "1px solid rgba(244,239,226,0.35)", color: colors.paper, borderRadius: radius, padding: "7px 14px", fontWeight: 600, fontSize: 12, cursor: "pointer" };
+  // Closes the sign-in/sign-up modal. If the person isn't actually logged in
+  // (e.g. they came from the landing page's "Start Free" and backed out
+  // without completing signup), send them back to the landing page instead
+  // of leaving them on the bare dashboard shell with no working auth.
+  function closeAuthModal() {
+    if (!fakeUser) {
+      window.location.href = "/landing.html";
+    } else {
+      setAuthView(null);
+    }
   }
 
-  return (
-    <div style={{ fontFamily: "'Inter','Segoe UI',system-ui,sans-serif", minHeight: "100vh", background: "#f4f6f8", color: "#1e2a38" }}>
-      <div style={{ background: "#16273f", padding: "18px 28px", display: "flex", alignItems: "center", justifyContent: "space-between", gap: 12, flexWrap: "wrap" }}>
-        <div style={{ display: "flex", alignItems: "center", gap: 14 }}>
-          <div style={{ width: 46, height: 46, borderRadius: 9, background: "#0ea5e9", display: "flex", alignItems: "center", justifyContent: "center", fontSize: 14, fontWeight: 700, color: "#0a1929", flexShrink: 0, letterSpacing: "0.02em" }}>1004</div>
-          <div>
-            <div style={{ color: "#fff", fontWeight: 600, fontSize: 17, letterSpacing: "-0.01em" }}>Appraisal Analyzer</div>
-            <div style={{ color: "#94a8c2", fontSize: 12, fontWeight: 400 }}>Underwriting review platform</div>
+  function tabBtn(active) {
+    return { padding: "9px 20px", borderRadius: radius, border: "none", cursor: "pointer", fontWeight: 600, fontSize: 13, fontFamily: fonts.mono, background: active ? colors.ink : "transparent", color: active ? colors.paper : colors.inkMuted };
+  }
+
+        var authModalNode = authView ? (
+        <div style={{ position: "fixed", inset: 0, background: "rgba(15,27,46,0.7)", display: "flex", alignItems: "center", justifyContent: "center", zIndex: 60, padding: 16, fontFamily: "'IBM Plex Sans',sans-serif" }} onClick={function (e) { if (e.target === e.currentTarget) closeAuthModal(); }}>
+          <div style={{ background: "#F7F9FC", borderRadius: 3, padding: 30, maxWidth: 420, width: "100%", border: "1px solid #D8DEE7", boxShadow: "0 30px 70px -20px rgba(0,0,0,0.5)" }}>
+            <div style={{ display: "flex", justifyContent: "space-between", alignItems: "flex-start", marginBottom: 22 }}>
+              <div>
+                <div style={{ fontFamily: "'IBM Plex Mono',monospace", fontSize: 11, letterSpacing: "0.1em", color: "#0D9488", textTransform: "uppercase", marginBottom: 6 }}>1004 Appraisal Analyzer</div>
+                <h2 style={{ margin: 0, color: "#0F1B2E", fontSize: 22, fontWeight: 700, fontFamily: "'IBM Plex Mono',monospace", letterSpacing: "-0.01em" }}>{authView === "signin" ? "Sign In" : "Create Account"}</h2>
+              </div>
+              <button onClick={closeAuthModal} style={{ background: "none", border: "none", fontSize: 22, color: "#5b6b80", cursor: "pointer", lineHeight: 1 }}>×</button>
+            </div>
+            <div style={{ background: "rgba(13,148,136,0.08)", border: "1px solid rgba(13,148,136,0.35)", borderRadius: 3, padding: "9px 12px", fontSize: 11.5, color: "#7a5c1e", marginBottom: 18, fontFamily: "'IBM Plex Mono',monospace" }}>Connected to your local backend at {API_BASE}.</div>
+            {authError ? <div style={{ background: "#fdf2f1", border: "1px solid #e8c4bf", borderRadius: 3, padding: "9px 12px", fontSize: 12.5, color: "#DC2626", marginBottom: 16 }}>{authError}</div> : null}
+            <div style={{ display: "flex", flexDirection: "column", gap: 14, marginBottom: 18 }}>
+              {authView === "signup" ? (
+                <div>
+                  <label style={{ fontFamily: "'IBM Plex Mono',monospace", fontSize: 10.5, fontWeight: 600, color: "#5b6b80", textTransform: "uppercase", letterSpacing: "0.04em", display: "block", marginBottom: 8 }}>Choose a plan</label>
+                  <div style={{ display: "flex", gap: 8, marginBottom: 6 }}>
+                    {[
+                      { id: "individual", label: "Individual", sub: "$20/mo" },
+                      { id: "team", label: "Team", sub: "$49/mo" },
+                      { id: "enterprise", label: "Enterprise", sub: "Contact us" },
+                    ].map(function (p) {
+                      var active = authForm.plan === p.id;
+                      return (
+                        <div key={p.id} onClick={function () { setAuthForm(Object.assign({}, authForm, { plan: p.id })); }}
+                          style={{ flex: 1, border: "1.5px solid " + (active ? "#0D9488" : "#D8DEE7"), background: active ? "rgba(13,148,136,0.1)" : "#fff", borderRadius: 3, padding: "10px 8px", textAlign: "center", cursor: "pointer" }}>
+                          <div style={{ fontWeight: 700, fontSize: 12.5, color: active ? "#0F1B2E" : "#5b6b80", fontFamily: "'IBM Plex Mono',monospace" }}>{p.label}</div>
+                          <div style={{ fontSize: 11, color: "#94a3b8", marginTop: 2 }}>{p.sub}</div>
+                        </div>
+                      );
+                    })}
+                  </div>
+                  {authForm.plan === "team" ? <div style={{ fontSize: 11.5, color: "#7a8699", marginBottom: 10 }}>Starts with 5 seats — add or remove teammates anytime from the Account tab.</div> : null}
+                  {authForm.plan === "enterprise" ? <div style={{ fontSize: 11.5, color: "#7a8699", marginBottom: 10 }}>Enterprise accounts are set up with our team. You'll get full access to explore while we follow up.</div> : null}
+                </div>
+              ) : null}
+              {authView === "signup" ? (
+                <div>
+                  <label style={{ fontFamily: "'IBM Plex Mono',monospace", fontSize: 10.5, fontWeight: 600, color: "#5b6b80", textTransform: "uppercase", letterSpacing: "0.04em", display: "block", marginBottom: 6 }}>Organization / Bank Name</label>
+                  <input value={authForm.orgName} onChange={function (e) { setAuthForm(Object.assign({}, authForm, { orgName: e.target.value })); }} placeholder="e.g. Acme Lending" style={{ width: "100%", padding: "10px 12px", borderRadius: 3, border: "1px solid #D8DEE7", fontSize: 14, color: "#0F1B2E", background: "#fff", boxSizing: "border-box" }} />
+                </div>
+              ) : null}
+              <div>
+                <label style={{ fontFamily: "'IBM Plex Mono',monospace", fontSize: 10.5, fontWeight: 600, color: "#5b6b80", textTransform: "uppercase", letterSpacing: "0.04em", display: "block", marginBottom: 6 }}>Email</label>
+                <input type="email" value={authForm.email} onChange={function (e) { setAuthForm(Object.assign({}, authForm, { email: e.target.value })); }} placeholder="you@bank.com" style={{ width: "100%", padding: "10px 12px", borderRadius: 3, border: "1px solid #D8DEE7", fontSize: 14, color: "#0F1B2E", background: "#fff", boxSizing: "border-box" }} />
+              </div>
+              <div>
+                <label style={{ fontFamily: "'IBM Plex Mono',monospace", fontSize: 10.5, fontWeight: 600, color: "#5b6b80", textTransform: "uppercase", letterSpacing: "0.04em", display: "block", marginBottom: 6 }}>Password</label>
+                <input type="password" value={authForm.password} onChange={function (e) { setAuthForm(Object.assign({}, authForm, { password: e.target.value })); }} placeholder="••••••••" style={{ width: "100%", padding: "10px 12px", borderRadius: 3, border: "1px solid #D8DEE7", fontSize: 14, color: "#0F1B2E", background: "#fff", boxSizing: "border-box" }} />
+              </div>
+            </div>
+            <button onClick={function () {
+              if (!authForm.email || !authForm.password) return;
+              setAuthError(null);
+              var path = authView === "signin" ? "/auth/login" : "/auth/signup";
+              var body = authView === "signin"
+                ? { email: authForm.email, password: authForm.password }
+                : { email: authForm.email, password: authForm.password, orgName: authForm.orgName, plan: authForm.plan };
+              fetch(API_BASE + path, {
+                method: "POST",
+                headers: { "Content-Type": "application/json" },
+                body: JSON.stringify(body)
+              }).then(function (r) { return r.json().then(function (data) { return { ok: r.ok, data: data }; }); })
+                .then(function (resultAuth) {
+                  if (!resultAuth.ok) { setAuthError(resultAuth.data.error || "Something went wrong."); return; }
+                  setAuthToken(resultAuth.data.token);
+                  setFakeUser(resultAuth.data.user);
+                  if (resultAuth.data.requestedEnterprise) {
+                    setEnterpriseConfirmed(true);
+                  } else {
+                    setAuthView(null);
+                    setAuthForm({ email: "", password: "", orgName: "", plan: "individual" });
+                  }
+                })
+                .catch(function () { setAuthError("Could not reach the server. Is the backend running?"); });
+            }} style={{ width: "100%", padding: "12px 16px", borderRadius: 3, border: "none", background: "#0F1B2E", color: "#F7F9FC", fontWeight: 700, fontSize: 14, fontFamily: "'IBM Plex Mono',monospace", letterSpacing: "0.01em", cursor: "pointer", marginBottom: 12 }}>
+              {authView === "signin" ? "Sign In" : "Create Account"}
+            </button>
+            {enterpriseConfirmed ? (
+              <div style={{ background: "rgba(22,163,74,0.08)", border: "1px solid rgba(22,163,74,0.35)", borderRadius: 3, padding: "13px 14px", marginBottom: 10, fontSize: 13, color: "#16A34A" }}>
+                Thanks! Your account is ready to explore. Our team will reach out shortly to set up your Enterprise plan.
+                <button onClick={function () { setAuthView(null); setEnterpriseConfirmed(false); setAuthForm({ email: "", password: "", orgName: "", plan: "individual" }); }} style={{ display: "block", marginTop: 10, background: "#0F1B2E", color: "#F7F9FC", border: "none", borderRadius: 3, padding: "8px 14px", fontWeight: 600, fontSize: 12.5, fontFamily: "'IBM Plex Mono',monospace", cursor: "pointer" }}>
+                  Continue
+                </button>
+              </div>
+            ) : null}
+            <div style={{ textAlign: "center", fontSize: 13, color: "#5b6b80" }}>
+              {authView === "signin" ? (
+                <span>Don't have an account? <button onClick={function () { setAuthView("signup"); }} style={{ background: "none", border: "none", color: "#0D9488", fontWeight: 600, cursor: "pointer", padding: 0 }}>Sign up</button></span>
+              ) : (
+                <span>Already have an account? <button onClick={function () { setAuthView("signin"); }} style={{ background: "none", border: "none", color: "#0D9488", fontWeight: 600, cursor: "pointer", padding: 0 }}>Sign in</button></span>
+              )}
+            </div>
           </div>
         </div>
+      ) : null;
+
+  return (
+    <div style={pageBg()}>
+      <div style={{ background: colors.ink, padding: "18px 28px", display: "flex", alignItems: "center", justifyContent: "space-between", gap: 12, flexWrap: "wrap" }}>
+        <a href="/landing.html" style={{ display: "flex", alignItems: "center", gap: 14, textDecoration: "none", cursor: "pointer" }}>
+          <div style={{ width: 46, height: 46, borderRadius: radius, background: colors.paper, display: "flex", alignItems: "center", justifyContent: "center", fontSize: 13, fontWeight: 700, color: colors.ink, flexShrink: 0, letterSpacing: "0.02em", fontFamily: fonts.mono }}>1004</div>
+          <div>
+            <div style={{ color: colors.paper, fontWeight: 600, fontSize: 17, letterSpacing: "-0.01em", fontFamily: fonts.mono }}>Appraisal Analyzer</div>
+            <div style={{ color: colors.inkFaint, fontSize: 12, fontWeight: 400 }}>Underwriting review platform</div>
+          </div>
+        </a>
         <div>
           {fakeUser ? (
             <div style={{ display: "flex", alignItems: "center", gap: 12 }}>
               <div style={{ textAlign: "right" }}>
-                <div style={{ color: "#fff", fontWeight: 600, fontSize: 13 }}>{fakeUser.email}</div>
-                {fakeUser.orgName ? <div style={{ color: "#94a8c2", fontSize: 11 }}>{fakeUser.orgName}</div> : null}
+                <div style={{ color: colors.paper, fontWeight: 600, fontSize: 13 }}>{fakeUser.email}</div>
+                {fakeUser.orgName ? <div style={{ color: colors.inkFaint, fontSize: 11 }}>{fakeUser.orgName}</div> : null}
               </div>
               <button onClick={function () {
                 setFakeUser(null);
@@ -1163,20 +1307,20 @@ export default function App() {
           ) : (
             <div style={{ display: "flex", gap: 8 }}>
               <button onClick={function () { setAuthView("signin"); }} style={hdBtn}>Sign In</button>
-              <button onClick={function () { setAuthView("signup"); }} style={{ background: "#0ea5e9", border: "none", color: "#0a1929", borderRadius: 6, padding: "8px 16px", fontWeight: 700, fontSize: 13, cursor: "pointer" }}>Sign Up</button>
+              <button onClick={function () { setAuthView("signup"); }} style={btnPrimary({ background: colors.paper, color: colors.ink })}>Sign Up</button>
             </div>
           )}
         </div>
       </div>
 
-      <div style={{ background: "#fef9ec", borderBottom: "1px solid #f2e2b3", padding: "9px 28px", display: "flex", alignItems: "center", gap: 8, fontSize: 12.5, color: "#7a5c1e" }}>
+      <div style={{ background: colors.brassSoft, borderBottom: "1px solid rgba(13,148,136,0.3)", padding: "9px 28px", display: "flex", alignItems: "center", gap: 8, fontSize: 12.5, color: "#7a5c1e", fontFamily: fonts.mono }}>
         <span>⚠️</span><span>AI-generated analysis is a decision-support aid only and may contain errors. Always independently verify results before relying on them.</span>
       </div>
 
       {requestTarget ? (
         <div style={{ position: "fixed", inset: 0, background: "rgba(10,15,25,0.6)", display: "flex", alignItems: "center", justifyContent: "center", zIndex: 70, padding: 16 }} onClick={function (e) { if (e.target === e.currentTarget) setRequestTarget(null); }}>
-          <div style={{ background: "#fff", borderRadius: 10, padding: 26, maxWidth: 420, width: "100%", border: "1px solid #e2e8f0" }}>
-            <h3 style={{ margin: "0 0 6px", color: "#16273f", fontSize: 16, fontWeight: 700 }}>Manage Access</h3>
+          <div style={{ background: "#fff", borderRadius: 10, padding: 26, maxWidth: 420, width: "100%", border: "1px solid #D8DEE7" }}>
+            <h3 style={{ margin: "0 0 6px", color: "#0F1B2E", fontSize: 16, fontWeight: 700 }}>Manage Access</h3>
             <p style={{ color: "#64748b", fontSize: 12.5, lineHeight: 1.5, margin: "0 0 14px" }}>
               Add the email of anyone who should be able to view "{requestTarget.name}" — a bank contact, your manager, or the homeowner. They'll need an account with that same email to view it. View-only, revocable anytime.
             </p>
@@ -1188,7 +1332,7 @@ export default function App() {
                   onChange={function (e) { setRecipientEmailInput(e.target.value); }}
                   onKeyDown={function (e) { if (e.key === "Enter" && recipientEmailInput) addRecipient(requestTarget.id, recipientEmailInput); }}
                   placeholder="name@example.com"
-                  style={{ width: "100%", padding: "9px 12px", borderRadius: 6, border: "1px solid #e2e8f0", fontSize: 13.5, boxSizing: "border-box" }}
+                  style={{ width: "100%", padding: "9px 12px", borderRadius: 6, border: "1px solid #D8DEE7", fontSize: 13.5, color: "#0F1B2E", boxSizing: "border-box" }}
                 />
                 {(function () {
                   var q = recipientEmailInput.trim().toLowerCase();
@@ -1199,11 +1343,11 @@ export default function App() {
                   }).slice(0, 5);
                   if (matches.length === 0) return null;
                   return (
-                    <div style={{ position: "absolute", top: "calc(100% + 4px)", left: 0, right: 0, background: "#fff", border: "1px solid #e2e8f0", borderRadius: 6, boxShadow: "0 6px 16px rgba(0,0,0,0.1)", zIndex: 10, overflow: "hidden" }}>
+                    <div style={{ position: "absolute", top: "calc(100% + 4px)", left: 0, right: 0, background: "#fff", border: "1px solid #D8DEE7", borderRadius: 6, boxShadow: "0 6px 16px rgba(0,0,0,0.1)", zIndex: 10, overflow: "hidden" }}>
                       {matches.map(function (c, i) {
                         return (
-                          <div key={i} onClick={function () { addRecipient(requestTarget.id, c.email); }} style={{ padding: "8px 12px", cursor: "pointer", borderBottom: i < matches.length - 1 ? "1px solid #f1f5f9" : "none" }}
-                            onMouseEnter={function (e) { e.currentTarget.style.background = "#f8fafc"; }}
+                          <div key={i} onClick={function () { addRecipient(requestTarget.id, c.email); }} style={{ padding: "8px 12px", cursor: "pointer", borderBottom: i < matches.length - 1 ? "1px solid #EEF2F7" : "none" }}
+                            onMouseEnter={function (e) { e.currentTarget.style.background = "#EEF2F7"; }}
                             onMouseLeave={function (e) { e.currentTarget.style.background = "#fff"; }}>
                             <div style={{ fontWeight: 600, fontSize: 13 }}>{c.email}</div>
                             <div style={{ fontSize: 11, color: "#94a3b8" }}>{c.label}</div>
@@ -1214,14 +1358,14 @@ export default function App() {
                   );
                 })()}
               </div>
-              <button onClick={function () { if (recipientEmailInput) addRecipient(requestTarget.id, recipientEmailInput); }} style={{ padding: "9px 16px", borderRadius: 6, border: "none", background: "#16273f", color: "#fff", fontWeight: 700, fontSize: 13, cursor: "pointer", whiteSpace: "nowrap" }}>
+              <button onClick={function () { if (recipientEmailInput) addRecipient(requestTarget.id, recipientEmailInput); }} style={{ padding: "9px 16px", borderRadius: 6, border: "none", background: "#0F1B2E", color: "#fff", fontWeight: 700, fontSize: 13, cursor: "pointer", whiteSpace: "nowrap" }}>
                 Add
               </button>
             </div>
 
             {recipientError ? <div style={{ background: "#fef2f2", border: "1px solid #fecaca", borderRadius: 6, padding: "7px 10px", fontSize: 12, color: "#b91c1c", marginBottom: 10 }}>{recipientError}</div> : null}
 
-            <div style={{ borderTop: "1px solid #f1f5f9", paddingTop: 10, marginTop: 4 }}>
+            <div style={{ borderTop: "1px solid #EEF2F7", paddingTop: 10, marginTop: 4 }}>
               <div style={{ fontSize: 11.5, fontWeight: 600, color: "#94a3b8", textTransform: "uppercase", marginBottom: 8 }}>Currently has access</div>
               {recipientsLoading ? (
                 <div style={{ color: "#94a3b8", fontSize: 13 }}>Loading…</div>
@@ -1230,8 +1374,8 @@ export default function App() {
               ) : (
                 recipients.map(function (r) {
                   return (
-                    <div key={r.recipient_email} style={{ display: "flex", justifyContent: "space-between", alignItems: "center", padding: "7px 0", borderBottom: "1px solid #f8fafc" }}>
-                      <span style={{ fontSize: 13.5, color: "#1e293b" }}>{r.recipient_email}</span>
+                    <div key={r.recipient_email} style={{ display: "flex", justifyContent: "space-between", alignItems: "center", padding: "7px 0", borderBottom: "1px solid #EEF2F7" }}>
+                      <span style={{ fontSize: 13.5, color: "#0F1B2E" }}>{r.recipient_email}</span>
                       <button onClick={function () { removeRecipient(requestTarget.id, r.recipient_email); }} style={{ background: "#fff", border: "1px solid #fecaca", color: "#b91c1c", borderRadius: 6, padding: "4px 10px", fontSize: 11.5, fontWeight: 600, cursor: "pointer" }}>
                         Revoke
                       </button>
@@ -1241,7 +1385,7 @@ export default function App() {
               )}
             </div>
 
-            <button onClick={function () { setRequestTarget(null); setRecipientEmailInput(""); setRecipientError(null); }} style={{ marginTop: 18, width: "100%", padding: "9px 16px", borderRadius: 6, border: "1px solid #cbd5e1", background: "#fff", color: "#475569", fontWeight: 600, fontSize: 13, cursor: "pointer" }}>
+            <button onClick={function () { setRequestTarget(null); setRecipientEmailInput(""); setRecipientError(null); }} style={{ marginTop: 18, width: "100%", padding: "9px 16px", borderRadius: 6, border: "1px solid #D8DEE7", background: "#fff", color: "#5b6b80", fontWeight: 600, fontSize: 13, cursor: "pointer" }}>
               Done
             </button>
           </div>
@@ -1250,11 +1394,11 @@ export default function App() {
 
       {confirmDelete ? (
         <div style={{ position: "fixed", inset: 0, background: "rgba(10,15,25,0.6)", display: "flex", alignItems: "center", justifyContent: "center", zIndex: 70, padding: 16 }} onClick={function (e) { if (e.target === e.currentTarget) setConfirmDelete(null); }}>
-          <div style={{ background: "#fff", borderRadius: 10, padding: 26, maxWidth: 380, border: "1px solid #e2e8f0" }}>
-            <h3 style={{ margin: "0 0 10px", color: "#16273f", fontSize: 16, fontWeight: 700 }}>Delete this analysis?</h3>
-            <p style={{ color: "#475569", fontSize: 13.5, lineHeight: 1.5, margin: "0 0 20px" }}>"{confirmDelete.name}" will be permanently removed. This can't be undone.</p>
+          <div style={{ background: "#fff", borderRadius: 10, padding: 26, maxWidth: 380, border: "1px solid #D8DEE7" }}>
+            <h3 style={{ margin: "0 0 10px", color: "#0F1B2E", fontSize: 16, fontWeight: 700 }}>Delete this analysis?</h3>
+            <p style={{ color: "#5b6b80", fontSize: 13.5, lineHeight: 1.5, margin: "0 0 20px" }}>"{confirmDelete.name}" will be permanently removed. This can't be undone.</p>
             <div style={{ display: "flex", gap: 10 }}>
-              <button onClick={function () { setConfirmDelete(null); }} style={{ flex: 1, padding: "9px 16px", borderRadius: 6, border: "1px solid #cbd5e1", background: "#fff", color: "#475569", fontWeight: 600, fontSize: 13, cursor: "pointer" }}>No, cancel</button>
+              <button onClick={function () { setConfirmDelete(null); }} style={{ flex: 1, padding: "9px 16px", borderRadius: 6, border: "1px solid #D8DEE7", background: "#fff", color: "#5b6b80", fontWeight: 600, fontSize: 13, cursor: "pointer" }}>No, cancel</button>
               <button onClick={function () {
                 if (confirmDelete.kind === "batch") setBatchFiles(function (prev) { return prev.filter(function (x) { return x.id !== confirmDelete.id; }); });
                 if (confirmDelete.kind === "history") deleteFromHistory(confirmDelete.entry);
@@ -1265,95 +1409,43 @@ export default function App() {
         </div>
       ) : null}
 
-      {authView ? (
-        <div style={{ position: "fixed", inset: 0, background: "rgba(15,23,42,0.55)", display: "flex", alignItems: "center", justifyContent: "center", zIndex: 60, padding: 16 }} onClick={function (e) { if (e.target === e.currentTarget) setAuthView(null); }}>
-          <div style={{ background: "#fff", borderRadius: 10, padding: 28, maxWidth: 400, width: "100%", border: "1px solid #e2e8f0" }}>
-            <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: 18 }}>
-              <h2 style={{ margin: 0, color: "#16273f", fontSize: 19, fontWeight: 700 }}>{authView === "signin" ? "Sign In" : "Create Account"}</h2>
-              <button onClick={function () { setAuthView(null); }} style={{ background: "none", border: "none", fontSize: 20, color: "#94a3b8", cursor: "pointer" }}>×</button>
-            </div>
-            <div style={{ background: "#f0f9ff", border: "1px solid #bae6fd", borderRadius: 6, padding: "8px 12px", fontSize: 12, color: "#0c4a6e", marginBottom: 16 }}>Connected to your local backend at {API_BASE}.</div>
-            {authError ? <div style={{ background: "#fef2f2", border: "1px solid #fecaca", borderRadius: 6, padding: "8px 12px", fontSize: 12, color: "#b91c1c", marginBottom: 16 }}>{authError}</div> : null}
-            <div style={{ display: "flex", flexDirection: "column", gap: 12, marginBottom: 16 }}>
-              {authView === "signup" ? (
-                <div>
-                  <label style={{ fontSize: 12, fontWeight: 600, color: "#475569", display: "block", marginBottom: 4 }}>Organization / Bank Name</label>
-                  <input value={authForm.orgName} onChange={function (e) { setAuthForm(Object.assign({}, authForm, { orgName: e.target.value })); }} placeholder="e.g. Acme Lending" style={{ width: "100%", padding: "10px 12px", borderRadius: 6, border: "1px solid #e2e8f0", fontSize: 14, boxSizing: "border-box" }} />
-                </div>
-              ) : null}
-              <div>
-                <label style={{ fontSize: 12, fontWeight: 600, color: "#475569", display: "block", marginBottom: 4 }}>Email</label>
-                <input type="email" value={authForm.email} onChange={function (e) { setAuthForm(Object.assign({}, authForm, { email: e.target.value })); }} placeholder="you@bank.com" style={{ width: "100%", padding: "10px 12px", borderRadius: 6, border: "1px solid #e2e8f0", fontSize: 14, boxSizing: "border-box" }} />
-              </div>
-              <div>
-                <label style={{ fontSize: 12, fontWeight: 600, color: "#475569", display: "block", marginBottom: 4 }}>Password</label>
-                <input type="password" value={authForm.password} onChange={function (e) { setAuthForm(Object.assign({}, authForm, { password: e.target.value })); }} placeholder="••••••••" style={{ width: "100%", padding: "10px 12px", borderRadius: 6, border: "1px solid #e2e8f0", fontSize: 14, boxSizing: "border-box" }} />
-              </div>
-            </div>
-            <button onClick={function () {
-              if (!authForm.email || !authForm.password) return;
-              setAuthError(null);
-              var path = authView === "signin" ? "/auth/login" : "/auth/signup";
-              var body = authView === "signin"
-                ? { email: authForm.email, password: authForm.password }
-                : { email: authForm.email, password: authForm.password, orgName: authForm.orgName };
-              fetch(API_BASE + path, {
-                method: "POST",
-                headers: { "Content-Type": "application/json" },
-                body: JSON.stringify(body)
-              }).then(function (r) { return r.json().then(function (data) { return { ok: r.ok, data: data }; }); })
-                .then(function (resultAuth) {
-                  if (!resultAuth.ok) { setAuthError(resultAuth.data.error || "Something went wrong."); return; }
-                  setAuthToken(resultAuth.data.token);
-                  setFakeUser(resultAuth.data.user);
-                  setAuthView(null);
-                  setAuthForm({ email: "", password: "", orgName: "" });
-                })
-                .catch(function () { setAuthError("Could not reach the server. Is the backend running?"); });
-            }} style={{ width: "100%", padding: "11px 16px", borderRadius: 6, border: "none", background: "#16273f", color: "#fff", fontWeight: 700, fontSize: 14, cursor: "pointer", marginBottom: 10 }}>
-              {authView === "signin" ? "Sign In" : "Create Account"}
-            </button>
-            <div style={{ textAlign: "center", fontSize: 13, color: "#64748b" }}>
-              {authView === "signin" ? (
-                <span>Don't have an account? <button onClick={function () { setAuthView("signup"); }} style={{ background: "none", border: "none", color: "#16273f", fontWeight: 600, cursor: "pointer", padding: 0 }}>Sign up</button></span>
-              ) : (
-                <span>Already have an account? <button onClick={function () { setAuthView("signin"); }} style={{ background: "none", border: "none", color: "#16273f", fontWeight: 600, cursor: "pointer", padding: 0 }}>Sign in</button></span>
-              )}
-            </div>
-          </div>
-        </div>
-      ) : null}
+      {authModalNode}
 
+      {fakeUser ? (
       <div style={{ maxWidth: 1400, margin: "0 auto", padding: "20px 14px" }}>
-        <div style={{ display: "flex", gap: 6, marginBottom: 24, background: "#fff", borderRadius: 8, padding: 4, border: "1px solid #e2e8f0", width: "fit-content", flexWrap: "wrap" }}>
+        <div style={{ display: "flex", gap: 6, marginBottom: 24, background: colors.white, borderRadius: radius, padding: 4, border: "1px solid " + colors.line, width: "fit-content", flexWrap: "wrap" }}>
+          <a href="/landing.html" style={{ padding: "9px 20px", borderRadius: radius, border: "none", cursor: "pointer", fontWeight: 600, fontSize: 13, fontFamily: fonts.mono, background: "transparent", color: colors.inkMuted, textDecoration: "none", display: "inline-flex", alignItems: "center" }}>Home</a>
           <button onClick={function () { setMode("single"); }} style={tabBtn(mode === "single")}>Single Upload</button>
           <button onClick={function () { setMode("batch"); }} style={tabBtn(mode === "batch")}>Batch Mode</button>
           <button onClick={openHistory} style={tabBtn(mode === "history")}>History</button>
           <button onClick={function () { setMode("connections"); }} style={tabBtn(mode === "connections")}>Network</button>
+          <button onClick={function () { setMode("teams"); }} style={tabBtn(mode === "teams")}>Teams</button>
+          <button onClick={function () { setMode("bulk"); }} style={tabBtn(mode === "bulk")}>Bulk Upload</button>
+          <button onClick={function () { setMode("account"); }} style={tabBtn(mode === "account")}>Account</button>
         </div>
 
         {mode === "single" ? (
           <div>
             {!result && !loading ? (
               <div onDragOver={function (e) { e.preventDefault(); setDragOver(true); }} onDragLeave={function () { setDragOver(false); }} onDrop={onDrop}
-                style={{ border: "1.5px dashed " + (dragOver ? "#0ea5e9" : "#cbd5e1"), borderRadius: 8, background: dragOver ? "#f0f9ff" : "#fff", minHeight: 280, display: "flex", flexDirection: "column", alignItems: "center", justifyContent: "center", textAlign: "center", cursor: "pointer", marginBottom: 24, boxSizing: "border-box" }}
+                style={{ border: "1.5px dashed " + (dragOver ? colors.brass : colors.line), borderRadius: radius, background: dragOver ? colors.brassSoft : colors.white, minHeight: 280, display: "flex", flexDirection: "column", alignItems: "center", justifyContent: "center", textAlign: "center", cursor: "pointer", marginBottom: 24, boxSizing: "border-box" }}
                 onClick={function () { document.getElementById("fileInput").click(); }}>
-                <div style={{ width: 48, height: 48, borderRadius: 8, background: "#eef2f7", display: "flex", alignItems: "center", justifyContent: "center", margin: "0 auto 16px", fontSize: 20 }}>📄</div>
-                <div style={{ fontWeight: 600, fontSize: 16, marginBottom: 6, color: "#16273f" }}>Upload 1004 Form</div>
-                <div style={{ color: "#64748b", marginBottom: 18, fontSize: 13.5 }}>Drag and drop, or click to select a PDF appraisal report</div>
-                <div style={{ display: "inline-block", background: "#16273f", color: "#fff", padding: "10px 24px", borderRadius: 6, fontWeight: 600, fontSize: 13.5 }}>Select PDF</div>
+                <div style={{ width: 48, height: 48, borderRadius: radius, background: colors.paper2, display: "flex", alignItems: "center", justifyContent: "center", margin: "0 auto 16px", fontSize: 20 }}>📄</div>
+                <div style={headingMono({ fontSize: 16, marginBottom: 6 })}>Upload 1004 Form</div>
+                <div style={{ color: colors.inkMuted, marginBottom: 18, fontSize: 13.5 }}>Drag and drop, or click to select a PDF appraisal report</div>
+                <div style={btnPrimary({ display: "inline-block", padding: "10px 24px" })}>Select PDF</div>
                 <input id="fileInput" type="file" accept="application/pdf" style={{ display: "none" }} onChange={function (e) { if (e.target.files[0]) processFile(e.target.files[0]); }} />
               </div>
             ) : null}
             {loading ? (
-              <div style={{ background: "#fff", borderRadius: 8, padding: 52, textAlign: "center", border: "1px solid #e2e8f0" }}>
+              <div style={{ background: colors.white, borderRadius: radius, padding: 52, textAlign: "center", border: "1px solid " + colors.line }}>
                 <div style={{ fontSize: 40, marginBottom: 16, display: "inline-block", animation: "spin 1s linear infinite" }}>⚙️</div>
-                <div style={{ fontWeight: 600, fontSize: 16, marginBottom: 8, color: "#16273f" }}>Analyzing Appraisal…</div>
-                <div style={{ color: "#64748b", fontSize: 13.5 }}>Reviewing {file ? file.name : ""}</div>
+                <div style={headingMono({ fontSize: 16, marginBottom: 8 })}>Analyzing Appraisal…</div>
+                <div style={{ color: colors.inkMuted, fontSize: 13.5 }}>Reviewing {file ? file.name : ""}</div>
                 <style>{"@keyframes spin{from{transform:rotate(0deg)}to{transform:rotate(360deg)}}"}</style>
               </div>
             ) : null}
-            {error ? <div style={{ background: "#fef2f2", border: "1px solid #fecaca", borderRadius: 8, padding: 16, marginBottom: 16, color: "#b91c1c", fontSize: 13.5 }}>{error}</div> : null}
+            {error ? <div style={{ background: colors.stampRedSoft, border: "1px solid #e8c4bf", borderRadius: radius, padding: 16, marginBottom: 16, color: colors.stampRed, fontSize: 13.5 }}>{error}</div> : null}
             {result ? <ResultView result={result} activeTab={activeTab} setActiveTab={setActiveTab} tabs={tabs} onReset={function () { setResult(null); setFile(null); setError(null); }} /> : null}
           </div>
         ) : null}
@@ -1362,21 +1454,21 @@ export default function App() {
           <div>
             {!selectedBatch ? (
               <div onDragOver={function (e) { e.preventDefault(); setBatchDragOver(true); }} onDragLeave={function () { setBatchDragOver(false); }} onDrop={onBatchDrop}
-                style={{ border: "1.5px dashed " + (batchDragOver ? "#0ea5e9" : "#cbd5e1"), borderRadius: 8, background: batchDragOver ? "#f0f9ff" : "#fff", minHeight: 280, display: "flex", flexDirection: "column", alignItems: "center", justifyContent: "center", textAlign: "center", cursor: "pointer", marginBottom: 20, boxSizing: "border-box" }}
+                style={{ border: "1.5px dashed " + (batchDragOver ? colors.brass : colors.line), borderRadius: radius, background: batchDragOver ? colors.brassSoft : colors.white, minHeight: 280, display: "flex", flexDirection: "column", alignItems: "center", justifyContent: "center", textAlign: "center", cursor: "pointer", marginBottom: 20, boxSizing: "border-box" }}
                 onClick={function () { document.getElementById("batchInput").click(); }}>
-                <div style={{ width: 48, height: 48, borderRadius: 8, background: "#eef2f7", display: "flex", alignItems: "center", justifyContent: "center", margin: "0 auto 16px", fontSize: 20 }}>📁</div>
-                <div style={{ fontWeight: 600, fontSize: 16, marginBottom: 6, color: "#16273f" }}>Upload Multiple 1004 Forms</div>
-                <div style={{ color: "#64748b", marginBottom: 18, fontSize: 13.5 }}>Drag & drop several PDFs, or click to select multiple files</div>
-                <div style={{ display: "inline-block", background: "#16273f", color: "#fff", padding: "10px 24px", borderRadius: 6, fontWeight: 600, fontSize: 13.5 }}>Select PDFs</div>
+                <div style={{ width: 48, height: 48, borderRadius: radius, background: colors.paper2, display: "flex", alignItems: "center", justifyContent: "center", margin: "0 auto 16px", fontSize: 20 }}>📁</div>
+                <div style={headingMono({ fontSize: 16, marginBottom: 6 })}>Upload Multiple 1004 Forms</div>
+                <div style={{ color: colors.inkMuted, marginBottom: 18, fontSize: 13.5 }}>Drag & drop several PDFs, or click to select multiple files</div>
+                <div style={btnPrimary({ display: "inline-block", padding: "10px 24px" })}>Select PDFs</div>
                 <input id="batchInput" type="file" accept="application/pdf" multiple style={{ display: "none" }} onChange={function (e) { var fs = Array.from(e.target.files || []); if (fs.length) processBatch(fs); }} />
               </div>
             ) : null}
             {!selectedBatch && batchFiles.length > 0 ? (
               <div>
-                <div style={{ fontWeight: 700, fontSize: 14, color: "#16273f", marginBottom: 10 }}>Batch Results ({batchFiles.filter(function (e) { return e.status === "done"; }).length}/{batchFiles.length} complete)</div>
+                <div style={headingMono({ fontSize: 14, marginBottom: 10 })}>Batch Results ({batchFiles.filter(function (e) { return e.status === "done"; }).length}/{batchFiles.length} complete)</div>
                 <div style={{ overflowX: "auto", marginBottom: 16 }}>
-                  <table style={{ width: "100%", borderCollapse: "collapse", fontSize: 13, background: "#fff", borderRadius: 8, overflow: "hidden", border: "1px solid #e2e8f0" }}>
-                    <thead><tr style={{ background: "#16273f" }}>
+                  <table style={{ width: "100%", borderCollapse: "collapse", fontSize: 13, background: colors.white, borderRadius: radius, overflow: "hidden", border: "1px solid " + colors.line }}>
+                    <thead><tr style={{ background: colors.ink }}>
                       <th style={{ color: "#fff", padding: "10px 14px", textAlign: "left" }}>File</th>
                       <th style={{ color: "#fff", padding: "10px 14px", textAlign: "left" }}>Address</th>
                       <th style={{ color: "#fff", padding: "10px 14px", textAlign: "center" }}>Appraised Value</th>
@@ -1394,27 +1486,27 @@ export default function App() {
                           recBg = parts[0]; recFg = parts[1]; recLabel = parts[2];
                         }
                         return (
-                          <tr key={e.id} style={{ background: i % 2 === 0 ? "#f8fafc" : "#fff", borderBottom: "1px solid #f1f5f9" }}>
+                          <tr key={e.id} style={{ background: i % 2 === 0 ? colors.paper2 : colors.white, borderBottom: "1px solid " + colors.line }}>
                             <td style={{ padding: "10px 14px", fontWeight: 600, maxWidth: 160, overflow: "hidden", textOverflow: "ellipsis" }}>{e.name}</td>
-                            <td style={{ padding: "10px 14px", color: "#64748b" }}>{e.result && e.result.subject ? e.result.subject.address : (e.status === "error" ? "—" : "...")}</td>
+                            <td style={{ padding: "10px 14px", color: colors.inkMuted }}>{e.result && e.result.subject ? e.result.subject.address : (e.status === "error" ? "—" : "...")}</td>
                             <td style={{ padding: "10px 14px", textAlign: "center", fontWeight: 700 }}>{e.result && e.result.salesComparison ? e.result.salesComparison.appraisedValue : "—"}</td>
-                            <td style={{ padding: "10px 14px", textAlign: "center", fontWeight: 800, color: e.result ? scoreColor(e.result.qualityScore) : "#94a3b8" }}>
+                            <td style={{ padding: "10px 14px", textAlign: "center", fontWeight: 800, color: e.result ? scoreColor(e.result.qualityScore) : colors.inkFaint }}>
                               {e.status === "done" ? e.result.qualityScore : e.status === "error" ? "—" : <span style={{ fontSize: 11 }}>analyzing…</span>}
                             </td>
                             <td style={{ padding: "10px 14px", textAlign: "center" }}>
                               {e.status === "done" ? <span style={{ background: recBg, color: recFg, padding: "4px 11px", borderRadius: BR, fontWeight: 700, fontSize: 11 }}>{recLabel}</span> : null}
-                              {e.status === "error" ? <span style={{ color: "#dc2626", fontWeight: 600, fontSize: 12 }}>Error</span> : null}
-                              {(e.status === "pending" || e.status === "analyzing") ? <span style={{ color: "#94a3b8", fontSize: 12 }}>—</span> : null}
+                              {e.status === "error" ? <span style={{ color: colors.stampRed, fontWeight: 600, fontSize: 12 }}>Error</span> : null}
+                              {(e.status === "pending" || e.status === "analyzing") ? <span style={{ color: colors.inkFaint, fontSize: 12 }}>—</span> : null}
                             </td>
                             <td style={{ padding: "10px 14px", textAlign: "center" }}>{e.status === "done" ? (e.result.flags || []).length : "—"}</td>
                             <td style={{ padding: "10px 14px", textAlign: "center" }}>
                               {e.status === "done" ? (
                                 <div style={{ display: "flex", gap: 6, justifyContent: "center" }}>
-                                  <button onClick={function () { setSelectedBatchId(e.id); }} style={{ background: "#16273f", color: "#fff", border: "none", borderRadius: 6, padding: "5px 12px", fontWeight: 600, fontSize: 12, cursor: "pointer" }}>View</button>
-                                  <button onClick={function () { setConfirmDelete({ kind: "batch", id: e.id, name: e.name }); }} title="Delete" style={{ background: "#fff", color: "#b91c1c", border: "1px solid #fecaca", borderRadius: 6, padding: "5px 9px", fontSize: 13, cursor: "pointer" }}>🗑</button>
+                                  <button onClick={function () { setSelectedBatchId(e.id); }} style={btnPrimary({ padding: "5px 12px", fontSize: 12 })}>View</button>
+                                  <button onClick={function () { setConfirmDelete({ kind: "batch", id: e.id, name: e.name }); }} title="Delete" style={{ background: colors.white, color: colors.stampRed, border: "1px solid #fecaca", borderRadius: radius, padding: "5px 9px", fontSize: 13, cursor: "pointer" }}>🗑</button>
                                 </div>
                               ) : null}
-                              {e.status === "error" ? <span title={e.error} style={{ fontSize: 11, color: "#dc2626" }}>⚠️</span> : null}
+                              {e.status === "error" ? <span title={e.error} style={{ fontSize: 11, color: colors.stampRed }}>⚠️</span> : null}
                             </td>
                           </tr>
                         );
@@ -1422,7 +1514,7 @@ export default function App() {
                     </tbody>
                   </table>
                 </div>
-                <button onClick={function () { setBatchFiles([]); }} style={{ width: "100%", padding: 10, background: "#fff", border: "1px solid #cbd5e1", borderRadius: 6, cursor: "pointer", fontWeight: 600, color: "#475569", fontSize: 13 }}>Clear Batch</button>
+                <button onClick={function () { setBatchFiles([]); }} style={btnGhost({ width: "100%", padding: 10 })}>Clear Batch</button>
               </div>
             ) : null}
             {selectedBatch ? (function () {
@@ -1431,12 +1523,12 @@ export default function App() {
               var hasPrev = idx > 0;
               var hasNext = idx >= 0 && idx < doneList.length - 1;
               function navBtn(disabled) {
-                return { padding: "8px 16px", borderRadius: 6, border: "1px solid #cbd5e1", background: disabled ? "#f8fafc" : "#fff", color: disabled ? "#cbd5e1" : "#475569", fontWeight: 600, fontSize: 13, cursor: disabled ? "default" : "pointer" };
+                return { padding: "8px 16px", borderRadius: 6, border: "1px solid #D8DEE7", background: disabled ? "#EEF2F7" : "#fff", color: disabled ? "#D8DEE7" : "#5b6b80", fontWeight: 600, fontSize: 13, cursor: disabled ? "default" : "pointer" };
               }
               return (
                 <div>
                   <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: 16, flexWrap: "wrap", gap: 8 }}>
-                    <button onClick={function () { setSelectedBatchId(null); }} style={{ background: "#fff", border: "1px solid #cbd5e1", borderRadius: 6, padding: "8px 16px", fontWeight: 600, color: "#475569", fontSize: 13, cursor: "pointer" }}>← Back to Batch Results</button>
+                    <button onClick={function () { setSelectedBatchId(null); }} style={{ background: "#fff", border: "1px solid #D8DEE7", borderRadius: 6, padding: "8px 16px", fontWeight: 600, color: "#5b6b80", fontSize: 13, cursor: "pointer" }}>← Back to Batch Results</button>
                     <div style={{ display: "flex", gap: 8, alignItems: "center" }}>
                       {idx >= 0 ? <span style={{ fontSize: 12.5, color: "#94a3b8" }}>{idx + 1} of {doneList.length}</span> : null}
                       <button onClick={function () { if (hasPrev) setSelectedBatchId(doneList[idx - 1].id); }} disabled={!hasPrev} style={navBtn(!hasPrev)}>‹ Previous</button>
@@ -1457,12 +1549,12 @@ export default function App() {
               var hasPrev = idx > 0;
               var hasNext = idx >= 0 && idx < hPI.length - 1;
               function navBtn(disabled) {
-                return { padding: "8px 16px", borderRadius: 6, border: "1px solid #cbd5e1", background: disabled ? "#f8fafc" : "#fff", color: disabled ? "#cbd5e1" : "#475569", fontWeight: 600, fontSize: 13, cursor: disabled ? "default" : "pointer" };
+                return { padding: "8px 16px", borderRadius: 6, border: "1px solid #D8DEE7", background: disabled ? "#EEF2F7" : "#fff", color: disabled ? "#D8DEE7" : "#5b6b80", fontWeight: 600, fontSize: 13, cursor: disabled ? "default" : "pointer" };
               }
               return (
                 <div>
                   <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: 16, flexWrap: "wrap", gap: 8 }}>
-                    <button onClick={function () { setSelectedHistoryId(null); }} style={{ background: "#fff", border: "1px solid #cbd5e1", borderRadius: 6, padding: "8px 16px", fontWeight: 600, color: "#475569", fontSize: 13, cursor: "pointer" }}>← Back to History</button>
+                    <button onClick={function () { setSelectedHistoryId(null); }} style={{ background: "#fff", border: "1px solid #D8DEE7", borderRadius: 6, padding: "8px 16px", fontWeight: 600, color: "#5b6b80", fontSize: 13, cursor: "pointer" }}>← Back to History</button>
                     <div style={{ display: "flex", gap: 8, alignItems: "center" }}>
                       {idx >= 0 ? <span style={{ fontSize: 12.5, color: "#94a3b8" }}>{idx + 1} of {hPI.length} on this page</span> : null}
                       <button onClick={function () { if (hasPrev) setSelectedHistoryId(hPI[idx - 1].id); }} disabled={!hasPrev} style={navBtn(!hasPrev)}>‹ Previous</button>
@@ -1472,10 +1564,10 @@ export default function App() {
                   <div style={{ display: "flex", justifyContent: "flex-end", marginBottom: 16 }}>
                     {selHistMine ? (
                       <div style={{ display: "flex", gap: 8, alignItems: "center", flexWrap: "wrap" }}>
-                        <button onClick={function () { toggleFavorite(selHistEntry); }} title={selHistEntry.favorite ? "Remove from favorites" : "Add to favorites"} style={{ background: selHistEntry.favorite ? "#fffbeb" : "#fff", border: "1px solid " + (selHistEntry.favorite ? "#fbbf24" : "#cbd5e1"), borderRadius: 6, padding: "8px 14px", fontWeight: 600, fontSize: 13, cursor: "pointer", color: selHistEntry.favorite ? "#92400e" : "#475569", display: "flex", alignItems: "center", gap: 6 }}>
-                          <span style={{ color: selHistEntry.favorite ? "#f59e0b" : "#cbd5e1" }}>★</span> {selHistEntry.favorite ? "Favorited" : "Add to Favorites"}
+                        <button onClick={function () { toggleFavorite(selHistEntry); }} title={selHistEntry.favorite ? "Remove from favorites" : "Add to favorites"} style={{ background: selHistEntry.favorite ? "#fffbeb" : "#fff", border: "1px solid " + (selHistEntry.favorite ? "#fbbf24" : "#D8DEE7"), borderRadius: 6, padding: "8px 14px", fontWeight: 600, fontSize: 13, cursor: "pointer", color: selHistEntry.favorite ? "#92400e" : "#5b6b80", display: "flex", alignItems: "center", gap: 6 }}>
+                          <span style={{ color: selHistEntry.favorite ? "#f59e0b" : "#D8DEE7" }}>★</span> {selHistEntry.favorite ? "Favorited" : "Add to Favorites"}
                         </button>
-                        <button onClick={function () { setRequestTarget(selHistEntry); loadRecipients(selHistEntry.id); }} style={{ background: "#fff", color: "#475569", border: "1px solid #cbd5e1", borderRadius: 6, padding: "8px 14px", fontWeight: 600, fontSize: 13, cursor: "pointer" }}>
+                        <button onClick={function () { setRequestTarget(selHistEntry); loadRecipients(selHistEntry.id); }} style={{ background: "#fff", color: "#5b6b80", border: "1px solid #D8DEE7", borderRadius: 6, padding: "8px 14px", fontWeight: 600, fontSize: 13, cursor: "pointer" }}>
                           Manage Access
                         </button>
                         <button onClick={function () { setConfirmDelete({ kind: "history", id: selHistEntry.id, name: selHistEntry.name, entry: selHistEntry }); }} style={{ background: "#fef2f2", color: "#b91c1c", border: "1px solid #fecaca", borderRadius: 6, padding: "8px 14px", fontWeight: 600, fontSize: 13, cursor: "pointer" }}>Delete</button>
@@ -1488,28 +1580,28 @@ export default function App() {
             })() : (
               <div>
                 <div style={{ display: "flex", gap: 8, marginBottom: 16, flexWrap: "wrap", alignItems: "center" }}>
-                  <button onClick={function () { setHF("mine"); }} style={{ padding: "7px 16px", borderRadius: 6, border: "1px solid #e2e8f0", cursor: "pointer", fontWeight: 600, fontSize: 13, background: historyFilter === "mine" ? "#16273f" : "#fff", color: historyFilter === "mine" ? "#fff" : "#475569" }}>My Analyses ({historyEntries.length}{favCount > 0 ? (" · ★" + favCount) : ""})</button>
-                  <button onClick={function () { setHF("shared"); }} style={{ padding: "7px 16px", borderRadius: 6, border: "1px solid #e2e8f0", cursor: "pointer", fontWeight: 600, fontSize: 13, background: historyFilter === "shared" ? "#16273f" : "#fff", color: historyFilter === "shared" ? "#fff" : "#475569" }}>Shared With Me ({sharedEntries.length})</button>
+                  <button onClick={function () { setHF("mine"); }} style={{ padding: "7px 16px", borderRadius: 6, border: "1px solid #D8DEE7", cursor: "pointer", fontWeight: 600, fontSize: 13, background: historyFilter === "mine" ? "#0F1B2E" : "#fff", color: historyFilter === "mine" ? "#fff" : "#5b6b80" }}>My Analyses ({historyEntries.length}{favCount > 0 ? (" · ★" + favCount) : ""})</button>
+                  <button onClick={function () { setHF("shared"); }} style={{ padding: "7px 16px", borderRadius: 6, border: "1px solid #D8DEE7", cursor: "pointer", fontWeight: 600, fontSize: 13, background: historyFilter === "shared" ? "#0F1B2E" : "#fff", color: historyFilter === "shared" ? "#fff" : "#5b6b80" }}>Shared With Me ({sharedEntries.length})</button>
                 </div>
 
                 {historyError ? <div style={{ background: "#fef2f2", borderRadius: 8, padding: 14, color: "#b91c1c", marginBottom: 14, fontSize: 13 }}>{historyError}</div> : null}
 
                 <div style={{ display: "flex", gap: 8, marginBottom: 16, flexWrap: "wrap", alignItems: "center" }}>
-                  <select value={historyRecFilter} onChange={function (e) { setHR(e.target.value); }} style={{ padding: "7px 12px", borderRadius: 6, border: "1px solid #e2e8f0", fontSize: 13, background: "#fff", color: "#475569", fontWeight: 600, cursor: "pointer" }}>
+                  <select value={historyRecFilter} onChange={function (e) { setHR(e.target.value); }} style={{ padding: "7px 12px", borderRadius: 6, border: "1px solid #D8DEE7", fontSize: 13, background: "#fff", color: "#5b6b80", fontWeight: 600, cursor: "pointer" }}>
                     <option value="all">All Recommendations</option>
                     <option value="approve">Looks Good</option>
                     <option value="review">Worth a Closer Look</option>
                     <option value="reject">Needs Careful Review</option>
                   </select>
-                  <button onClick={function () { setFavoritesOnly(!favoritesOnly); setHistoryPage(1); }} style={{ padding: "7px 14px", borderRadius: 6, border: "1px solid " + (favoritesOnly ? "#fbbf24" : "#e2e8f0"), background: favoritesOnly ? "#fffbeb" : "#fff", color: favoritesOnly ? "#92400e" : "#475569", fontWeight: 600, fontSize: 13, cursor: "pointer", display: "flex", alignItems: "center", gap: 6 }}>
-                    <span style={{ color: favoritesOnly ? "#f59e0b" : "#cbd5e1" }}>★</span> Favorites Only
+                  <button onClick={function () { setFavoritesOnly(!favoritesOnly); setHistoryPage(1); }} style={{ padding: "7px 14px", borderRadius: 6, border: "1px solid " + (favoritesOnly ? "#fbbf24" : "#D8DEE7"), background: favoritesOnly ? "#fffbeb" : "#fff", color: favoritesOnly ? "#92400e" : "#5b6b80", fontWeight: 600, fontSize: 13, cursor: "pointer", display: "flex", alignItems: "center", gap: 6 }}>
+                    <span style={{ color: favoritesOnly ? "#f59e0b" : "#D8DEE7" }}>★</span> Favorites Only
                   </button>
                   <div style={{ flex: 1, minWidth: 200, position: "relative" }}>
-                    <input value={historySearch} onChange={function (e) { setHS(e.target.value); }} placeholder="Search by name, address, or city..." style={{ width: "100%", padding: "8px 14px 8px 34px", borderRadius: 6, border: "1px solid #e2e8f0", fontSize: 13, background: "#fff", boxSizing: "border-box" }} />
+                    <input value={historySearch} onChange={function (e) { setHS(e.target.value); }} placeholder="Search by name, address, or city..." style={{ width: "100%", padding: "8px 14px 8px 34px", borderRadius: 6, border: "1px solid #D8DEE7", fontSize: 13, background: "#fff", color: "#0F1B2E", boxSizing: "border-box" }} />
                     <span style={{ position: "absolute", left: 12, top: 8, color: "#94a3b8", fontSize: 14 }}>🔍</span>
                     {historySearch ? <button onClick={function () { setHS(""); }} style={{ position: "absolute", right: 8, top: 6, background: "none", border: "none", color: "#94a3b8", cursor: "pointer", fontSize: 16, padding: "2px 6px" }}>×</button> : null}
                   </div>
-                  <select value={historyPageSize} onChange={function (e) { setHistoryPageSize(Number(e.target.value)); setHistoryPage(1); }} style={{ padding: "7px 10px", borderRadius: 6, border: "1px solid #e2e8f0", fontSize: 13, background: "#fff", color: "#475569", fontWeight: 600, cursor: "pointer" }}>
+                  <select value={historyPageSize} onChange={function (e) { setHistoryPageSize(Number(e.target.value)); setHistoryPage(1); }} style={{ padding: "7px 10px", borderRadius: 6, border: "1px solid #D8DEE7", fontSize: 13, background: "#fff", color: "#5b6b80", fontWeight: 600, cursor: "pointer" }}>
                     <option value={25}>25 / page</option>
                     <option value={50}>50 / page</option>
                     <option value={100}>100 / page</option>
@@ -1517,21 +1609,28 @@ export default function App() {
                 </div>
 
                 {visHist.length === 0 ? (
-                  <div style={{ background: "#fff", borderRadius: 8, padding: 40, textAlign: "center", color: "#94a3b8", border: "1px solid #e2e8f0" }}>
-                    {historySearch ? ("No results matching \"" + historySearch + "\".") : historyFilter === "mine" ? "No saved analyses yet. Upload a 1004 form to get started." : "No analyses have been shared with you yet."}
+                  <div style={{ background: colors.white, borderRadius: radius, padding: "52px 24px", textAlign: "center", border: "1px solid " + colors.line }}>
+                    <div style={{ width: 44, height: 44, borderRadius: radius, background: colors.paper2, display: "flex", alignItems: "center", justifyContent: "center", margin: "0 auto 16px", fontSize: 18 }}>📋</div>
+                    <div style={headingMono({ fontSize: 15, marginBottom: 6 })}>
+                      {historySearch ? "No matching results" : historyFilter === "mine" ? "No analyses yet" : "Nothing shared with you yet"}
+                    </div>
+                    <div style={{ color: colors.inkMuted, fontSize: 13.5 }}>
+                      {historySearch ? ("No results matching \"" + historySearch + "\".") : historyFilter === "mine" ? "Upload a 1004 form to see your first risk score here." : "Reports shared with you by teammates will show up here."}
+                    </div>
                   </div>
                 ) : (
                   <div>
                     <div style={{ overflowX: "auto" }}>
-                      <table style={{ width: "100%", borderCollapse: "collapse", fontSize: 13, background: "#fff", borderRadius: 8, overflow: "hidden", border: "1px solid #e2e8f0" }}>
-                        <thead><tr style={{ background: "#16273f" }}>
-                          <th style={{ color: "#fff", padding: "10px 14px", textAlign: "center", width: 36 }}></th>
-                          <th style={{ color: "#fff", padding: "10px 14px", textAlign: "left" }}>File</th>
-                          <th style={{ color: "#fff", padding: "10px 14px", textAlign: "left" }}>Address</th>
-                          <th style={{ color: "#fff", padding: "10px 14px", textAlign: "center" }}>Saved</th>
-                          <th style={{ color: "#fff", padding: "10px 14px", textAlign: "center" }}>Score</th>
-                          <th style={{ color: "#fff", padding: "10px 14px", textAlign: "center" }}>Recommendation</th>
-                          <th style={{ color: "#fff", padding: "10px 14px", textAlign: "center" }}></th>
+                      <style>{".hist-row:hover{background:rgba(13,148,136,0.05) !important;}"}</style>
+                      <table style={{ width: "100%", borderCollapse: "collapse", fontSize: 13, background: colors.white, borderRadius: radius, overflow: "hidden", border: "1px solid " + colors.line }}>
+                        <thead><tr style={{ background: colors.ink }}>
+                          <th style={{ color: colors.paper, padding: "11px 14px", textAlign: "center", width: 36, fontFamily: fonts.mono, fontSize: 10.5, letterSpacing: "0.04em", textTransform: "uppercase", fontWeight: 600 }}></th>
+                          <th style={{ color: colors.paper, padding: "11px 14px", textAlign: "left", fontFamily: fonts.mono, fontSize: 10.5, letterSpacing: "0.04em", textTransform: "uppercase", fontWeight: 600 }}>File</th>
+                          <th style={{ color: colors.paper, padding: "11px 14px", textAlign: "left", fontFamily: fonts.mono, fontSize: 10.5, letterSpacing: "0.04em", textTransform: "uppercase", fontWeight: 600 }}>Address</th>
+                          <th style={{ color: colors.paper, padding: "11px 14px", textAlign: "center", fontFamily: fonts.mono, fontSize: 10.5, letterSpacing: "0.04em", textTransform: "uppercase", fontWeight: 600 }}>Saved</th>
+                          <th style={{ color: colors.paper, padding: "11px 14px", textAlign: "center", fontFamily: fonts.mono, fontSize: 10.5, letterSpacing: "0.04em", textTransform: "uppercase", fontWeight: 600 }}>Score</th>
+                          <th style={{ color: colors.paper, padding: "11px 14px", textAlign: "center", fontFamily: fonts.mono, fontSize: 10.5, letterSpacing: "0.04em", textTransform: "uppercase", fontWeight: 600 }}>Recommendation</th>
+                          <th style={{ color: colors.paper, padding: "11px 14px", textAlign: "center", fontFamily: fonts.mono, fontSize: 10.5, letterSpacing: "0.04em", textTransform: "uppercase", fontWeight: 600 }}></th>
                         </tr></thead>
                         <tbody>
                           {hPI.map(function (e, i) {
@@ -1541,25 +1640,26 @@ export default function App() {
                               var parts = recBadge(liveRec);
                               recBg = parts[0]; recFg = parts[1]; recLabel = parts[2];
                             }
+
                             return (
-                              <tr key={e.id} style={{ background: i % 2 === 0 ? "#f8fafc" : "#fff", borderBottom: "1px solid #f1f5f9" }}>
-                                <td style={{ padding: "10px 14px", textAlign: "center" }}>
+                              <tr key={e.id} className="hist-row" style={{ background: i % 2 === 0 ? colors.paper2 : colors.white, borderBottom: "1px solid " + colors.paper2, transition: "background 0.12s ease" }}>
+                                <td style={{ padding: "11px 14px", textAlign: "center" }}>
                                   {historyFilter === "mine" ? (
-                                    <button onClick={function () { toggleFavorite(e); }} title={e.favorite ? "Remove from favorites" : "Add to favorites"} style={{ background: "none", border: "none", cursor: "pointer", fontSize: 17, color: e.favorite ? "#f59e0b" : "#cbd5e1", padding: 0, lineHeight: 1 }}>★</button>
+                                    <button onClick={function () { toggleFavorite(e); }} title={e.favorite ? "Remove from favorites" : "Add to favorites"} style={{ background: "none", border: "none", cursor: "pointer", fontSize: 17, color: e.favorite ? "#f59e0b" : colors.line, padding: 0, lineHeight: 1 }}>★</button>
                                   ) : (e.favorite ? <span style={{ fontSize: 17, color: "#f59e0b" }}>★</span> : null)}
                                 </td>
-                                <td style={{ padding: "10px 14px", fontWeight: 600, maxWidth: 160, overflow: "hidden", textOverflow: "ellipsis" }}>{e.name}</td>
-                                <td style={{ padding: "10px 14px", color: "#64748b" }}>{e.result && e.result.subject ? e.result.subject.address : "—"}</td>
-                                <td style={{ padding: "10px 14px", textAlign: "center", color: "#64748b", fontSize: 12 }}>{e.savedAt ? new Date(e.savedAt).toLocaleDateString() : "—"}</td>
-                                <td style={{ padding: "10px 14px", textAlign: "center", fontWeight: 800, color: scoreColor(e.result ? e.result.qualityScore : 0) }}>{e.result ? (e.result.qualityScore != null ? e.result.qualityScore : "—") : "—"}</td>
-                                <td style={{ padding: "10px 14px", textAlign: "center" }}>
-                                  {recLabel ? <span style={{ background: recBg, color: recFg, padding: "4px 11px", borderRadius: BR, fontWeight: 700, fontSize: 11 }}>{recLabel}</span> : null}
+                                <td style={{ padding: "11px 14px", fontWeight: 600, color: colors.ink, maxWidth: 160, overflow: "hidden", textOverflow: "ellipsis" }}>{e.name}</td>
+                                <td style={{ padding: "11px 14px", color: colors.inkMuted }}>{e.result && e.result.subject ? e.result.subject.address : "—"}</td>
+                                <td style={{ padding: "11px 14px", textAlign: "center", color: colors.inkFaint, fontSize: 12, fontFamily: fonts.mono }}>{e.savedAt ? new Date(e.savedAt).toLocaleDateString() : "—"}</td>
+                                <td style={{ padding: "11px 14px", textAlign: "center", fontWeight: 700, fontFamily: fonts.mono, fontVariantNumeric: "tabular-nums", color: scoreColor(e.result ? e.result.qualityScore : 0) }}>{e.result ? (e.result.qualityScore != null ? e.result.qualityScore : "—") : "—"}</td>
+                                <td style={{ padding: "11px 14px", textAlign: "center" }}>
+                                  {recLabel ? <span style={{ background: recBg, color: recFg, padding: "4px 11px", borderRadius: BR, fontWeight: 700, fontSize: 11, fontFamily: fonts.mono }}>{recLabel}</span> : null}
                                 </td>
-                                <td style={{ padding: "10px 14px", textAlign: "center" }}>
+                                <td style={{ padding: "11px 14px", textAlign: "center" }}>
                                   <div style={{ display: "flex", gap: 6, justifyContent: "center" }}>
-                                    <button onClick={function () { setSelectedHistoryId(e.id); }} style={{ background: "#16273f", color: "#fff", border: "none", borderRadius: 6, padding: "5px 12px", fontWeight: 600, fontSize: 12, cursor: "pointer" }}>View</button>
-                                    {historyFilter === "mine" ? <button onClick={function () { setConfirmDelete({ kind: "history", id: e.id, name: e.name, entry: e }); }} title="Delete" style={{ background: "#fff", color: "#b91c1c", border: "1px solid #fecaca", borderRadius: 6, padding: "5px 9px", fontSize: 13, cursor: "pointer" }}>🗑</button> : null}
-                                    {historyFilter === "mine" ? <button onClick={function () { setRequestTarget(e); loadRecipients(e.id); }} title="Manage who can view this report" style={{ background: "#fff", color: "#0369a1", border: "1px solid #bae6fd", borderRadius: 6, padding: "5px 9px", fontSize: 11, cursor: "pointer" }}>Manage Access</button> : null}
+                                    <button onClick={function () { setSelectedHistoryId(e.id); }} style={btnPrimary({ padding: "5px 12px", fontSize: 12 })}>View</button>
+                                    {historyFilter === "mine" ? <button onClick={function () { setConfirmDelete({ kind: "history", id: e.id, name: e.name, entry: e }); }} title="Delete" style={{ background: colors.white, color: colors.stampRed, border: "1px solid #fecaca", borderRadius: radius, padding: "5px 9px", fontSize: 13, cursor: "pointer" }}>🗑</button> : null}
+                                    {historyFilter === "mine" ? <button onClick={function () { setRequestTarget(e); loadRecipients(e.id); }} title="Manage who can view this report" style={{ background: colors.white, color: colors.brass, border: "1px solid #99E6DD", borderRadius: radius, padding: "5px 9px", fontSize: 11, cursor: "pointer" }}>Manage Access</button> : null}
                                   </div>
                                 </td>
                               </tr>
@@ -1577,7 +1677,20 @@ export default function App() {
         ) : null}
 
         {mode === "connections" ? <ConnectionsTab apiFetch={apiFetch} /> : null}
+
+        {mode === "teams" ? <TeamsTab apiFetch={apiFetch} /> : null}
+
+        {mode === "account" ? <AccountTab apiFetch={apiFetch} /> : null}
+
+        {mode === "bulk" ? <BulkUploadTab apiFetch={apiFetch} /> : null}
       </div>
+      ) : (
+        <iframe
+          src="/landing.html"
+          title="1004 Appraisal Analyzer"
+          style={{ display: "block", width: "100%", height: "calc(100vh - 160px)", border: "none" }}
+        />
+      )}
     </div>
   );
 }

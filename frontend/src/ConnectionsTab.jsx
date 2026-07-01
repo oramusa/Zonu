@@ -15,6 +15,7 @@
 // API_BASE automatically.
 
 import React, { useState, useCallback, useEffect } from "react";
+import { colors, fonts, radius } from "./theme";
 
 export default function ConnectionsTab(props) {
   var apiFetch = props.apiFetch;
@@ -63,18 +64,20 @@ export default function ConnectionsTab(props) {
     loadAll();
   }, [loadAll]);
 
-  function saveOrg() {
+  function saveOrg(valueOverride) {
+    var valueToSave = valueOverride !== undefined ? valueOverride : orgInput;
     setOrgError(null);
     setOrgSaved(false);
     (async function () {
       try {
         var resp = await apiFetch("/connections/org", {
           method: "PATCH",
-          body: JSON.stringify({ orgName: orgInput })
+          body: JSON.stringify({ orgName: valueToSave })
         });
         var data = await resp.json();
         if (!resp.ok) throw new Error(data.error || "Could not update organization.");
         setOrgName(data.orgName || "");
+        setOrgInput(data.orgName || "");
         setOrgSaved(true);
         loadAll();
       } catch (e) {
@@ -134,13 +137,13 @@ export default function ConnectionsTab(props) {
     })();
   }
 
-  var card = { background: "#fff", borderRadius: 8, border: "1px solid #e2e8f0", padding: 20, marginBottom: 18 };
-  var sectionTitle = { fontWeight: 700, fontSize: 14, color: "#16273f", marginBottom: 12 };
-  var rowStyle = { display: "flex", justifyContent: "space-between", alignItems: "center", padding: "9px 0", borderBottom: "1px solid #f1f5f9" };
+  var card = { background: "#fff", borderRadius: radius, border: "1px solid #D8DEE7", padding: 20, marginBottom: 18 };
+  var sectionTitle = { fontWeight: 700, fontSize: 14, color: "#0F1B2E", marginBottom: 12 };
+  var rowStyle = { display: "flex", justifyContent: "space-between", alignItems: "center", padding: "9px 0", borderBottom: "1px solid #EEF2F7" };
   var emptyStyle = { color: "#94a3b8", fontSize: 13, padding: "8px 0" };
 
   function smallBtn(bg, fg, border) {
-    return { background: bg, color: fg, border: "1px solid " + border, borderRadius: 6, padding: "5px 12px", fontWeight: 600, fontSize: 12, cursor: "pointer" };
+    return { background: bg, color: fg, border: "1px solid " + border, borderRadius: radius, padding: "5px 12px", fontWeight: 600, fontSize: 12, cursor: "pointer" };
   }
 
   if (loading) {
@@ -149,7 +152,7 @@ export default function ConnectionsTab(props) {
 
   return (
     <div>
-      {error ? <div style={{ background: "#fef2f2", border: "1px solid #fecaca", borderRadius: 8, padding: 14, color: "#b91c1c", marginBottom: 16, fontSize: 13 }}>{error}</div> : null}
+      {error ? <div style={{ background: "#fef2f2", border: "1px solid #fecaca", borderRadius: radius, padding: 14, color: "#DC2626", marginBottom: 16, fontSize: 13 }}>{error}</div> : null}
 
       <div style={card}>
         <div style={sectionTitle}>Add a Connection</div>
@@ -159,13 +162,13 @@ export default function ConnectionsTab(props) {
             onChange={function (e) { setInviteEmail(e.target.value); }}
             onKeyDown={function (e) { if (e.key === "Enter") sendInvite(); }}
             placeholder="name@otherbank.com"
-            style={{ flex: 1, padding: "9px 12px", borderRadius: 6, border: "1px solid #e2e8f0", fontSize: 13.5, boxSizing: "border-box" }}
+            style={{ flex: 1, padding: "9px 12px", borderRadius: radius, border: "1px solid #D8DEE7", fontSize: 13.5, color: "#0F1B2E", background: "#fff", boxSizing: "border-box" }}
           />
-          <button onClick={sendInvite} style={{ padding: "9px 16px", borderRadius: 6, border: "none", background: "#16273f", color: "#fff", fontWeight: 700, fontSize: 13, cursor: "pointer", whiteSpace: "nowrap" }}>
+          <button onClick={sendInvite} style={{ padding: "9px 16px", borderRadius: radius, border: "none", background: "#0F1B2E", color: "#fff", fontWeight: 700, fontSize: 13, cursor: "pointer", whiteSpace: "nowrap" }}>
             Send Request
           </button>
         </div>
-        {inviteError ? <div style={{ color: "#b91c1c", fontSize: 12, marginTop: 8 }}>{inviteError}</div> : null}
+        {inviteError ? <div style={{ color: "#DC2626", fontSize: 12, marginTop: 8 }}>{inviteError}</div> : null}
         {inviteSent ? <div style={{ color: "#166534", fontSize: 12, marginTop: 8 }}>Request sent.</div> : null}
         <div style={{ color: "#94a3b8", fontSize: 12, marginTop: 8 }}>They'll need an existing account with that email to connect.</div>
       </div>
@@ -182,7 +185,7 @@ export default function ConnectionsTab(props) {
                 </div>
                 <div style={{ display: "flex", gap: 6 }}>
                   <button onClick={function () { acceptRequest(r.id); }} style={smallBtn("#f0fdf4", "#166534", "#bbf7d0")}>Accept</button>
-                  <button onClick={function () { declineRequest(r.id); }} style={smallBtn("#fff", "#b91c1c", "#fecaca")}>Decline</button>
+                  <button onClick={function () { declineRequest(r.id); }} style={smallBtn("#fff", "#DC2626", "#fecaca")}>Decline</button>
                 </div>
               </div>
             );
@@ -194,7 +197,7 @@ export default function ConnectionsTab(props) {
                   <div style={{ fontWeight: 600, fontSize: 13.5 }}>{r.contact_email}</div>
                   <div style={{ fontSize: 11.5, color: "#94a3b8" }}>Invite sent · awaiting response</div>
                 </div>
-                <button onClick={function () { declineRequest(r.id); }} style={smallBtn("#fff", "#475569", "#cbd5e1")}>Cancel</button>
+                <button onClick={function () { declineRequest(r.id); }} style={smallBtn("#fff", "#5b6b80", "#D8DEE7")}>Cancel</button>
               </div>
             );
           })}
@@ -212,15 +215,20 @@ export default function ConnectionsTab(props) {
             onChange={function (e) { setOrgInput(e.target.value); }}
             onKeyDown={function (e) { if (e.key === "Enter") saveOrg(); }}
             placeholder="e.g. Acme Lending"
-            style={{ flex: 1, padding: "9px 12px", borderRadius: 6, border: "1px solid #e2e8f0", fontSize: 13.5, boxSizing: "border-box" }}
+            style={{ flex: 1, padding: "9px 12px", borderRadius: radius, border: "1px solid #D8DEE7", fontSize: 13.5, color: "#0F1B2E", background: "#fff", boxSizing: "border-box" }}
           />
-          <button onClick={saveOrg} style={{ padding: "9px 16px", borderRadius: 6, border: "none", background: "#16273f", color: "#fff", fontWeight: 700, fontSize: 13, cursor: "pointer", whiteSpace: "nowrap" }}>
+          <button onClick={function () { saveOrg(); }} style={{ padding: "9px 16px", borderRadius: radius, border: "none", background: "#0F1B2E", color: "#fff", fontWeight: 700, fontSize: 13, cursor: "pointer", whiteSpace: "nowrap" }}>
             Save
           </button>
+          {orgName ? (
+            <button onClick={function () { setOrgInput(""); saveOrg(""); }} style={{ padding: "9px 16px", borderRadius: radius, border: "1px solid #fecaca", background: "#fff", color: "#DC2626", fontWeight: 600, fontSize: 13, cursor: "pointer", whiteSpace: "nowrap" }}>
+              Leave Org
+            </button>
+          ) : null}
         </div>
-        {orgError ? <div style={{ color: "#b91c1c", fontSize: 12, marginTop: 8 }}>{orgError}</div> : null}
+        {orgError ? <div style={{ color: "#DC2626", fontSize: 12, marginTop: 8 }}>{orgError}</div> : null}
         {orgSaved ? <div style={{ color: "#166534", fontSize: 12, marginTop: 8 }}>Organization updated.</div> : null}
-        {orgName ? <div style={{ color: "#94a3b8", fontSize: 12, marginTop: 8 }}>Current: <strong style={{ color: "#475569" }}>{orgName}</strong></div> : null}
+        {orgName ? <div style={{ color: "#94a3b8", fontSize: 12, marginTop: 8 }}>Current: <strong style={{ color: "#5b6b80" }}>{orgName}</strong></div> : null}
       </div>
 
       <div style={card}>
@@ -254,7 +262,7 @@ export default function ConnectionsTab(props) {
                   <div style={{ fontWeight: 600, fontSize: 13.5 }}>{c.contact_email}</div>
                   <div style={{ fontSize: 11.5, color: "#94a3b8" }}>{c.contact_org || "External contact"}</div>
                 </div>
-                <button onClick={function () { removeContact(c.id); }} style={smallBtn("#fff", "#b91c1c", "#fecaca")}>Remove</button>
+                <button onClick={function () { removeContact(c.id); }} style={smallBtn("#fff", "#DC2626", "#fecaca")}>Remove</button>
               </div>
             );
           })

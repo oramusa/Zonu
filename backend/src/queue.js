@@ -20,7 +20,6 @@ const connection = new IORedis(config.redisUrl, { maxRetriesPerRequest: null });
 export const analysisQueue = new Queue('appraisal-analysis', { connection });
 
 // Worker process — pulls jobs off the queue at controlled concurrency.
-// This is what prevents 11,000+ simultaneous AI API calls from firing at once.
 export const worker = new Worker(
   'appraisal-analysis',
   async (job) => {
@@ -32,15 +31,34 @@ export const worker = new Worker(
       parsed.qualityScore = scoreDetail.score;
       parsed.recommendation = scoreDetail.recommendation;
       parsed._scoreDetail = scoreDetail;
+
+      // Merge Fair Housing findings from the deterministic scoring engine
+      // back into biasAnalysis so the frontend can find them in the expected
+      // location. The AI no longer generates these — scoring.js does.
+      const fhFlags = scoreDetail.fairHousingFlags || [];
+      parsed.biasAnalysis = {
+        riskLevel: fhFlags.length > 0 ? 'high' : 'none',
+        findings: fhFlags.map(function(f) {
+          return {
+            quote: f.context || f.term,
+            category: f.label || 'Fair Housing language',
+            explanation: f.explanation,
+          };
+        }),
+        summary: fhFlags.length > 0
+          ? fhFlags.length + ' Fair Housing indicator(s) detected by AppraisalIQ deterministic scoring engine.'
+          : 'No Fair Housing indicators detected.',
+      };
+
       await saveResult(analysisId, {
         resultJson: parsed,
         qualityScore: scoreDetail.score,
         recommendation: scoreDetail.recommendation,
-        biasRiskLevel: parsed.biasAnalysis?.riskLevel || 'none',
+        biasRiskLevel: parsed.biasAnalysis.riskLevel,
       });
     } catch (err) {
       await markError(analysisId, err.message || 'Analysis failed');
-      throw err; // lets BullMQ retry per its retry policy
+      throw err;
     }
   },
   { connection, concurrency: config.queueConcurrency }
