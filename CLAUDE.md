@@ -115,6 +115,52 @@ Backend files live in `backend/src/`. Confirmed real files:
 
 ---
 
+## UAD 3.6 Ingestion — Reference Documents (added 2026-07-07)
+
+Source page: https://singlefamily.fanniemae.com/delivering/uniform-mortgage-data-program/uniform-appraisal-dataset
+(Freddie Mac mirror: https://sf.freddiemac.com/tools-learning/uniform-mortgage-data-program/uad)
+
+Note: exact file download URLs weren't retrievable via automated fetch —
+go to the page directly and look for these documents by name in the UAD 3.6
+Documentation section.
+
+Key documents to pull (use the "-1" / URAR versions, not Update/Completion Report ones):
+
+- **Appendix A-1: URAR Delivery Specification** (xlsx) — the UAD dataset and
+  XML mapping based on MISMO v3.6. This IS the spec.
+- **Appendix B-1: URAR Implementation Guide** (zip) — data mapping, field
+  formats, PDF display logic, comparable grid guidance.
+- **Appendix D-1: URAR Sample Scenarios and XML Files** (zip) — **best
+  starting point.** Real example XML files to parse against and test with,
+  rather than reasoning about the spec abstractly.
+- **Appendix G-1: Redesign to Legacy UAD Cross Reference Guide** (xlsx) —
+  data points, enumerations, and xPaths of the redesigned UAD mapped to
+  existing legacy UAD elements. This is the direct translation layer between
+  what `aiAnalysis.js` currently extracts and the new UAD 3.6 XML format.
+- **UAD 3.6 Subschema** (zip) — schema with additional GSE enforcement rules,
+  useful for XML validation before/during parsing.
+
+### Key technical facts confirmed (2026-07-07 web research)
+
+- Delivery format: ZIP file (max 60 MB, up from 15 MB legacy ENV limit)
+  containing XML data file + human-readable PDF + images folder (separate JPEGs)
+- New report structure: 29 sections, no General Addendum, no form numbers
+  (replaces 1004, 1073, 2055, etc. with one dynamic URAR)
+- Nearly all narrative-addenda commentary is now structured/discrete data —
+  **open risk: our Fair Housing scanner (`scanFairHousingLanguage` in
+  scoring.js) relies on scanning narrative text; need to verify there's still
+  adequate free text to scan once UAD 3.6 forms start coming through, or
+  whether coded language could concentrate in whatever narrative fields remain**
+- Mandate is based on UCDP submission date, not appraisal effective date —
+  relevant only if/when we integrate directly with UCDP; not relevant to our
+  ingestion-only scope
+- Recommended approach: since XML is already structured/schema-conformant,
+  ingestion can likely use a deterministic XML parser (no AI extraction
+  needed for this path) — genuinely simpler than the current PDF path in
+  aiAnalysis.js, not more complex, aside from the new ZIP-handling step
+
+---
+
 ## Open Questions for Testing/QA (flagged during code review, not urgent bugs)
 
 - Confirm sign/polarity (+/-) on net adjustment values survives extraction →
@@ -133,3 +179,17 @@ Backend files live in `backend/src/`. Confirmed real files:
 - Ask 1–2 clarifying questions before big changes rather than assuming
 - Walk through complex logic (like scoring thresholds) one piece at a time, explain reasoning — don't just output boilerplate
 - This context is shared with the claude.ai "AppraisalIQ — Coding Agent" Project — keep both in sync when priorities change
+
+- Backend: `cd backend && npm run dev` (needs Postgres + Redis running).
+  Worker: `npm run worker`. Bulk poller: `npm run bulk-poller`.
+- Frontend: `cd frontend && npm run dev` (Vite, default port 5173).
+- Backend tests: `cd backend && npm test` (Node's built-in test runner,
+  zero extra dependencies — add new tests the same way).
+
+## Handling real appraisal PDFs
+
+Never render real appraisal PDF content (via the Read tool or by pasting)
+directly into a chat transcript — appraisals contain PII (borrower names,
+addresses, income). For any accuracy validation against real PDFs, use
+direct API-call scripts (see `backend/validation/`) that write results to
+gitignored output folders, not chat.
