@@ -12,7 +12,7 @@ import { Queue, Worker } from 'bullmq';
 import IORedis from 'ioredis';
 import { config } from './config.js';
 import { analyzeAppraisalPdf } from './aiAnalysis.js';
-import { computeScore } from './scoring.js';
+import { computeScore, buildBiasAnalysis } from './scoring.js';
 import { markProcessing, saveResult, markError } from './db.js';
 
 const connection = new IORedis(config.redisUrl, { maxRetriesPerRequest: null });
@@ -35,20 +35,8 @@ export const worker = new Worker(
       // Merge Fair Housing findings from the deterministic scoring engine
       // back into biasAnalysis so the frontend can find them in the expected
       // location. The AI no longer generates these — scoring.js does.
-      const fhFlags = scoreDetail.fairHousingFlags || [];
-      parsed.biasAnalysis = {
-        riskLevel: fhFlags.length > 0 ? 'high' : 'none',
-        findings: fhFlags.map(function(f) {
-          return {
-            quote: f.context || f.term,
-            category: f.label || 'Fair Housing language',
-            explanation: f.explanation,
-          };
-        }),
-        summary: fhFlags.length > 0
-          ? fhFlags.length + ' Fair Housing indicator(s) detected by AppraisalIQ deterministic scoring engine.'
-          : 'No Fair Housing indicators detected.',
-      };
+      // buildBiasAnalysis is shared with bulkPoller.js — do not duplicate this logic.
+      parsed.biasAnalysis = buildBiasAnalysis(scoreDetail);
 
       await saveResult(analysisId, {
         resultJson: parsed,

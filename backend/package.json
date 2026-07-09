@@ -6,7 +6,8 @@
     "start": "node src/server.js",
     "worker": "node src/queue.js",
     "dev": "node --watch src/server.js",
-    "bulk-poller": "node --watch src/bulkPoller.js"
+    "bulk-poller": "node --watch src/bulkPoller.js",
+    "test": "node --test"
   },
   "dependencies": {
     "@anthropic-ai/sdk": "^0.30.0",

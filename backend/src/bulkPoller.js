@@ -12,7 +12,7 @@
  * ============================================================================ */
 import { config } from './config.js';
 import { getBatchStatus, getBatchResults } from './aiAnalysis.js';
-import { computeScore } from './scoring.js';
+import { computeScore, buildBiasAnalysis } from './scoring.js';
 import { saveResult, markError } from './db.js';
 import {
   listPendingBatchIds, getBulkJobItemByCustomId,
@@ -42,11 +42,15 @@ async function processBatch(batchId) {
         parsed.qualityScore = scoreDetail.score;
         parsed.recommendation = scoreDetail.recommendation;
         parsed._scoreDetail = scoreDetail;
+        // Same merge queue.js does for the real-time path — the AI always leaves
+        // biasAnalysis at riskLevel:"none", so without this, bulk-processed
+        // reports would never surface real Fair Housing findings at all.
+        parsed.biasAnalysis = buildBiasAnalysis(scoreDetail);
         await saveResult(item.analysis_id, {
           resultJson: parsed,
           qualityScore: scoreDetail.score,
           recommendation: scoreDetail.recommendation,
-          biasRiskLevel: parsed.biasAnalysis?.riskLevel || 'none',
+          biasRiskLevel: parsed.biasAnalysis.riskLevel,
         });
         await markBulkItemDone(item.id);
       } catch (err) {

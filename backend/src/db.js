@@ -25,6 +25,42 @@ export async function findUserById(id) {
   return rows[0] || null;
 }
 
+// ── Password reset ──────────────────────────────────────────
+export async function createPasswordReset(userId, tokenHash, expiresAt) {
+  await pool.query(
+    `INSERT INTO password_resets (user_id, token_hash, expires_at) VALUES ($1, $2, $3)`,
+    [userId, tokenHash, expiresAt]
+  );
+}
+
+// Expiry/used checks happen directly in this query, not in the caller —
+// so there's no separate code path that could forget to check either one.
+export async function findValidPasswordReset(tokenHash) {
+  const { rows } = await pool.query(
+    `SELECT * FROM password_resets WHERE token_hash = $1 AND used_at IS NULL AND expires_at > now()`,
+    [tokenHash]
+  );
+  return rows[0] || null;
+}
+
+export async function markPasswordResetUsed(id) {
+  await pool.query(`UPDATE password_resets SET used_at = now() WHERE id = $1`, [id]);
+}
+
+// Invalidate any other outstanding reset tokens for this user — requesting a
+// new reset link, or successfully resetting, should immediately kill any
+// older unused links rather than leaving them valid until they expire.
+export async function invalidateOtherPasswordResets(userId) {
+  await pool.query(
+    `UPDATE password_resets SET used_at = now() WHERE user_id = $1 AND used_at IS NULL`,
+    [userId]
+  );
+}
+
+export async function updateUserPassword(userId, passwordHash) {
+  await pool.query(`UPDATE users SET password_hash = $1 WHERE id = $2`, [passwordHash, userId]);
+}
+
 export async function createAnalysisRow({ userId, fileName }) {
   const { rows } = await pool.query(
     `INSERT INTO analyses (user_id, file_name, status) VALUES ($1, $2, 'pending') RETURNING id`,
@@ -310,6 +346,12 @@ export async function updateOrgName(userId, orgName) {
 export async function createTeam(ownerId, name) {
   const trimmed = (name || '').trim();
   if (!trimmed) throw new Error('Team name is required.');
+
+  const account = await getAccountForUser(ownerId);
+  if (account && account.plan === 'individual') {
+    throw new Error('Individual accounts are limited to a single user. Upgrade to a Team or Enterprise plan to create teams and add members.');
+  }
+
   const { rows } = await pool.query(
     `INSERT INTO teams (name, owner_id) VALUES ($1, $2) RETURNING id, name, owner_id, created_at`,
     [trimmed, ownerId]
@@ -372,6 +414,12 @@ async function assertOwnsTeam(teamId, ownerId) {
 
 export async function addTeamMember(teamId, ownerId, email) {
   await assertOwnsTeam(teamId, ownerId);
+
+  const account = await getAccountForUser(ownerId);
+  if (account && account.plan === 'individual') {
+    throw new Error('Individual accounts are limited to a single user. Upgrade to a Team or Enterprise plan to add members.');
+  }
+
   const target = await findUserByEmail(email);
   if (!target) throw new Error('No account found with that email.');
   await pool.query(
@@ -541,6 +589,13 @@ export async function upgradeToTeamPlan(userId, seatLimit = PLAN_SEAT_DEFAULTS.t
 
 export async function addAccountMember(accountId, ownerId, email, role = 'member') {
   await assertAccountOwner(accountId, ownerId);
+
+  const { rows: planRows } = await pool.query(`SELECT plan FROM accounts WHERE id = $1`, [accountId]);
+  if (planRows.length === 0) throw new Error('Account not found.');
+  if (planRows[0].plan === 'individual') {
+    throw new Error('Individual accounts are limited to a single user. Upgrade to a Team or Enterprise plan to add members.');
+  }
+
   const target = await findUserByEmail(email);
   if (!target) throw new Error('No account found with that email.');
 

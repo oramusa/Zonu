@@ -17,6 +17,7 @@ import path from 'path';
 import os from 'os';
 import { requireAuth } from '../auth.js';
 import { submitBatch, chunkIntoBatches } from '../aiAnalysis.js';
+import { isValidPdfBuffer } from '../pdfValidation.js';
 import {
   createAnalysisRow, createBulkJob, addBulkJobItem, pool,
   getAccountForUser, debitCredits, ESTIMATED_CENTS_PER_FILE,
@@ -59,9 +60,22 @@ bulkRouter.post('/bulk', upload.single('file'), async (req, res) => {
       .pipe(unzipper.Extract({ path: extractDir }))
       .promise();
 
-    const pdfPaths = findPdfsRecursive(extractDir);
+    // findPdfsRecursive only filters by .pdf extension — a renamed non-PDF file
+    // would pass through. Check the actual file signature here, BEFORE credits
+    // are debited below, so invoiced accounts are never charged for files that
+    // aren't really PDFs (each would otherwise fail downstream anyway, but only
+    // after the customer already paid for it).
+    const allPdfPaths = findPdfsRecursive(extractDir);
+    const pdfPaths = allPdfPaths.filter((p) => {
+      const fd = fs.openSync(p, 'r');
+      const header = Buffer.alloc(5);
+      fs.readSync(fd, header, 0, 5, 0);
+      fs.closeSync(fd);
+      return isValidPdfBuffer(header);
+    });
+    const skippedCount = allPdfPaths.length - pdfPaths.length;
     if (pdfPaths.length === 0) {
-      return res.status(400).json({ error: 'No PDF files found in the uploaded zip.' });
+      return res.status(400).json({ error: 'No valid PDF files found in the uploaded zip.' });
     }
 
     const userId = req.user.id;
@@ -104,7 +118,7 @@ bulkRouter.post('/bulk', upload.single('file'), async (req, res) => {
       }
     }
 
-    res.json({ id: bulkJobId, totalFiles: items.length, batches: chunks.length });
+    res.json({ id: bulkJobId, totalFiles: items.length, batches: chunks.length, skippedInvalidFiles: skippedCount });
   } catch (err) {
     console.error('Bulk upload error:', err);
     res.status(500).json({ error: err.message || 'Could not process bulk upload.' });

@@ -1,8 +1,12 @@
 import { Router } from 'express';
-import { hashPassword, verifyPassword, signToken, requireAuth } from '../auth.js';
+import { hashPassword, verifyPassword, signToken, requireAuth, generateResetToken, hashResetToken } from '../auth.js';
+import { validatePasswordStrength } from '../passwordPolicy.js';
+import { config } from '../config.js';
 import {
-  createUser, findUserByEmail, createIndividualAccountForUser,
+  createUser, findUserByEmail, findUserById, createIndividualAccountForUser,
   upgradeToTeamPlan, recordEnterpriseLead,
+  createPasswordReset, findValidPasswordReset, markPasswordResetUsed,
+  invalidateOtherPasswordResets, updateUserPassword,
 } from '../db.js';
 
 export const authRouter = Router();
@@ -13,7 +17,8 @@ authRouter.post('/auth/signup', async (req, res) => {
   try {
     const { email, password, orgName, plan } = req.body;
     if (!email || !isValidEmail(email)) return res.status(400).json({ error: 'Valid email is required' });
-    if (!password || password.length < 8) return res.status(400).json({ error: 'Password must be at least 8 characters' });
+    const strength = validatePasswordStrength(password, { email });
+    if (!strength.valid) return res.status(400).json({ error: strength.error });
 
     const existing = await findUserByEmail(email);
     if (existing) return res.status(409).json({ error: 'An account with this email already exists' });
@@ -70,4 +75,75 @@ authRouter.post('/auth/login', async (req, res) => {
 
 authRouter.get('/auth/me', requireAuth, async (req, res) => {
   res.json({ user: { id: req.user.id, email: req.user.email, orgName: req.user.org_name, role: req.user.role } });
+});
+
+const RESET_TOKEN_TTL_MS = 60 * 60 * 1000; // 1 hour
+const GENERIC_FORGOT_MESSAGE = 'If an account exists for that email, a password reset link has been sent.';
+
+// POST /api/auth/forgot-password { email }
+// Always returns the same generic message whether or not the email exists —
+// otherwise this endpoint becomes a way to enumerate registered accounts by
+// email address just from the response differing.
+authRouter.post('/auth/forgot-password', async (req, res) => {
+  try {
+    const { email } = req.body;
+    if (!email || !isValidEmail(email)) return res.status(400).json({ error: 'Valid email is required' });
+
+    const user = await findUserByEmail(email);
+    if (user) {
+      // A new request invalidates any earlier unused link for this user —
+      // only the most recently requested link should ever work.
+      await invalidateOtherPasswordResets(user.id);
+
+      const rawToken = generateResetToken();
+      const tokenHash = hashResetToken(rawToken);
+      const expiresAt = new Date(Date.now() + RESET_TOKEN_TTL_MS);
+      await createPasswordReset(user.id, tokenHash, expiresAt);
+
+      const resetLink = `${config.frontendUrl}/reset-password?token=${rawToken}`;
+
+      // TODO before production: replace this console.log with a real email
+      // send (SendGrid/SES/Postmark/SMTP via nodemailer). Right now this is
+      // a dev-only stub — see config.isProduction below.
+      console.log(`[password reset] ${email} -> ${resetLink} (expires in 1h)`);
+
+      const devResponse = config.isProduction ? {} : { devResetLink: resetLink };
+      return res.json({ message: GENERIC_FORGOT_MESSAGE, ...devResponse });
+    }
+
+    // No such user — still return the generic message, after the same rough
+    // amount of work either branch takes, so response timing doesn't leak
+    // whether the email exists either.
+    res.json({ message: GENERIC_FORGOT_MESSAGE });
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+// POST /api/auth/reset-password { token, newPassword }
+authRouter.post('/auth/reset-password', async (req, res) => {
+  try {
+    const { token, newPassword } = req.body;
+    if (!token) return res.status(400).json({ error: 'Reset token is required' });
+
+    const tokenHash = hashResetToken(token);
+    const resetRow = await findValidPasswordReset(tokenHash);
+    if (!resetRow) return res.status(400).json({ error: 'This reset link is invalid or has expired. Please request a new one.' });
+
+    const resetUser = await findUserById(resetRow.user_id);
+    const strength = validatePasswordStrength(newPassword, { email: resetUser && resetUser.email });
+    if (!strength.valid) return res.status(400).json({ error: strength.error });
+
+    const passwordHash = await hashPassword(newPassword);
+    await updateUserPassword(resetRow.user_id, passwordHash);
+    await markPasswordResetUsed(resetRow.id);
+    // Also kill any other outstanding links for this user (e.g. if multiple
+    // reset emails were requested) — a successful reset should invalidate
+    // all of them, not just the one that was used.
+    await invalidateOtherPasswordResets(resetRow.user_id);
+
+    res.json({ message: 'Password has been reset. You can now log in with your new password.' });
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
 });

@@ -279,7 +279,8 @@
     <div class="brand"><span class="mark">1004</span> Appraisal Analyzer</div>
     <div class="nav-cta">
       <a class="btn btn-ghost btn-sm" href="#pricing">Pricing</a>
-      <a class="btn btn-primary btn-sm" href="/?signup=true" id="navStartFree">Start Free</a>
+      <a class="btn btn-ghost btn-sm" href="/?signin=true" id="navSignIn" target="_top">Sign In</a>
+      <a class="btn btn-primary btn-sm" href="/?signup=true" id="navSignUp" target="_top">Sign Up</a>
     </div>
   </div>
 </header>
@@ -291,7 +292,7 @@
       <h1>Catch the bad comp<br>before it costs you<br>the <span class="accent">deal.</span></h1>
       <p class="lede">AI-powered review of Fannie Mae 1004 appraisals — flags risky comps, computes a deterministic risk score, and screens every narrative for Fair Housing exposure. Built for underwriters who don't have time to re-read forty pages by hand.</p>
       <div class="hero-actions">
-        <a class="btn btn-primary" href="/?signup=true" id="heroStartFree">Start Free — 5 reports included</a>
+        <a class="btn btn-primary" href="/?signup=true" id="heroStartFree" target="_top">Start Free — 5 reports included</a>
         <a class="btn btn-ghost" href="mailto:sales@YOURDOMAIN.com?subject=1004%20Analyzer%20-%20Enterprise%20Inquiry">Talk to Sales</a>
       </div>
       <div class="hero-note">No card required for the free reports. Cancel anytime.</div>
@@ -483,7 +484,7 @@
     <h2 class="reveal">Run your next appraisal review in minutes, not hours.</h2>
     <p class="reveal">Five reports, no card required. See your first risk score today.</p>
     <div class="hero-actions" style="justify-content:center;">
-      <a class="btn btn-primary" href="/?signup=true" id="finalStartFree">Start Free</a>
+      <a class="btn btn-primary" href="/?signup=true" id="finalStartFree" target="_top">Start Free</a>
       <a class="btn btn-ghost" href="mailto:sales@YOURDOMAIN.com?subject=1004%20Analyzer%20-%20Enterprise%20Inquiry" id="contact">Talk to Sales</a>
     </div>
   </div>
@@ -498,21 +499,25 @@
 
 <script>
   // If the person already has an active login session (same localStorage key
-  // the app itself uses), swap "Start Free" into "Go to Dashboard" pointing
-  // straight at the app — so a logged-in user landing here isn't funneled
-  // back through signup with no obvious way back to where they were.
+  // the app itself uses), swap the signup/start-free CTAs into "Go to Dashboard"
+  // pointing straight at the app — so a logged-in user landing here isn't
+  // funneled back through signup with no obvious way back to where they were.
+  // Also hide the nav's "Sign In" link, since they're already signed in.
   (function () {
     var token = null;
     try { token = localStorage.getItem("appraisal_auth_token"); } catch (e) {}
     if (!token) return;
 
-    var ids = ["navStartFree", "heroStartFree", "finalStartFree"];
+    var ids = ["navSignUp", "heroStartFree", "finalStartFree"];
     ids.forEach(function (id) {
       var el = document.getElementById(id);
       if (!el) return;
       el.href = "/";
       el.textContent = "Go to Dashboard";
     });
+
+    var signInEl = document.getElementById("navSignIn");
+    if (signInEl) signInEl.style.display = "none";
   })();
 </script>
 

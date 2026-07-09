@@ -189,7 +189,17 @@ const FIELD_WEIGHTS = {
 const DEFAULT_WEIGHT = { minor: 1, major: 3 };
 
 // Fair Housing: highest severity — regulatory exposure, not just value risk
-const FAIR_HOUSING_WEIGHT_PER_FLAG = 15; // per flagged term, capped at 30 total
+const FAIR_HOUSING_WEIGHT_PER_FLAG = 15; // coded-language / demographic-composition tier
+// Economic-proxy language (unemployment rate, income level, school district, etc.) is
+// weighted lower than direct coded language. Validation against real appraisals showed
+// this category recurs as identical boilerplate market-conditions commentary across many
+// reports from the same appraiser/market (e.g. "the unemployment rate in the area tends
+// to run higher than the countywide norm" appearing verbatim on report after report). It
+// is still flagged for every occurrence — nothing is hidden from the reviewer — but at
+// full weight, boilerplate this common would push nearly every report from some markets
+// into "reject" by default, which trains reviewers to stop reading Fair Housing flags
+// altogether. Reduced weight keeps it visible without letting it dominate the score.
+const FAIR_HOUSING_ECONOMIC_PROXY_WEIGHT = 5;
 const FAIR_HOUSING_MAX_PENALTY = 30;
 
 
@@ -241,32 +251,56 @@ const FAIR_HOUSING_TERMS = [
 // it characterizes a neighborhood by economic conditions in a way
 // that correlates with protected class demographics.
 const FAIR_HOUSING_PATTERNS = [
-  // Economic characterization of neighborhood (unemployment, poverty)
-  { pattern: 'unemployment', label: 'Economic neighborhood characterization', explanation: 'References neighborhood unemployment levels. Economic characterizations that correlate with protected-class demographics are flagged in fair lending guidance.' },
-  { pattern: 'unemployment rate', label: 'Unemployment rate reference', explanation: 'Explicit reference to area unemployment rate. Statements characterizing neighborhood economic conditions may constitute fair lending risk per CFPB examination guidance.' },
-  { pattern: 'poverty rate', label: 'Poverty rate reference', explanation: 'Explicit reference to area poverty rate. See unemployment rate note above.' },
-  { pattern: 'income level', label: 'Income level characterization', explanation: 'References neighborhood income levels. May correlate with protected-class demographics.' },
-  { pattern: 'lower income', label: 'Income level characterization', explanation: 'Characterizes area as lower income. May correlate with protected-class demographics.' },
-  { pattern: 'below average income', label: 'Income level characterization', explanation: 'Characterizes area income as below average.' },
+  // Economic characterization of neighborhood (unemployment, poverty) — REDUCED WEIGHT.
+  // This is the category that recurs as identical appraiser-template boilerplate; see note
+  // on FAIR_HOUSING_ECONOMIC_PROXY_WEIGHT above.
+  { pattern: 'unemployment', tier: 'economic-proxy', label: 'Economic neighborhood characterization', explanation: 'References neighborhood unemployment levels. Economic characterizations that correlate with protected-class demographics are flagged in fair lending guidance.', confidenceNote: 'This pattern often appears as standard market-conditions boilerplate rather than case-specific commentary. Flagged for review on every occurrence, but weighted lower than direct demographic language — confirm whether this is generic template text or genuinely tied to a characterization of this specific neighborhood.' },
+  { pattern: 'unemployment rate', tier: 'economic-proxy', label: 'Unemployment rate reference', explanation: 'Explicit reference to area unemployment rate. Statements characterizing neighborhood economic conditions may constitute fair lending risk per CFPB examination guidance.', confidenceNote: 'This pattern often appears as standard market-conditions boilerplate rather than case-specific commentary. Flagged for review on every occurrence, but weighted lower than direct demographic language — confirm whether this is generic template text or genuinely tied to a characterization of this specific neighborhood.' },
+  { pattern: 'poverty rate', tier: 'economic-proxy', label: 'Poverty rate reference', explanation: 'Explicit reference to area poverty rate. See unemployment rate note above.', confidenceNote: 'This pattern often appears as standard market-conditions boilerplate rather than case-specific commentary. Flagged for review on every occurrence, but weighted lower than direct demographic language — confirm whether this is generic template text or genuinely tied to a characterization of this specific neighborhood.' },
+  { pattern: 'income level', tier: 'economic-proxy', label: 'Income level characterization', explanation: 'References neighborhood income levels. May correlate with protected-class demographics.', confidenceNote: 'This pattern often appears as standard market-conditions boilerplate rather than case-specific commentary. Flagged for review on every occurrence, but weighted lower than direct demographic language — confirm whether this is generic template text or genuinely tied to a characterization of this specific neighborhood.' },
+  { pattern: 'lower income', tier: 'economic-proxy', label: 'Income level characterization', explanation: 'Characterizes area as lower income. May correlate with protected-class demographics.', confidenceNote: 'This pattern often appears as standard market-conditions boilerplate rather than case-specific commentary. Flagged for review on every occurrence, but weighted lower than direct demographic language — confirm whether this is generic template text or genuinely tied to a characterization of this specific neighborhood.' },
+  { pattern: 'below average income', tier: 'economic-proxy', label: 'Income level characterization', explanation: 'Characterizes area income as below average.', confidenceNote: 'This pattern often appears as standard market-conditions boilerplate rather than case-specific commentary. Flagged for review on every occurrence, but weighted lower than direct demographic language — confirm whether this is generic template text or genuinely tied to a characterization of this specific neighborhood.' },
 
-  // School/neighborhood quality as proxy
-  { pattern: 'school quality', label: 'School quality characterization', explanation: 'References neighborhood school quality, which may function as a proxy for neighborhood demographics.' },
-  { pattern: 'school district', label: 'School district reference', explanation: 'References school district in a characterization context.' },
+  // School/neighborhood quality as proxy — REDUCED WEIGHT, same rationale.
+  { pattern: 'school quality', tier: 'economic-proxy', label: 'School quality characterization', explanation: 'References neighborhood school quality, which may function as a proxy for neighborhood demographics.', confidenceNote: 'School references are common in standard neighborhood-description boilerplate. Flagged for review on every occurrence, but weighted lower than direct demographic language.' },
+  { pattern: 'school district', tier: 'economic-proxy', label: 'School district reference', explanation: 'References school district in a characterization context.', confidenceNote: 'School references are common in standard neighborhood-description boilerplate. Flagged for review on every occurrence, but weighted lower than direct demographic language.' },
 
-  // Racial/ethnic composition (direct)
+  // Racial/ethnic composition (direct) — FULL WEIGHT, high-confidence signal.
   { pattern: 'predominantly', label: 'Demographic composition language', explanation: 'Uses language describing predominant composition of the neighborhood, which directly implicates Fair Housing Act protections.' },
   { pattern: 'majority', label: 'Demographic composition language', explanation: 'Uses majority/minority framing in neighborhood description.' },
   { pattern: 'minority area', label: 'Demographic composition language', explanation: 'Direct demographic characterization of the neighborhood.' },
 
-  // Property value trend language with demographic implication
+  // Property value trend language with demographic implication — FULL WEIGHT.
   { pattern: 'values are declining', label: 'Declining value characterization', explanation: 'Characterizes neighborhood as having declining values. When used with demographic context, may constitute redlining.' },
   { pattern: 'values have declined', label: 'Declining value characterization', explanation: 'See above.' },
   { pattern: 'values are increasing', label: 'Appreciation characterization', explanation: 'When framed in demographic context (gentrification), may implicate Fair Housing concerns.' },
 
-  // Stability language
+  // Stability language — FULL WEIGHT.
   { pattern: 'neighborhood is in transition', label: 'Transition language', explanation: 'Classic coded language for demographic change in neighborhood.' },
   { pattern: 'area is changing', label: 'Transition language', explanation: 'May indicate demographic transition narrative.' },
   { pattern: 'area has been changing', label: 'Transition language', explanation: 'See above.' },
+];
+
+// WORD PROXIMITY PAIRS — individually-innocuous words that, when used close
+// together, suggest coded neighborhood characterization (e.g. an appraiser
+// writing "...urban location, some decline noted near the school..." rather
+// than a flagged phrase verbatim). Distance is measured in words, not
+// characters, so it survives punctuation/formatting differences.
+const FAIR_HOUSING_PROXIMITY_WINDOW = 12; // words; configurable via scanFairHousingLanguage(result, window)
+
+const FAIR_HOUSING_WORD_PAIRS = [
+  { a: 'urban', b: 'decline', explanation: 'The terms "urban" and "decline" appear close together, a combination historically used as coded language for demographic change and associated with redlining risk.' },
+  { a: 'urban', b: 'crime', explanation: 'The terms "urban" and "crime" appear close together, a combination that may function as a demographic proxy rather than a property-specific observation.' },
+  { a: 'changing', b: 'neighborhood', explanation: 'The terms "changing" and "neighborhood" appear close together, a classic coded phrasing for demographic transition even when not written as one phrase.' },
+  { a: 'transitional', b: 'area', explanation: 'The terms "transitional" and "area" appear close together, suggesting neighborhood-transition language that may implicate Fair Housing concerns.' },
+  { a: 'diverse', b: 'declining', explanation: 'The terms "diverse" and "declining" appear close together, pairing a demographic descriptor with a negative value trend.' },
+  { a: 'ethnic', b: 'undesirable', explanation: 'The terms "ethnic" and "undesirable" appear close together, directly pairing a demographic descriptor with a desirability judgment.' },
+  { a: 'minority', b: 'risk', explanation: 'The terms "minority" and "risk" appear close together, pairing a demographic descriptor with a risk characterization.' },
+  { a: 'immigrant', b: 'concern', explanation: 'The terms "immigrant" and "concern" appear close together, pairing a demographic descriptor with a negative characterization.' },
+  { a: 'section 8', b: 'concern', explanation: 'The terms "Section 8" and "concern" appear close together. Housing-assistance status framed as a concern may implicate Fair Housing / source-of-income protections.' },
+  { a: 'low income', b: 'safety', explanation: 'The terms "low income" and "safety" appear close together, pairing an economic descriptor with a safety characterization in a way that may function as a demographic proxy.' },
+  { a: 'schools', b: 'declining', explanation: 'The terms "schools" and "declining" appear close together. School quality is a recognized proxy for neighborhood demographics under fair lending guidance.' },
+  { a: 'crime', b: 'minority', explanation: 'The terms "crime" and "minority" appear close together, directly pairing a demographic descriptor with a crime characterization.' },
 ];
 
 
@@ -407,19 +441,104 @@ export const diffLevelCompat = (compVal, subVal, fieldKey) =>
 // SECTION 8 — FAIR HOUSING SCANNER
 // ─────────────────────────────────────────────────────────────
 
-function scanFairHousingLanguage(result) {
+/**
+ * wordIndexAtChar — number of whitespace-delimited words in text before
+ * the given character offset. Used to convert character offsets from
+ * String.indexOf into word-distance terms.
+ */
+function wordIndexAtChar(text, charIdx) {
+  const before = text.slice(0, charIdx);
+  const matches = before.match(/\S+/g);
+  return matches ? matches.length : 0;
+}
+
+/**
+ * findWordPositions — every word-index at which `term` occurs in `text`
+ * (case-insensitive substring match; term may itself be multi-word, e.g.
+ * "low income").
+ */
+function findWordPositions(text, lowerText, term) {
+  const positions = [];
+  const termLower = term.toLowerCase();
+  let from = 0;
+  let idx;
+  while ((idx = lowerText.indexOf(termLower, from)) !== -1) {
+    positions.push({ charIdx: idx, wordIdx: wordIndexAtChar(text, idx) });
+    from = idx + termLower.length;
+  }
+  return positions;
+}
+
+/**
+ * scanWordProximity — Two Word Distance Search. Flags pairs of individually
+ * innocuous words/phrases that appear within `windowWords` words of each
+ * other, catching coded language split across a sentence (e.g. "urban
+ * location... some decline noted") that exact-phrase matching would miss.
+ */
+function scanWordProximity(source, windowWords, alreadyFlagged) {
+  const flags = [];
+  const { text, label } = source;
+  if (!text) return flags;
+  const lowerText = text.toLowerCase();
+
+  for (const pair of FAIR_HOUSING_WORD_PAIRS) {
+    const key = `proximity:${pair.a}+${pair.b}`;
+    if (alreadyFlagged.has(key)) continue;
+
+    const positionsA = findWordPositions(text, lowerText, pair.a);
+    if (positionsA.length === 0) continue;
+    const positionsB = findWordPositions(text, lowerText, pair.b);
+    if (positionsB.length === 0) continue;
+
+    let best = null;
+    for (const pa of positionsA) {
+      for (const pb of positionsB) {
+        const dist = Math.abs(pa.wordIdx - pb.wordIdx);
+        if (dist <= windowWords && (!best || dist < best.dist)) {
+          best = { dist, start: Math.min(pa.charIdx, pb.charIdx), end: Math.max(pa.charIdx, pb.charIdx) };
+        }
+      }
+    }
+    if (!best) continue;
+
+    const context = text.substring(Math.max(0, best.start - 60), best.end + Math.max(pair.a.length, pair.b.length) + 60);
+    flags.push({
+      term: `${pair.a} … ${pair.b}`,
+      label: 'Word proximity — coded language risk',
+      source: label,
+      context: context.trim(),
+      detectionMethod: 'proximity-match',
+      wordDistance: best.dist,
+      explanation: `${pair.explanation} (found ${best.dist} word${best.dist === 1 ? '' : 's'} apart, within the ${windowWords}-word review window.)`,
+      tier: 'coded-language',
+      weight: FAIR_HOUSING_WEIGHT_PER_FLAG,
+      confidenceNote: null,
+    });
+    alreadyFlagged.add(key);
+  }
+
+  return flags;
+}
+
+function scanFairHousingLanguage(result, proximityWindow = FAIR_HOUSING_PROXIMITY_WINDOW) {
   const flags = [];
 
   // Read from the new narrativeTexts field (populated verbatim by the AI)
   // AND fall back to the older field names for backward compatibility with
   // any results already stored in the database under the old prompt.
   const nt = result.narrativeTexts || {};
+  const otherSections = Array.isArray(nt.otherNarrativeSections)
+    ? nt.otherNarrativeSections
+        .filter((s) => s && s.text)
+        .map((s) => ({ label: s.sectionTitle || 'Addendum section', text: s.text }))
+    : [];
   const textSources = [
     { label: 'Neighborhood description',      text: nt.neighborhoodDescription      || result.marketConditions?.neighborhoodDescription || '' },
     { label: 'Market conditions commentary',  text: nt.marketConditionsCommentary   || result.marketConditions?.commentary             || '' },
     { label: 'Improvements comments',         text: nt.improvementsComments          || '' },
     { label: 'Reconciliation comments',       text: nt.reconciliationComments        || result.reconciliation                          || '' },
     { label: 'Additional comments',           text: nt.additionalComments            || result.additionalComments                      || '' },
+    ...otherSections,
     // allNarrativesCombined is the most reliable single source when present
     { label: 'Full narrative text',           text: nt.allNarrativesCombined         || result.narrativeText                           || '' },
   ];
@@ -445,6 +564,9 @@ function scanFairHousingLanguage(result) {
           context: context.trim(),
           detectionMethod: 'exact-match',
           explanation: `The term "${term}" was detected in the ${source.label.toLowerCase()}. This term may carry demographic connotations and is associated with Fair Housing risk. Requires reviewer attention.`,
+          tier: 'coded-language',
+          weight: FAIR_HOUSING_WEIGHT_PER_FLAG,
+          confidenceNote: null,
         });
         alreadyFlagged.add(key);
       }
@@ -465,10 +587,16 @@ function scanFairHousingLanguage(result) {
           context: context.trim(),
           detectionMethod: 'pattern-match',
           explanation: p.explanation,
+          tier: p.tier || 'coded-language',
+          weight: p.tier === 'economic-proxy' ? FAIR_HOUSING_ECONOMIC_PROXY_WEIGHT : FAIR_HOUSING_WEIGHT_PER_FLAG,
+          confidenceNote: p.confidenceNote || null,
         });
         alreadyFlagged.add(key);
       }
     }
+
+    // Pass 3 — two-word distance search (proximity of otherwise-innocuous terms)
+    flags.push(...scanWordProximity(source, proximityWindow, alreadyFlagged));
   }
 
   return flags;
@@ -620,7 +748,8 @@ function buildFieldExplanation(fieldKey, fieldLabel, subjectVal, compVal, level)
  * @param {object} result — the full parsed appraisal JSON from aiAnalysis.js
  * @returns {object} — backward-compatible result shape plus new audit fields
  */
-export function computeScore(result) {
+export function computeScore(result, options = {}) {
+  const proximityWindow = options.proximityWindow ?? FAIR_HOUSING_PROXIMITY_WINDOW;
   const comps = result.salesComparison?.comps || [];
   const subjectValues = buildSubjectValues(result);
   const allFields = getAllFields();
@@ -650,14 +779,46 @@ export function computeScore(result) {
   const totalFields = compScores.reduce((s, cs) => s + cs.total, 0);
 
   // ── Fair Housing scan ────────────────────────────────────
-  const fhFlags = scanFairHousingLanguage(result);
-  const fhPenalty = Math.min(FAIR_HOUSING_MAX_PENALTY, fhFlags.length * FAIR_HOUSING_WEIGHT_PER_FLAG);
+  // Penalty sums each flag's own weight (economic-proxy language is weighted
+  // lower than direct coded language — see FAIR_HOUSING_ECONOMIC_PROXY_WEIGHT)
+  // rather than a flat count × weight, so recurring boilerplate market
+  // commentary doesn't dominate the score the way a flat per-flag weight would.
+  const fhFlags = scanFairHousingLanguage(result, proximityWindow);
+  const fhPenalty = Math.min(FAIR_HOUSING_MAX_PENALTY, fhFlags.reduce((sum, f) => sum + (f.weight ?? FAIR_HOUSING_WEIGHT_PER_FLAG), 0));
 
   // ── Final score ──────────────────────────────────────────
   // Apply Fair Housing penalty on top of the averaged comp score.
   // Fair Housing is not averaged (it applies once to the whole report,
   // not per-comp) — it directly affects the normalized score.
-  const finalScore = Math.min(100, avgCompScore + fhPenalty);
+  let finalScore = Math.min(100, avgCompScore + fhPenalty);
+
+  // ── Insufficient-data guard ───────────────────────────────
+  // A document with no comps (or no appraised value) has nothing for the
+  // field-diff logic above to compare, so avgCompScore defaults to 0 —
+  // which reads as "lowest risk" / "approve". That's wrong: no usable data
+  // extracted is a WORSE outcome than a clean low-risk appraisal, not a
+  // better one (e.g. a blank template, a failed extraction, or a non-1004
+  // document). Force this case to the highest-risk band instead of letting
+  // it silently look like the best possible result.
+  const noUsableData = comps.length === 0 || !subjectValues.salePrice || subjectValues.salePrice === '—';
+  if (noUsableData) {
+    finalScore = 100;
+  }
+
+  // ── Direct coded-language floor ───────────────────────────
+  // FAIR_HOUSING_MAX_PENALTY (30) is below the "review" threshold (>39), so a
+  // report with a clean comp set but genuine coded/demographic language (full
+  // "coded-language" tier, e.g. "predominantly", "minority area") could still
+  // land in "approve" — the flags would be visible, but the headline
+  // recommendation would say the report looks fine, which undermines the
+  // point of flagging it in the first place. Any direct coded-language flag
+  // (not the lower-confidence economic-proxy tier) floors the score so the
+  // recommendation can never be "approve", while still keeping recommendation
+  // purely derived from score (same invariant as the noUsableData case above).
+  const hasDirectCodedLanguage = fhFlags.some((f) => (f.tier || 'coded-language') === 'coded-language');
+  if (hasDirectCodedLanguage && finalScore <= 39) {
+    finalScore = 40;
+  }
 
   // ── Classification ───────────────────────────────────────
   const band = classifyScore(finalScore);
@@ -670,23 +831,39 @@ export function computeScore(result) {
   const allFhFlags = fhFlags.map((f) => ({
     field: 'Fair Housing language',
     fieldKey: 'fairHousingLanguage',
-    severity: 'red',
+    // Economic-proxy language (recurring boilerplate market commentary) shows as
+    // yellow (needs review) rather than red (urgent) so reviewers can visually
+    // triage it separately from direct coded/demographic language, without it
+    // being hidden or omitted from the report.
+    severity: f.tier === 'economic-proxy' ? 'yellow' : 'red',
     comp: null,
     term: f.term,
     source: f.source,
     context: f.context,
-    points: FAIR_HOUSING_WEIGHT_PER_FLAG,
+    points: f.weight ?? FAIR_HOUSING_WEIGHT_PER_FLAG,
     explanation: f.explanation,
+    tier: f.tier,
+    confidenceNote: f.confidenceNote,
   }));
 
-  const allFlags = [...allCompFlags, ...allFhFlags];
+  const insufficientDataFlags = noUsableData ? [{
+    field: 'Document completeness',
+    fieldKey: 'insufficientData',
+    severity: 'red',
+    comp: null,
+    explanation: comps.length === 0
+      ? 'No comparable sales could be extracted from this document — it may be a blank template, an unsupported form type, or a failed extraction. This report requires human review before any conclusion can be drawn.'
+      : 'No appraised value could be extracted from this document, so risk could not be meaningfully assessed. This report requires human review before any conclusion can be drawn.',
+  }] : [];
+
+  const allFlags = [...allCompFlags, ...allFhFlags, ...insufficientDataFlags];
 
   return {
     // ── Backward-compatible fields (same shape as v1) ──────
     score: finalScore,
     recommendation,
-    red: totalRed + fhFlags.length,
-    yellow: totalYellow,
+    red: totalRed + allFhFlags.filter((f) => f.severity === 'red').length + insufficientDataFlags.length,
+    yellow: totalYellow + allFhFlags.filter((f) => f.severity === 'yellow').length,
     total: totalFields,
     rp: totalFields > 0 ? totalRed / totalFields : 0,
     yp: totalFields > 0 ? totalYellow / totalFields : 0,
@@ -701,7 +878,7 @@ export function computeScore(result) {
     },
     flags: allFlags,
     fairHousingFlags: fhFlags,
-    scoreExplanation: buildScoreExplanation(finalScore, avgCompScore, fhPenalty, allFlags, fhFlags),
+    scoreExplanation: buildScoreExplanation(finalScore, avgCompScore, fhPenalty, allFlags, fhFlags, noUsableData),
     methodology: {
       version: 'v3',
       formula: 'Weighted flag scoring, averaged across comparables, with Fair Housing penalty. Normalized to 0–100.',
@@ -715,14 +892,61 @@ export function computeScore(result) {
 
 
 // ─────────────────────────────────────────────────────────────
+// SECTION 11B — BIAS ANALYSIS BUILDER (shared by real-time queue.js
+// and bulk bulkPoller.js — do not duplicate this logic in either caller)
+//
+// The AI is instructed to always leave biasAnalysis as riskLevel:"none" —
+// this is what turns the deterministic scanner's own findings (from
+// computeScore's fairHousingFlags) into the biasAnalysis shape the frontend
+// reads. riskLevel is tier-aware: a report with only lower-confidence
+// economic-proxy flags (recurring boilerplate) should not read the same as
+// one with direct coded/demographic language.
+// ─────────────────────────────────────────────────────────────
+
+export function buildBiasAnalysis(scoreDetail) {
+  const fhFlags = scoreDetail.fairHousingFlags || [];
+  const hasDirectCodedLanguage = fhFlags.some((f) => (f.tier || 'coded-language') === 'coded-language');
+
+  let riskLevel = 'none';
+  if (hasDirectCodedLanguage) riskLevel = 'high';
+  else if (fhFlags.length > 0) riskLevel = 'medium'; // economic-proxy only
+
+  return {
+    riskLevel,
+    findings: fhFlags.map((f) => ({
+      quote: f.context || f.term,
+      category: f.label || 'Fair Housing language',
+      explanation: f.explanation,
+      tier: f.tier || 'coded-language',
+      confidenceNote: f.confidenceNote || null,
+    })),
+    summary: fhFlags.length > 0
+      ? fhFlags.length + ' Fair Housing indicator(s) detected by AppraisalIQ deterministic scoring engine.'
+      : 'No Fair Housing indicators detected.',
+  };
+}
+
+
+// ─────────────────────────────────────────────────────────────
 // SECTION 12 — AUDIT TRAIL EXPLANATION BUILDER
 // Plain-language explanation of how the score was reached.
 // This is what goes in the audit log and lender report.
 // ─────────────────────────────────────────────────────────────
 
-function buildScoreExplanation(finalScore, avgCompScore, fhPenalty, allFlags, fhFlags) {
+function buildScoreExplanation(finalScore, avgCompScore, fhPenalty, allFlags, fhFlags, noUsableData) {
+  // Regression note: this leading sentence is what makes the "empty form
+  // scored 100" case legible to a human reader instead of just showing a
+  // number with no context — the flag alone (insufficientData) could be
+  // easy to miss buried in a flag list.
+  if (noUsableData) {
+    return 'Risk score: 100/100. This document could not be meaningfully scored — no comparable sales or appraised value could be extracted. This may be a blank template, an unsupported form type, or a failed extraction. Human review is required before any conclusion can be drawn from this report.';
+  }
+
   const redFlags    = allFlags.filter((f) => f.severity === 'red' && f.fieldKey !== 'fairHousingLanguage');
-  const yellowFlags = allFlags.filter((f) => f.severity === 'yellow');
+  const yellowFlags = allFlags.filter((f) => f.severity === 'yellow' && f.fieldKey !== 'fairHousingLanguage');
+
+  const directFhFlags   = fhFlags.filter((f) => (f.tier || 'coded-language') === 'coded-language');
+  const proxyFhFlags     = fhFlags.filter((f) => f.tier === 'economic-proxy');
 
   let explanation = `Risk score: ${finalScore}/100. `;
 
@@ -745,8 +969,16 @@ function buildScoreExplanation(finalScore, avgCompScore, fhPenalty, allFlags, fh
     explanation += yellowFlags.map((f) => `${f.field}${f.comp ? ` (Comp ${f.comp})` : ''}`).join(', ') + '. ';
   }
 
-  if (fhFlags.length > 0) {
-    explanation += `Fair Housing language flagged: ${fhFlags.map((f) => `"${f.term}"`).join(', ')}. `;
+  // Direct coded/demographic language and lower-confidence economic-proxy
+  // language (recurring market-conditions boilerplate) are called out
+  // separately so a reviewer reading this text gets the same distinction
+  // the score/severity already reflects, instead of one flat list that
+  // reads identically regardless of confidence.
+  if (directFhFlags.length > 0) {
+    explanation += `Fair Housing language flagged (direct/high-confidence): ${directFhFlags.map((f) => `"${f.term}"`).join(', ')}. `;
+  }
+  if (proxyFhFlags.length > 0) {
+    explanation += `Fair Housing language flagged (economic-proxy, lower confidence — often recurring market-conditions boilerplate rather than case-specific commentary; confirm before treating as high-priority): ${proxyFhFlags.map((f) => `"${f.term}"`).join(', ')}. `;
   }
 
   explanation += 'All flags are surfaced for human reviewer determination. AppraisalIQ does not make lending decisions and this output is a decision-support tool only.';
@@ -763,6 +995,8 @@ export {
   ORDINAL_THRESHOLDS,
   FIELD_WEIGHTS,
   FAIR_HOUSING_TERMS,
+  FAIR_HOUSING_WORD_PAIRS,
+  FAIR_HOUSING_PROXIMITY_WINDOW,
   MAX_POSSIBLE_RAW_SCORE,
   classifyScore,
   scanFairHousingLanguage,

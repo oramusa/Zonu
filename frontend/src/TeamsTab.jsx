@@ -20,6 +20,9 @@ export default function TeamsTab(props) {
   var loadingState = useState(true); var loading = loadingState[0], setLoading = loadingState[1];
   var errorState = useState(null); var error = errorState[0], setError = errorState[1];
 
+  var accountState = useState(null); var account = accountState[0], setAccount = accountState[1];
+  var accountLoadingState = useState(true); var accountLoading = accountLoadingState[0], setAccountLoading = accountLoadingState[1];
+
   var newTeamNameState = useState(""); var newTeamName = newTeamNameState[0], setNewTeamName = newTeamNameState[1];
   var createErrorState = useState(null); var createError = createErrorState[0], setCreateError = createErrorState[1];
 
@@ -50,6 +53,21 @@ export default function TeamsTab(props) {
   }, [apiFetch]);
 
   useEffect(function () { loadTeams(); }, [loadTeams]);
+
+  useEffect(function () {
+    (async function () {
+      try {
+        var resp = await apiFetch("/account");
+        var data = await resp.json();
+        if (resp.ok) setAccount(data);
+      } catch (e) {
+        // Non-fatal — if this fails, we just don't gate on plan client-side;
+        // the backend still enforces it on create/add.
+      } finally {
+        setAccountLoading(false);
+      }
+    })();
+  }, [apiFetch]);
 
   function createTeam() {
     setCreateError(null);
@@ -135,8 +153,19 @@ export default function TeamsTab(props) {
     return { background: bg, color: fg, border: "1px solid " + border, borderRadius: radius, padding: "5px 10px", fontWeight: 600, fontSize: 12, cursor: "pointer" };
   }
 
-  if (loading) {
+  if (loading || accountLoading) {
     return <div style={{ textAlign: "center", padding: 40, color: "#94a3b8" }}>Loading your teams…</div>;
+  }
+
+  if (account && account.plan === "individual") {
+    return (
+      <div style={card}>
+        <div style={{ fontWeight: 700, fontSize: 14, color: "#0F1B2E", marginBottom: 8 }}>Teams are a Team / Enterprise feature</div>
+        <p style={{ color: "#64748b", fontSize: 12.5, lineHeight: 1.5, margin: "0 0 4px" }}>
+          Individual accounts are limited to a single user, so there's no one to add here yet. Upgrade to a Team or Enterprise plan from the Account tab to create teams and add teammates.
+        </p>
+      </div>
+    );
   }
 
   var ownedTeams = teams.filter(function (t) { return t.is_owner; });

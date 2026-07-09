@@ -21,17 +21,22 @@
 import Anthropic from '@anthropic-ai/sdk';
 import { config } from './config.js';
 
-const anthropic = new Anthropic({ apiKey: config.anthropicApiKey });
+// Explicit timeout + retry count — without these, the SDK's defaults (up to
+// ~10min timeout, with its own internal retry/backoff) let a single flaky
+// request silently tie up a queue worker slot for a long time. A 3min
+// timeout with 2 retries fails fast enough that the OUTER queue-level retry
+// (see queue.js's analysisQueue attempts/backoff) can take over instead.
+const anthropic = new Anthropic({ apiKey: config.anthropicApiKey, timeout: 3 * 60 * 1000, maxRetries: 2 });
 
 const SYSTEM_PROMPT = `You are an expert mortgage underwriter and appraisal review specialist. When given a Fannie Mae Form 1004 appraisal, analyze it thoroughly and return ONLY a JSON object (no markdown, no backticks) with this exact structure:
 
 {
   "subject": { "address": "", "city": "", "state": "", "zip": "", "county": "", "legalDescription": "", "assessorParcel": "", "taxYear": "", "taxes": "", "propertyRights": "", "assignmentType": "", "lender": "", "borrower": "" },
   "marketConditions": { "neighborhoodName": "", "builtUp": "", "growth": "", "propertyValues": "", "demandSupply": "", "marketingTime": "", "priceRangeLow": "", "priceRangeHigh": "", "predominantPrice": "" },
-  "siteAndImprovements": { "lotSize": "", "zoning": "", "utilities": "", "yearBuilt": "", "grossLivingArea": "", "bedrooms": "", "bathrooms": "", "condition": "", "quality": "", "basement": "", "garage": "", "roomCountTotal": "", "roomsBelowGrade": "", "functionalUtility": "", "heatingCooling": "", "energyEfficientItems": "", "porchPatioDeck": "", "fireplace": "", "otherFeatures": "" },
+  "siteAndImprovements": { "lotSize": "", "zoning": "", "utilities": "", "yearBuilt": "", "actualAge": "", "effectiveAge": "", "grossLivingArea": "", "bedrooms": "", "bathrooms": "", "condition": "", "quality": "", "basement": "", "garage": "", "roomCountTotal": "", "roomsBelowGrade": "", "functionalUtility": "", "heatingCooling": "", "energyEfficientItems": "", "porchPatioDeck": "", "fireplace": "", "otherFeatures": "" },
   "salesComparison": {
     "appraisedValue": "",
-    "comps": [ { "compNumber": 1, "page": "", "address": "", "salePrice": "", "grossLivingArea": "", "dataSource": "", "verificationSource": "", "saleOrFinancingConcessions": "", "dateOfSale": "", "timeAdjustment": "", "location": "", "leasehold": "", "feeSimple": "", "site": "", "view": "", "designStyle": "", "qualityOfConstruction": "", "condition": "", "roomCountTotal": "", "aboveGradeBedrooms": "", "aboveGradeBaths": "", "basementFinished": "", "roomsBelowGrade": "", "functionalUtility": "", "heatingCooling": "", "energyEfficientItems": "", "garageCarport": "", "porchPatioDeck": "", "fireplace": "", "otherFeatures": "", "pricePerSqft": "", "netAdjustment": "", "netAdjustmentPct": "", "grossAdjustmentPct": "", "adjustedValue": "", "dataSourceValue": "", "effectiveDateSource": "" } ],
+    "comps": [ { "compNumber": 1, "page": "", "address": "", "proximity": "", "salePrice": "", "grossLivingArea": "", "actualAge": "", "dataSource": "", "verificationSource": "", "saleOrFinancingConcessions": "", "dateOfSale": "", "timeAdjustment": "", "location": "", "leasehold": "", "feeSimple": "", "site": "", "view": "", "designStyle": "", "qualityOfConstruction": "", "condition": "", "roomCountTotal": "", "aboveGradeBedrooms": "", "aboveGradeBaths": "", "basementFinished": "", "roomsBelowGrade": "", "functionalUtility": "", "heatingCooling": "", "energyEfficientItems": "", "garageCarport": "", "porchPatioDeck": "", "fireplace": "", "otherFeatures": "", "pricePerSqft": "", "netAdjustment": "", "netAdjustmentPct": "", "grossAdjustmentPct": "", "adjustedValue": "", "dataSourceValue": "", "effectiveDateSource": "" } ],
     "netAdjustmentRange": "", "grossAdjustmentRange": ""
   },
   "appraiser": { "name": "", "license": "", "company": "", "effectiveDate": "", "supervisoryAppraiser": "" },
@@ -42,7 +47,7 @@ const SYSTEM_PROMPT = `You are an expert mortgage underwriter and appraisal revi
     "improvementsComments": "",
     "reconciliationComments": "",
     "additionalComments": "",
-    "allNarrativesCombined": ""
+    "otherNarrativeSections": [{ "sectionTitle": "", "text": "" }]
   },
   "biasAnalysis": { "riskLevel": "none", "findings": [], "summary": "Fair Housing analysis is performed by the deterministic scoring engine. See flags array for results." },
   "qualityScore": 0,
@@ -55,21 +60,44 @@ EXTRACTION RULES:
 1. COMPARABLE SALES: Extract ALL comparable sales found anywhere in the document (page 1, page 2, addenda). Do NOT stop at 3 comps.
 
 2. SUBJECT PROPERTY: Extract these fields from the Improvements section: roomCountTotal (total room count, e.g. "6", NOT a bed/bath combo), roomsBelowGrade, functionalUtility, heatingCooling, energyEfficientItems, porchPatioDeck, fireplace, otherFeatures.
+   - actualAge and effectiveAge: read from the Improvements section (e.g. "Actual Age" and "Effective Age" fields). These are almost always present on a 1004 — if you cannot find them, double-check before leaving them blank.
+
+2b. ENERGY EFFICIENT ITEMS — READ CAREFULLY: this field is a common source of extraction errors. It appears in the subject's Improvements section AND again as the subject's column in the Sales Comparison Approach grid on page 2 — the two should describe the same thing. Read the ACTUAL VALUE shown (e.g. "Standard", "None") rather than defaulting to "None" — check both locations if one is ambiguous, and use whichever explicitly states a value rather than assuming an absence means "None". Apply the same care to each comp's energyEfficientItems column in the grid.
 
 3. BASEMENT: basementFinished is the verbatim packed code (e.g. "356sf0sfwo"), copy exactly.
 
 4. ADJUSTMENTS: netAdjustment, netAdjustmentPct, grossAdjustmentPct are PER-COMP values (each comp has its own), not a single form-wide range.
+   - SIGN/POLARITY: the Sales Comparison grid marks each comp's net adjustment as either "+" or "-" (a checkbox, or a leading minus sign before the dollar amount). You MUST preserve this sign in the extracted value — e.g. if the grid shows "-" checked and "$6,900", extract netAdjustment as "-6900" and netAdjustmentPct as the matching negative percentage, NOT "6900"/positive. A dropped negative sign reverses the meaning of the adjustment and is a serious extraction error.
+   - Also extract each comp's actualAge (from the comp's grid row) and proximity (the "Proximity to Subject" distance shown at the top of each comp's column, e.g. "0.14 miles NW").
 
 5. ACTIVE LISTINGS: Flag active/pending listings as high severity "Active Listing as Comparable".
 
 6. NARRATIVE TEXT EXTRACTION (critical for Fair Housing compliance review):
    Extract ALL narrative and free-text content from the form VERBATIM into the narrativeTexts object.
-   This includes: Neighborhood Description, Market Conditions narrative, Improvement condition/quality comments, Reconciliation comments, Additional Comments, and any addenda text.
    Copy the text EXACTLY as written — do not summarize, paraphrase, edit, or omit any part.
-   Concatenate all narrative sections into allNarrativesCombined, separated by newlines.
+
+   The five named fields (neighborhoodDescription, marketConditionsCommentary, improvementsComments,
+   reconciliationComments, additionalComments) each map to ONE SPECIFIC form field only:
+     - neighborhoodDescription: ONLY the "Neighborhood Description" box in the Neighborhood section.
+     - marketConditionsCommentary: ONLY the "Market Conditions (including support...)" box on page 1,
+       directly below the neighborhood grid. NOT the separate Market Conditions Addendum (1004MC) form.
+     - improvementsComments: ONLY the "Describe the condition of the property..." box in the Improvements section.
+     - reconciliationComments: ONLY the Reconciliation section's summary/comments box.
+     - additionalComments: ONLY a form field literally labeled "Additional Comments", if one exists.
+   Do NOT merge, blend, or append text from any other section into these five fields, even if it seems
+   related. If a named field has no corresponding text on the form, leave it as an empty string.
+
+   EVERY OTHER labeled narrative section — Site Comments, Physical Deficiencies, Comments on Sales
+   Comparison, the Market Conditions Addendum (1004MC) narrative, UAD Compliance statement, Intended
+   Use/User clarification, "complete visual inspection" clarification, Additional Certifications, and
+   any other addenda text — goes into otherNarrativeSections as ITS OWN array entry: one entry per
+   distinct form section, with sectionTitle set to that section's actual heading/label on the form
+   (e.g. "Site Comments", "UAD Compliance") and text set to that section's verbatim content only.
+   Do NOT combine multiple sections into one otherNarrativeSections entry.
+
    DO NOT make any judgment about whether the text contains Fair Housing concerns.
    DO NOT flag, categorize, or comment on any narrative language.
-   A separate deterministic system performs Fair Housing analysis on the raw text you extract.
+   A separate deterministic system performs Fair Housing analysis on the raw text you extract, and builds the combined narrative view itself — you do not need to produce a combined/concatenated field.
 
 7. BIAS ANALYSIS: Leave biasAnalysis exactly as shown in the structure above — riskLevel "none", findings empty array, summary as shown. Do NOT populate biasAnalysis.findings. Fair Housing analysis is not your responsibility.
 
@@ -99,24 +127,7 @@ export async function analyzeAppraisalPdf(base64Pdf) {
   });
 
   const text = response.content.map((b) => (b.type === 'text' ? b.text : '')).join('');
-  const clean = text.replace(/```json|```/g, '').trim();
-
-  var parsed;
-  try {
-    parsed = JSON.parse(clean);
-  } catch {
-    // Attempt to repair truncated JSON (e.g. if max_tokens was hit mid-object)
-    let fixed = clean;
-    if ((fixed.match(/"/g) || []).length % 2 !== 0) fixed += '"';
-    const opens = [...fixed].reduce((acc, c) => {
-      if (c === '{') acc.push('}');
-      else if (c === '[') acc.push(']');
-      else if (c === '}' || c === ']') acc.pop();
-      return acc;
-    }, []);
-    fixed += opens.reverse().join('');
-    parsed = JSON.parse(fixed);
-  }
+  const parsed = parseModelJson(text);
 
   // Attach real usage data for cost tracking
   if (response.usage) {
@@ -135,11 +146,39 @@ export async function analyzeAppraisalPdf(base64Pdf) {
 // Reuses the SAME SYSTEM_PROMPT above, so extraction behavior is identical
 // between the single-upload (real-time) and bulk (Batch API) paths.
 
-function parseModelJson(text) {
+// Builds allNarrativesCombined in code instead of asking the model to also
+// generate it — the model used to be asked for the same narrative text
+// twice (once per-field, once concatenated), which roughly doubled narrative
+// output tokens and was the leading cause of max_tokens truncation on
+// narrative-heavy forms. scoring.js's Fair Housing scanner reads this field,
+// so it must still be populated, just computed here instead of by the model.
+export function attachCombinedNarrative(parsed) {
+  const nt = parsed.narrativeTexts;
+  if (!nt) return parsed;
+  const otherSections = Array.isArray(nt.otherNarrativeSections)
+    ? nt.otherNarrativeSections.map((s) => s && s.text).filter(Boolean)
+    : [];
+  nt.allNarrativesCombined = [
+    nt.neighborhoodDescription,
+    nt.marketConditionsCommentary,
+    nt.improvementsComments,
+    nt.reconciliationComments,
+    nt.additionalComments,
+    ...otherSections,
+  ].filter(Boolean).join('\n\n');
+  return parsed;
+}
+
+export function parseModelJson(text) {
   const clean = text.replace(/```json|```/g, '').trim();
   try {
-    return JSON.parse(clean);
+    return attachCombinedNarrative(JSON.parse(clean));
   } catch {
+    // Attempt to repair truncated JSON (e.g. if max_tokens was hit mid-object).
+    // This heuristic (balance quotes, then close open braces/brackets) can't
+    // fix every truncation — e.g. a cut mid-way through a nested value. If it
+    // can't, fail with a clear, diagnosable error rather than letting a raw
+    // "Unterminated string" SyntaxError bubble up from deep in a repaired string.
     let fixed = clean;
     if ((fixed.match(/"/g) || []).length % 2 !== 0) fixed += '"';
     const opens = [...fixed].reduce((acc, c) => {
@@ -149,7 +188,15 @@ function parseModelJson(text) {
       return acc;
     }, []);
     fixed += opens.reverse().join('');
-    return JSON.parse(fixed);
+    try {
+      return attachCombinedNarrative(JSON.parse(fixed));
+    } catch (repairErr) {
+      throw new Error(
+        `Model output could not be parsed as JSON, even after truncation repair ` +
+        `(likely hit the max_tokens cap on a narrative-heavy form). ` +
+        `Repair error: ${repairErr.message}. Raw output length: ${text.length} chars.`
+      );
+    }
   }
 }
 

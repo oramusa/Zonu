@@ -5,6 +5,7 @@
  * ============================================================================ */
 import bcrypt from 'bcrypt';
 import jwt from 'jsonwebtoken';
+import crypto from 'crypto';
 import { config } from './config.js';
 import { findUserById } from './db.js';
 
@@ -14,6 +15,21 @@ export async function hashPassword(plain) {
 
 export async function verifyPassword(plain, hash) {
   return bcrypt.compare(plain, hash);
+}
+
+// Password reset tokens are high-entropy random values, not user-chosen
+// secrets — bcrypt's deliberately slow hashing is for defending against
+// dictionary/brute-force attacks on low-entropy passwords, which doesn't
+// apply here. sha256 is the standard choice for hashing lookup tokens like
+// this: fast (needed since every reset-password request looks one up) and
+// still one-way, so a stolen DB dump can't be turned back into working
+// reset links.
+export function generateResetToken() {
+  return crypto.randomBytes(32).toString('hex');
+}
+
+export function hashResetToken(token) {
+  return crypto.createHash('sha256').update(token).digest('hex');
 }
 
 export function signToken(user) {

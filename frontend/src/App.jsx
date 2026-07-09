@@ -5,20 +5,6 @@ import AccountTab from "./AccountTab";
 import BulkUploadTab from "./BulkUploadTab";
 import { colors, fonts, radius, pageBg, card, label as themeLabel, input as themeInput, btnPrimary, btnGhost, eyebrow, headingMono } from "./theme";
 
-var SYSTEM_PROMPT = [
-  "You are an expert mortgage underwriter and appraisal review specialist. When given a Fannie Mae Form 1004 appraisal, analyze it thoroughly and return ONLY a JSON object (no markdown, no backticks) with this exact structure:",
-  '{"subject":{"address":"","city":"","state":"","zip":"","county":"","legalDescription":"","assessorParcel":"","taxYear":"","taxes":"","propertyRights":"","assignmentType":"","lender":"","borrower":""},"marketConditions":{"neighborhoodName":"","builtUp":"","growth":"","propertyValues":"","demandSupply":"","marketingTime":"","priceRangeLow":"","priceRangeHigh":"","predominantPrice":""},"siteAndImprovements":{"lotSize":"","zoning":"","utilities":"","yearBuilt":"","grossLivingArea":"","bedrooms":"","bathrooms":"","condition":"","quality":"","basement":"","garage":"","roomCountTotal":"","roomsBelowGrade":"","functionalUtility":"","heatingCooling":"","energyEfficientItems":"","porchPatioDeck":"","fireplace":"","otherFeatures":""},"salesComparison":{"appraisedValue":"","comps":[{"compNumber":1,"page":"","address":"","salePrice":"","grossLivingArea":"","dataSource":"","verificationSource":"","saleOrFinancingConcessions":"","dateOfSale":"","timeAdjustment":"","location":"","leasehold":"","feeSimple":"","site":"","view":"","designStyle":"","qualityOfConstruction":"","condition":"","roomCountTotal":"","aboveGradeBedrooms":"","aboveGradeBaths":"","basementFinished":"","roomsBelowGrade":"","functionalUtility":"","heatingCooling":"","energyEfficientItems":"","garageCarport":"","porchPatioDeck":"","fireplace":"","otherFeatures":"","pricePerSqft":"","netAdjustment":"","netAdjustmentPct":"","grossAdjustmentPct":"","adjustedValue":"","dataSourceValue":"","effectiveDateSource":""}],"netAdjustmentRange":"","grossAdjustmentRange":""},"appraiser":{"name":"","license":"","company":"","effectiveDate":"","supervisoryAppraiser":""},"flags":[{"severity":"high|medium|low","category":"","message":""}],"biasAnalysis":{"riskLevel":"none|low|medium|high","findings":[{"quote":"","category":"","explanation":""}],"summary":""},"qualityScore":0,"qualitySummary":"","recommendation":"approve|review|reject"}',
-  "IMPORTANT: Extract ALL comparable sales found anywhere in the document, page 1 (Comps 1-3), page 2 (Comps 4-6), and any addendum pages. Do NOT stop at 3 comps. Include compNumber and page for each comp.",
-  "Also extract these fields for the SUBJECT property from the Improvements section of the form: roomCountTotal (total room count, e.g. \"6\"), roomsBelowGrade, functionalUtility, heatingCooling, energyEfficientItems, porchPatioDeck, fireplace, and otherFeatures. These appear in the Improvements/General Description section near bedrooms and bathrooms, not just for the comps.",
-  "FAIR HOUSING / BIAS REVIEW: Carefully read every narrative comment, neighborhood description, and free-text section in the appraisal (Neighborhood Description, Market Conditions narrative, Condition comments, addenda, reconciliation comments, etc.) for language that could violate the Fair Housing Act or otherwise reflect prohibited bias. Look specifically for: references to race, ethnicity, national origin, religion, familial status, disability, or the racial/ethnic composition of a neighborhood; coded language sometimes used as a proxy for these (e.g. \"desirable area,\" \"pride of ownership,\" \"transitional neighborhood,\" \"up and coming,\" \"good schools\" used in a way that implies demographic preference, \"crime-ridden,\" references to specific religious institutions, schools, or community centers tied to a protected class); subjective value judgments about neighborhood character not tied to objective market data; comments about occupants/owners rather than the property itself. For each instance found, quote the exact phrase (short quote, under 15 words), name the category of concern, and briefly explain why it's a fair housing risk. Set riskLevel to \"high\" if explicit references to protected classes are found, \"medium\" if coded/proxy language is found, \"low\" if borderline subjective language is found with no clear violation, \"none\" if no concerning language is found. If no narrative text is present to review, set riskLevel to \"none\" and note that in the summary. This analysis is informational only and must NOT affect qualityScore or recommendation.",
-  "roomCountTotal is the total room count, e.g. \"6\", NOT a bed/bath combo string.",
-  'basementFinished is the verbatim packed code, e.g. "356sf0sfwo".',
-  "netAdjustment, netAdjustmentPct, grossAdjustmentPct are PER-COMP values.",
-  'Flag active or pending listings as high severity "Active Listing as Comparable".',
-  'Do NOT compute qualityScore or recommendation, leave as 0 and "review".',
-  "Flags: high means missing license, value outside comp range, net adjustment over 15 percent, gross adjustment over 25 percent, GLA difference over 20 percent, comp over 12 months old, missing appraised value, or active listing. medium means net adjustment 10 to 15 percent, gross adjustment 20 to 25 percent, GLA difference 10 to 20 percent, comp 6 to 12 months old, or condition mismatch. low means everything else minor."
-].join(" ");
-
 var FIELD_GROUPS = [
   { group: "Transaction Info", fields: [
     { key: "salePrice", label: "Sale Price" },
@@ -109,6 +95,107 @@ function fmtDollar(n) {
   if (n >= 1e6) return "$" + (n / 1e6).toFixed(2) + "M";
   if (n >= 1000) return "$" + (n / 1000).toFixed(0) + "K";
   return n ? ("$" + n) : "—";
+}
+
+// Mirrors backend/src/passwordPolicy.js's rules, for live feedback as the
+// user types. The backend remains the source of truth / final enforcement —
+// this is purely a UI checklist so requirements aren't just static text the
+// user has to re-read after a failed submit.
+function getPasswordChecks(password, email) {
+  var pw = password || "";
+  var hasLower = /[a-z]/.test(pw);
+  var hasUpper = /[A-Z]/.test(pw);
+  var hasDigit = /[0-9]/.test(pw);
+  var hasSymbol = /[^a-zA-Z0-9]/.test(pw);
+  var classesPresent = [hasLower, hasUpper, hasDigit, hasSymbol].filter(function (b) { return b; }).length;
+
+  var checks = [
+    { label: "12-72 characters", met: pw.length >= 12 && pw.length <= 72 },
+    { label: "At least 3 of: lowercase, uppercase, numbers, symbols", met: classesPresent >= 3 },
+  ];
+
+  var localPart = email ? email.split("@")[0].toLowerCase() : "";
+  if (localPart.length >= 4) {
+    checks.push({ label: "Doesn't contain your email address", met: pw.length > 0 && !pw.toLowerCase().includes(localPart) });
+  }
+
+  return checks;
+}
+
+function PasswordChecklist(props) {
+  var checks = getPasswordChecks(props.password, props.email);
+  return (
+    <div style={{ marginTop: 8, display: "flex", flexDirection: "column", gap: 3 }}>
+      {checks.map(function (c, i) {
+        return (
+          <div key={i} style={{ display: "flex", alignItems: "center", gap: 6, fontSize: 12, fontWeight: 600, color: c.met ? "#16A34A" : "#DC2626" }}>
+            <span style={{ fontSize: 13 }}>{c.met ? "✓" : "✗"}</span>
+            <span>{c.label}</span>
+          </div>
+        );
+      })}
+    </div>
+  );
+}
+
+function EyeIcon(props) {
+  var open = props.open;
+  return (
+    <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+      {open ? (
+        <>
+          <path d="M1 12s4-7 11-7 11 7 11 7-4 7-11 7-11-7-11-7z" />
+          <circle cx="12" cy="12" r="3" />
+        </>
+      ) : (
+        <>
+          <path d="M17.94 17.94A10.94 10.94 0 0 1 12 19c-7 0-11-7-11-7a20.3 20.3 0 0 1 4.22-5.06M9.9 4.24A10.94 10.94 0 0 1 12 5c7 0 11 7 11 7a20.27 20.27 0 0 1-2.16 3.19m-6.72-1.07a3 3 0 1 1-4.24-4.24" />
+          <line x1="1" y1="1" x2="23" y2="23" />
+        </>
+      )}
+    </svg>
+  );
+}
+
+function PasswordInput(props) {
+  return (
+    <div style={{ position: "relative" }}>
+      <input
+        type={props.visible ? "text" : "password"}
+        value={props.value}
+        onChange={props.onChange}
+        placeholder={props.placeholder || ""}
+        autoComplete={props.autoComplete}
+        style={Object.assign({}, props.style, { paddingRight: 40 })}
+      />
+      <button
+        type="button"
+        onClick={props.onToggle}
+        tabIndex={-1}
+        aria-label={props.visible ? "Hide password" : "Show password"}
+        style={{ position: "absolute", right: 10, top: "50%", transform: "translateY(-50%)", background: "none", border: "none", padding: 0, margin: 0, cursor: "pointer", color: "#5b6b80", display: "flex", alignItems: "center" }}
+      >
+        <EyeIcon open={props.visible} />
+      </button>
+    </div>
+  );
+}
+
+// Turns a caught fetch-chain error into an accurate, user-facing message.
+// `response` should be the Response object captured from the fetch's first
+// .then() — if that never ran, fetch() itself rejected before any HTTP
+// response came back, which is the ONLY case that actually means "the
+// server is unreachable." If we have a response, the server responded fine;
+// the failure happened parsing/handling that response instead, so telling
+// the user "is the backend running?" would be actively wrong.
+function describeFetchError(err, response) {
+  if (!response) {
+    return "Could not reach the server. Check your connection and that the backend is running, then try again.";
+  }
+  if (!response.ok) {
+    return "The server returned an error (status " + response.status + "). Please try again in a moment.";
+  }
+  return "Received an unexpected response from the server. Please try again.";
 }
 
 function scoreColor(s) {
@@ -394,6 +481,10 @@ function CompareTable(props) {
   var chartsOpen = chartsOpenState[0];
   var setChartsOpen = chartsOpenState[1];
 
+  var fullscreenState = useState(false);
+  var isFullscreen = fullscreenState[0];
+  var setIsFullscreen = fullscreenState[1];
+
   var priceRows = [{ label: "Subject", value: parseDollar(av), sub: true }];
   comps.forEach(function (c, i) {
     priceRows.push({ label: "Comp " + (c.compNumber || (i + 1)), value: parseDollar(c.salePrice), sub: false });
@@ -452,33 +543,67 @@ function CompareTable(props) {
         </div>
       ) : null}
 
+      {renderCompareBox(false)}
+
+      {isFullscreen ? (
+        <div
+          onClick={function () { setIsFullscreen(false); }}
+          style={{ position: "fixed", inset: 0, background: "rgba(15,27,46,0.75)", zIndex: 1000, display: "flex", alignItems: "center", justifyContent: "center", padding: 24 }}
+        >
+          <div onClick={function (e) { e.stopPropagation(); }} style={{ background: "#fff", borderRadius: 10, width: "96vw", maxWidth: 1900, maxHeight: "94vh", display: "flex", flexDirection: "column", overflow: "hidden", boxShadow: "0 20px 60px rgba(0,0,0,0.35)" }}>
+            {renderCompareBox(true)}
+          </div>
+        </div>
+      ) : null}
+
+      <div style={{ marginTop: 8, display: "flex", gap: 16, flexWrap: "wrap", fontSize: 11.5, color: "#64748b" }}>
+        <span style={{ display: "flex", alignItems: "center", gap: 6 }}><span style={{ width: 10, height: 10, borderRadius: 2, background: "#fecaca", display: "inline-block" }}></span> More than 10% difference</span>
+        <span style={{ display: "flex", alignItems: "center", gap: 6 }}><span style={{ width: 10, height: 10, borderRadius: 2, background: "#fde68a", display: "inline-block" }}></span> Differs from subject</span>
+      </div>
+    </div>
+  );
+
+  function renderCompareBox(big) {
+    return (
       <div style={{ border: "1px solid #D8DEE7", borderRadius: 8, overflow: "hidden" }}>
-        <div style={{ overflow: "auto", maxHeight: "calc(100vh - 280px)", minHeight: "500px" }}>
+        <div style={{ display: "flex", justifyContent: "flex-end", alignItems: "center", padding: "6px 8px", background: "#EEF2F7", borderBottom: "1px solid #D8DEE7" }}>
+          <button
+            onClick={function () { setIsFullscreen(!big); }}
+            title={big ? "Exit full screen" : "Open full screen"}
+            style={{ display: "flex", alignItems: "center", gap: 6, background: "#fff", border: "1px solid #D8DEE7", borderRadius: 6, padding: "5px 10px", fontWeight: 600, fontSize: 11.5, color: "#5b6b80", cursor: "pointer" }}
+          >
+            <span style={{ fontSize: 13 }}>{big ? "✕" : "⛶"}</span>
+            {big ? "Close" : "Full Screen"}
+          </button>
+        </div>
+        <div style={{ overflow: "auto", maxHeight: big ? "calc(94vh - 46px)" : "calc(100vh - 180px)", minHeight: big ? undefined : "500px" }}>
           <table style={{ width: "100%", borderCollapse: "collapse", fontSize: 12.5, tableLayout: "fixed", minWidth: 600 }}>
             <thead style={{ position: "sticky", top: 0, zIndex: 3 }}>
               <tr>
-                <th style={{ background: "#0F1B2E", color: "#fff", padding: "11px 14px", textAlign: "left", width: 170, position: "sticky", left: 0, fontWeight: 600, borderRight: "1px solid #2d4361" }}>Field</th>
-                <th style={{ background: "#0D9488", color: "#fff", padding: "11px 14px", textAlign: "center", minWidth: 110 }}>
+                <th style={{ background: "#0F1B2E", color: "#fff", padding: big ? "6px 14px" : "11px 14px", textAlign: "left", width: 170, position: "sticky", left: 0, fontWeight: 600, borderRight: "1px solid #2d4361" }}>Field</th>
+                <th style={{ background: "#0D9488", color: "#fff", padding: big ? "6px 14px" : "11px 14px", textAlign: "center", minWidth: 110 }}>
                   <div style={{ fontWeight: 700 }}>Subject</div>
                   <div style={{ fontSize: 10.5, opacity: 0.9 }}>{((result.subject && result.subject.address) || "").split(",")[0]}</div>
                 </th>
                 {comps.map(function (c, i) {
                   var compResult = computeCompScore(c, sv, allFields);
                   return (
-                    <th key={i} style={{ background: "#1e3a56", color: "#fff", padding: "11px 14px", textAlign: "center", minWidth: 110, fontWeight: 600 }}>
-                      <div style={{ fontWeight: 700 }}>Comp #{c.compNumber || (i + 1)}</div>
-                      <div style={{ fontSize: 10.5, opacity: 0.75 }}>{(c.address || "").split(",")[0]}</div>
-                      {c.page ? <div style={{ fontSize: 9.5, opacity: 0.55, marginTop: 2 }}>{c.page}</div> : null}
-                      {compResult.total > 0 ? (
-                        <div style={{ marginTop: 6, display: "flex", flexDirection: "column", alignItems: "center", gap: 3 }}>
-                          <div style={{ fontSize: 15, fontWeight: 800, color: scoreColor(compResult.score) }}>{compResult.score}</div>
-                          <div style={{ fontSize: 9, opacity: 0.65 }}>risk score</div>
-                          <div style={{ display: "flex", justifyContent: "center", gap: 6, fontSize: 10 }}>
-                            {compResult.red > 0 ? <span style={{ background: "#fecaca", color: "#7f1d1d", padding: "1px 6px", borderRadius: 4, fontWeight: 700 }}>{compResult.red}</span> : null}
-                            {compResult.yellow > 0 ? <span style={{ background: "#fde68a", color: "#78350f", padding: "1px 6px", borderRadius: 4, fontWeight: 700 }}>{compResult.yellow}</span> : null}
+                    <th key={i} style={{ background: "#1e3a56", color: "#fff", padding: big ? "6px 14px" : "11px 14px", textAlign: "center", minWidth: 110, fontWeight: 600 }}>
+                      <div style={{ display: big ? "flex" : "block", alignItems: "center", justifyContent: "center", gap: 8, flexWrap: "wrap" }}>
+                        <div style={{ fontWeight: 700 }}>Comp #{c.compNumber || (i + 1)}</div>
+                        <div style={{ fontSize: 10.5, opacity: 0.75 }}>{(c.address || "").split(",")[0]}</div>
+                        {c.page && !big ? <div style={{ fontSize: 9.5, opacity: 0.55, marginTop: 2 }}>{c.page}</div> : null}
+                        {compResult.total > 0 ? (
+                          <div style={{ marginTop: big ? 0 : 6, display: "flex", flexDirection: big ? "row" : "column", alignItems: "center", gap: big ? 6 : 3 }}>
+                            <div style={{ fontSize: big ? 12 : 15, fontWeight: 800, color: scoreColor(compResult.score) }}>{compResult.score}</div>
+                            {!big ? <div style={{ fontSize: 9, opacity: 0.65 }}>risk score</div> : null}
+                            <div style={{ display: "flex", justifyContent: "center", gap: 6, fontSize: 10 }}>
+                              {compResult.red > 0 ? <span style={{ background: "#fecaca", color: "#7f1d1d", padding: "1px 6px", borderRadius: 4, fontWeight: 700 }}>{compResult.red}</span> : null}
+                              {compResult.yellow > 0 ? <span style={{ background: "#fde68a", color: "#78350f", padding: "1px 6px", borderRadius: 4, fontWeight: 700 }}>{compResult.yellow}</span> : null}
+                            </div>
                           </div>
-                        </div>
-                      ) : null}
+                        ) : null}
+                      </div>
                     </th>
                   );
                 })}
@@ -537,12 +662,8 @@ function CompareTable(props) {
           </table>
         </div>
       </div>
-      <div style={{ marginTop: 8, display: "flex", gap: 16, flexWrap: "wrap", fontSize: 11.5, color: "#64748b" }}>
-        <span style={{ display: "flex", alignItems: "center", gap: 6 }}><span style={{ width: 10, height: 10, borderRadius: 2, background: "#fecaca", display: "inline-block" }}></span> More than 10% difference</span>
-        <span style={{ display: "flex", alignItems: "center", gap: 6 }}><span style={{ width: 10, height: 10, borderRadius: 2, background: "#fde68a", display: "inline-block" }}></span> Differs from subject</span>
-      </div>
-    </div>
-  );
+    );
+  }
 }
 
 function ResultView(props) {
@@ -803,17 +924,29 @@ function PaginationBar(props) {
   );
 }
 
-var API_BASE = "http://localhost:5174/api";
+var API_BASE = "http://localhost:3000/api";
 
 export default function App() {
   var modeState = useState("single"); var mode = modeState[0], setMode = modeState[1];
+  var resetTokenFromUrlState = useState(function () {
+    try { return new URLSearchParams(window.location.search).get("token") || null; } catch (e) { return null; }
+  });
+  var resetTokenFromUrl = resetTokenFromUrlState[0];
   var authViewState = useState(function () {
     try {
-      return new URLSearchParams(window.location.search).get("signup") === "true" ? "signup" : null;
+      if (resetTokenFromUrl) return "reset";
+      var params = new URLSearchParams(window.location.search);
+      if (params.get("signup") === "true") return "signup";
+      if (params.get("signin") === "true") return "signin";
+      return null;
     } catch (e) { return null; }
   });
   var authView = authViewState[0], setAuthView = authViewState[1];
   var authFormState = useState({ email: "", password: "", orgName: "", plan: "individual" }); var authForm = authFormState[0], setAuthForm = authFormState[1];
+  var forgotEmailState = useState(""); var forgotEmail = forgotEmailState[0], setForgotEmail = forgotEmailState[1];
+  var resetPasswordFormState = useState({ password: "", confirmPassword: "" }); var resetPasswordForm = resetPasswordFormState[0], setResetPasswordForm = resetPasswordFormState[1];
+  var authMessageState = useState(null); var authMessage = authMessageState[0], setAuthMessage = authMessageState[1];
+  var devResetLinkState = useState(null); var devResetLink = devResetLinkState[0], setDevResetLink = devResetLinkState[1];
   var fakeUserState = useState(null); var fakeUser = fakeUserState[0], setFakeUser = fakeUserState[1];
   var authTokenState = useState(function () {
     try { return localStorage.getItem("appraisal_auth_token") || null; } catch (e) { return null; }
@@ -827,6 +960,10 @@ export default function App() {
     } catch (e) {}
   }
   var authErrorState = useState(null); var authError = authErrorState[0], setAuthError = authErrorState[1];
+  var authSubmittingState = useState(false); var authSubmitting = authSubmittingState[0], setAuthSubmitting = authSubmittingState[1];
+  var showAuthPasswordState = useState(false); var showAuthPassword = showAuthPasswordState[0], setShowAuthPassword = showAuthPasswordState[1];
+  var showResetNewPasswordState = useState(false); var showResetNewPassword = showResetNewPasswordState[0], setShowResetNewPassword = showResetNewPasswordState[1];
+  var showResetConfirmPasswordState = useState(false); var showResetConfirmPassword = showResetConfirmPasswordState[0], setShowResetConfirmPassword = showResetConfirmPasswordState[1];
   var enterpriseConfirmedState = useState(false); var enterpriseConfirmed = enterpriseConfirmedState[0], setEnterpriseConfirmed = enterpriseConfirmedState[1];
   var fileState = useState(null); var file = fileState[0], setFile = fileState[1];
   var loadingState = useState(false); var loading = loadingState[0], setLoading = loadingState[1];
@@ -938,7 +1075,7 @@ export default function App() {
         }
       } catch (e) {
         setHistoryEntries(function (prev) { return prev.map(function (e2) { return e2.id === entry.id ? entry : e2; }); });
-        setHistoryError("Could not reach the server.");
+        setHistoryError(describeFetchError(e, resp));
       }
     })();
   }, [authToken]);
@@ -1161,11 +1298,18 @@ export default function App() {
   // (e.g. they came from the landing page's "Start Free" and backed out
   // without completing signup), send them back to the landing page instead
   // of leaving them on the bare dashboard shell with no working auth.
+  function resetAuthForm() {
+    setAuthForm({ email: "", password: "", orgName: "", plan: "individual" });
+    setAuthError(null);
+    setAuthMessage(null);
+  }
+
   function closeAuthModal() {
     if (!fakeUser) {
       window.location.href = "/landing.html";
     } else {
       setAuthView(null);
+      resetAuthForm();
     }
   }
 
@@ -1175,16 +1319,96 @@ export default function App() {
 
         var authModalNode = authView ? (
         <div style={{ position: "fixed", inset: 0, background: "rgba(15,27,46,0.7)", display: "flex", alignItems: "center", justifyContent: "center", zIndex: 60, padding: 16, fontFamily: "'IBM Plex Sans',sans-serif" }} onClick={function (e) { if (e.target === e.currentTarget) closeAuthModal(); }}>
+          <style>{"@keyframes authSpin{from{transform:rotate(0deg)}to{transform:rotate(360deg)}}"}</style>
           <div style={{ background: "#F7F9FC", borderRadius: 3, padding: 30, maxWidth: 420, width: "100%", border: "1px solid #D8DEE7", boxShadow: "0 30px 70px -20px rgba(0,0,0,0.5)" }}>
             <div style={{ display: "flex", justifyContent: "space-between", alignItems: "flex-start", marginBottom: 22 }}>
               <div>
                 <div style={{ fontFamily: "'IBM Plex Mono',monospace", fontSize: 11, letterSpacing: "0.1em", color: "#0D9488", textTransform: "uppercase", marginBottom: 6 }}>1004 Appraisal Analyzer</div>
-                <h2 style={{ margin: 0, color: "#0F1B2E", fontSize: 22, fontWeight: 700, fontFamily: "'IBM Plex Mono',monospace", letterSpacing: "-0.01em" }}>{authView === "signin" ? "Sign In" : "Create Account"}</h2>
+                <h2 style={{ margin: 0, color: "#0F1B2E", fontSize: 22, fontWeight: 700, fontFamily: "'IBM Plex Mono',monospace", letterSpacing: "-0.01em" }}>
+                  {authView === "signin" ? "Sign In" : authView === "signup" ? "Create Account" : authView === "forgot" ? "Reset Password" : "Choose New Password"}
+                </h2>
               </div>
               <button onClick={closeAuthModal} style={{ background: "none", border: "none", fontSize: 22, color: "#5b6b80", cursor: "pointer", lineHeight: 1 }}>×</button>
             </div>
-            <div style={{ background: "rgba(13,148,136,0.08)", border: "1px solid rgba(13,148,136,0.35)", borderRadius: 3, padding: "9px 12px", fontSize: 11.5, color: "#7a5c1e", marginBottom: 18, fontFamily: "'IBM Plex Mono',monospace" }}>Connected to your local backend at {API_BASE}.</div>
-            {authError ? <div style={{ background: "#fdf2f1", border: "1px solid #e8c4bf", borderRadius: 3, padding: "9px 12px", fontSize: 12.5, color: "#DC2626", marginBottom: 16 }}>{authError}</div> : null}
+            {authError ? (
+              <div style={{ background: "#FDF3F2", border: "1px solid #F2D4D0", borderRadius: 3, padding: "10px 13px", marginBottom: 16, display: "flex", alignItems: "flex-start", gap: 8, fontSize: 13, fontWeight: 600, color: "#B3271A" }}>
+                <span style={{ fontSize: 13, lineHeight: "18px" }}>⚠</span>
+                <span style={{ lineHeight: "18px" }}>{authError}</span>
+              </div>
+            ) : null}
+            {authMessage ? <div style={{ background: "rgba(22,163,74,0.08)", border: "1px solid rgba(22,163,74,0.35)", borderRadius: 3, padding: "9px 12px", fontSize: 12.5, color: "#16A34A", marginBottom: 16 }}>{authMessage}</div> : null}
+            {devResetLink ? (
+              <div style={{ background: "#fffbeb", border: "1px solid #fde68a", borderRadius: 3, padding: "9px 12px", fontSize: 11.5, color: "#92400e", marginBottom: 16, wordBreak: "break-all" }}>
+                <strong>Dev mode</strong> — no email provider configured yet, so here's the reset link directly: <a href={devResetLink} style={{ color: "#92400e" }}>{devResetLink}</a>
+              </div>
+            ) : null}
+
+            {authView === "forgot" ? (
+              <div>
+                <div style={{ display: "flex", flexDirection: "column", gap: 14, marginBottom: 18 }}>
+                  <div>
+                    <label style={{ fontFamily: "'IBM Plex Mono',monospace", fontSize: 10.5, fontWeight: 600, color: "#5b6b80", textTransform: "uppercase", letterSpacing: "0.04em", display: "block", marginBottom: 6 }}>Email</label>
+                    <input type="email" value={forgotEmail} onChange={function (e) { setForgotEmail(e.target.value); }} autoComplete="email" style={{ width: "100%", padding: "10px 12px", borderRadius: 3, border: "1px solid #D8DEE7", fontSize: 14, color: "#0F1B2E", background: "#fff", boxSizing: "border-box" }} />
+                  </div>
+                </div>
+                <button onClick={function () {
+                  if (!forgotEmail) return;
+                  setAuthError(null); setAuthMessage(null); setDevResetLink(null);
+                  var gotResponse = null;
+                  fetch(API_BASE + "/auth/forgot-password", {
+                    method: "POST",
+                    headers: { "Content-Type": "application/json" },
+                    body: JSON.stringify({ email: forgotEmail })
+                  }).then(function (r) { gotResponse = r; return r.json().then(function (data) { return { ok: r.ok, data: data }; }); })
+                    .then(function (resultForgot) {
+                      if (!resultForgot.ok) { setAuthError(resultForgot.data.error || "Something went wrong."); return; }
+                      setAuthMessage(resultForgot.data.message);
+                      if (resultForgot.data.devResetLink) setDevResetLink(resultForgot.data.devResetLink);
+                    })
+                    .catch(function (err) { setAuthError(describeFetchError(err, gotResponse)); });
+                }} style={{ width: "100%", padding: "12px 16px", borderRadius: 3, border: "none", background: "#0F1B2E", color: "#F7F9FC", fontWeight: 700, fontSize: 14, fontFamily: "'IBM Plex Mono',monospace", letterSpacing: "0.01em", cursor: "pointer", marginBottom: 12 }}>
+                  Send Reset Link
+                </button>
+                <div style={{ textAlign: "center", fontSize: 13, color: "#5b6b80" }}>
+                  <button onClick={function () { setAuthView("signin"); setAuthError(null); setAuthMessage(null); setDevResetLink(null); }} style={{ background: "none", border: "none", color: "#0D9488", fontWeight: 600, cursor: "pointer", padding: 0 }}>Back to Sign In</button>
+                </div>
+              </div>
+            ) : authView === "reset" ? (
+              <div>
+                <div style={{ display: "flex", flexDirection: "column", gap: 14, marginBottom: 18 }}>
+                  <div>
+                    <label style={{ fontFamily: "'IBM Plex Mono',monospace", fontSize: 10.5, fontWeight: 600, color: "#5b6b80", textTransform: "uppercase", letterSpacing: "0.04em", display: "block", marginBottom: 6 }}>New Password</label>
+                    <PasswordInput visible={showResetNewPassword} onToggle={function () { setShowResetNewPassword(!showResetNewPassword); }} value={resetPasswordForm.password} onChange={function (e) { setResetPasswordForm(Object.assign({}, resetPasswordForm, { password: e.target.value })); }} autoComplete="new-password" style={{ width: "100%", padding: "10px 12px", borderRadius: 3, border: "1px solid #D8DEE7", fontSize: 14, color: "#0F1B2E", background: "#fff", boxSizing: "border-box" }} />
+                    <PasswordChecklist password={resetPasswordForm.password} />
+                  </div>
+                  <div>
+                    <label style={{ fontFamily: "'IBM Plex Mono',monospace", fontSize: 10.5, fontWeight: 600, color: "#5b6b80", textTransform: "uppercase", letterSpacing: "0.04em", display: "block", marginBottom: 6 }}>Confirm New Password</label>
+                    <PasswordInput visible={showResetConfirmPassword} onToggle={function () { setShowResetConfirmPassword(!showResetConfirmPassword); }} value={resetPasswordForm.confirmPassword} onChange={function (e) { setResetPasswordForm(Object.assign({}, resetPasswordForm, { confirmPassword: e.target.value })); }} autoComplete="new-password" style={{ width: "100%", padding: "10px 12px", borderRadius: 3, border: "1px solid #D8DEE7", fontSize: 14, color: "#0F1B2E", background: "#fff", boxSizing: "border-box" }} />
+                  </div>
+                </div>
+                <button onClick={function () {
+                  if (!resetPasswordForm.password) return;
+                  if (resetPasswordForm.password !== resetPasswordForm.confirmPassword) { setAuthError("Passwords do not match."); return; }
+                  setAuthError(null); setAuthMessage(null);
+                  var gotResponse = null;
+                  fetch(API_BASE + "/auth/reset-password", {
+                    method: "POST",
+                    headers: { "Content-Type": "application/json" },
+                    body: JSON.stringify({ token: resetTokenFromUrl, newPassword: resetPasswordForm.password })
+                  }).then(function (r) { gotResponse = r; return r.json().then(function (data) { return { ok: r.ok, data: data }; }); })
+                    .then(function (resultReset) {
+                      if (!resultReset.ok) { setAuthError(resultReset.data.error || "Something went wrong."); return; }
+                      setResetPasswordForm({ password: "", confirmPassword: "" });
+                      setAuthView("signin");
+                      setAuthMessage(resultReset.data.message);
+                    })
+                    .catch(function (err) { setAuthError(describeFetchError(err, gotResponse)); });
+                }} style={{ width: "100%", padding: "12px 16px", borderRadius: 3, border: "none", background: "#0F1B2E", color: "#F7F9FC", fontWeight: 700, fontSize: 14, fontFamily: "'IBM Plex Mono',monospace", letterSpacing: "0.01em", cursor: "pointer", marginBottom: 12 }}>
+                  Reset Password
+                </button>
+              </div>
+            ) : (
+            <div>
             <div style={{ display: "flex", flexDirection: "column", gap: 14, marginBottom: 18 }}>
               {authView === "signup" ? (
                 <div>
@@ -1211,31 +1435,39 @@ export default function App() {
               ) : null}
               {authView === "signup" ? (
                 <div>
-                  <label style={{ fontFamily: "'IBM Plex Mono',monospace", fontSize: 10.5, fontWeight: 600, color: "#5b6b80", textTransform: "uppercase", letterSpacing: "0.04em", display: "block", marginBottom: 6 }}>Organization / Bank Name</label>
-                  <input value={authForm.orgName} onChange={function (e) { setAuthForm(Object.assign({}, authForm, { orgName: e.target.value })); }} placeholder="e.g. Acme Lending" style={{ width: "100%", padding: "10px 12px", borderRadius: 3, border: "1px solid #D8DEE7", fontSize: 14, color: "#0F1B2E", background: "#fff", boxSizing: "border-box" }} />
+                  <label style={{ fontFamily: "'IBM Plex Mono',monospace", fontSize: 10.5, fontWeight: 600, color: "#5b6b80", textTransform: "uppercase", letterSpacing: "0.04em", display: "block", marginBottom: 6 }}>Organization</label>
+                  <input value={authForm.orgName} onChange={function (e) { setAuthForm(Object.assign({}, authForm, { orgName: e.target.value })); }} style={{ width: "100%", padding: "10px 12px", borderRadius: 3, border: "1px solid #D8DEE7", fontSize: 14, color: "#0F1B2E", background: "#fff", boxSizing: "border-box" }} />
                 </div>
               ) : null}
               <div>
                 <label style={{ fontFamily: "'IBM Plex Mono',monospace", fontSize: 10.5, fontWeight: 600, color: "#5b6b80", textTransform: "uppercase", letterSpacing: "0.04em", display: "block", marginBottom: 6 }}>Email</label>
-                <input type="email" value={authForm.email} onChange={function (e) { setAuthForm(Object.assign({}, authForm, { email: e.target.value })); }} placeholder="you@bank.com" style={{ width: "100%", padding: "10px 12px", borderRadius: 3, border: "1px solid #D8DEE7", fontSize: 14, color: "#0F1B2E", background: "#fff", boxSizing: "border-box" }} />
+                <input type="email" value={authForm.email} onChange={function (e) { setAuthForm(Object.assign({}, authForm, { email: e.target.value })); setAuthError(null); }} autoComplete={authView === "signin" ? "username" : "off"} style={{ width: "100%", padding: "10px 12px", borderRadius: 3, border: "1px solid " + (authView === "signin" && authError ? "#E4A6A0" : "#D8DEE7"), boxShadow: authView === "signin" && authError ? "0 0 0 3px rgba(211,58,42,0.06)" : "none", fontSize: 14, color: "#0F1B2E", background: "#fff", boxSizing: "border-box" }} />
               </div>
               <div>
                 <label style={{ fontFamily: "'IBM Plex Mono',monospace", fontSize: 10.5, fontWeight: 600, color: "#5b6b80", textTransform: "uppercase", letterSpacing: "0.04em", display: "block", marginBottom: 6 }}>Password</label>
-                <input type="password" value={authForm.password} onChange={function (e) { setAuthForm(Object.assign({}, authForm, { password: e.target.value })); }} placeholder="••••••••" style={{ width: "100%", padding: "10px 12px", borderRadius: 3, border: "1px solid #D8DEE7", fontSize: 14, color: "#0F1B2E", background: "#fff", boxSizing: "border-box" }} />
+                <PasswordInput visible={showAuthPassword} onToggle={function () { setShowAuthPassword(!showAuthPassword); }} value={authForm.password} onChange={function (e) { setAuthForm(Object.assign({}, authForm, { password: e.target.value })); setAuthError(null); }} autoComplete={authView === "signin" ? "current-password" : "new-password"} style={{ width: "100%", padding: "10px 12px", borderRadius: 3, border: "1px solid " + (authView === "signin" && authError ? "#E4A6A0" : "#D8DEE7"), boxShadow: authView === "signin" && authError ? "0 0 0 3px rgba(211,58,42,0.06)" : "none", fontSize: 14, color: "#0F1B2E", background: "#fff", boxSizing: "border-box" }} />
+                {authView === "signup" ? <PasswordChecklist password={authForm.password} email={authForm.email} /> : null}
+                {authView === "signin" ? (
+                  <div style={{ textAlign: "center", marginTop: 10 }}>
+                    <button onClick={function () { setAuthView("forgot"); setAuthError(null); setAuthMessage(null); }} style={{ background: "none", border: "none", color: "#0D9488", fontWeight: 600, fontSize: 14, cursor: "pointer", padding: 0 }}>Reset your password</button>
+                  </div>
+                ) : null}
               </div>
             </div>
-            <button onClick={function () {
-              if (!authForm.email || !authForm.password) return;
+            <button disabled={authSubmitting} onClick={function () {
+              if (!authForm.email || !authForm.password || authSubmitting) return;
               setAuthError(null);
+              setAuthSubmitting(true);
               var path = authView === "signin" ? "/auth/login" : "/auth/signup";
               var body = authView === "signin"
                 ? { email: authForm.email, password: authForm.password }
                 : { email: authForm.email, password: authForm.password, orgName: authForm.orgName, plan: authForm.plan };
+              var gotResponse = null;
               fetch(API_BASE + path, {
                 method: "POST",
                 headers: { "Content-Type": "application/json" },
                 body: JSON.stringify(body)
-              }).then(function (r) { return r.json().then(function (data) { return { ok: r.ok, data: data }; }); })
+              }).then(function (r) { gotResponse = r; return r.json().then(function (data) { return { ok: r.ok, data: data }; }); })
                 .then(function (resultAuth) {
                   if (!resultAuth.ok) { setAuthError(resultAuth.data.error || "Something went wrong."); return; }
                   setAuthToken(resultAuth.data.token);
@@ -1247,9 +1479,15 @@ export default function App() {
                     setAuthForm({ email: "", password: "", orgName: "", plan: "individual" });
                   }
                 })
-                .catch(function () { setAuthError("Could not reach the server. Is the backend running?"); });
-            }} style={{ width: "100%", padding: "12px 16px", borderRadius: 3, border: "none", background: "#0F1B2E", color: "#F7F9FC", fontWeight: 700, fontSize: 14, fontFamily: "'IBM Plex Mono',monospace", letterSpacing: "0.01em", cursor: "pointer", marginBottom: 12 }}>
-              {authView === "signin" ? "Sign In" : "Create Account"}
+                .catch(function (err) { setAuthError(describeFetchError(err, gotResponse)); })
+                .finally(function () { setAuthSubmitting(false); });
+            }} style={{ width: "100%", padding: "12px 16px", borderRadius: 3, border: "none", background: authSubmitting ? "#3d4a5e" : "#0F1B2E", color: "#F7F9FC", fontWeight: 700, fontSize: 14, fontFamily: "'IBM Plex Mono',monospace", letterSpacing: "0.01em", cursor: authSubmitting ? "default" : "pointer", marginBottom: 12, display: "flex", alignItems: "center", justifyContent: "center", gap: 8, opacity: authSubmitting ? 0.85 : 1 }}>
+              {authSubmitting ? (
+                <>
+                  <span style={{ width: 13, height: 13, borderRadius: "50%", border: "2px solid rgba(247,249,252,0.35)", borderTopColor: "#F7F9FC", display: "inline-block", animation: "authSpin 0.7s linear infinite" }} />
+                  {authView === "signin" ? "Signing In…" : "Creating Account…"}
+                </>
+              ) : (authView === "signin" ? "Sign In" : "Create Account")}
             </button>
             {enterpriseConfirmed ? (
               <div style={{ background: "rgba(22,163,74,0.08)", border: "1px solid rgba(22,163,74,0.35)", borderRadius: 3, padding: "13px 14px", marginBottom: 10, fontSize: 13, color: "#16A34A" }}>
@@ -1261,17 +1499,21 @@ export default function App() {
             ) : null}
             <div style={{ textAlign: "center", fontSize: 13, color: "#5b6b80" }}>
               {authView === "signin" ? (
-                <span>Don't have an account? <button onClick={function () { setAuthView("signup"); }} style={{ background: "none", border: "none", color: "#0D9488", fontWeight: 600, cursor: "pointer", padding: 0 }}>Sign up</button></span>
+                <span>Don't have an account? <button onClick={function () { resetAuthForm(); setAuthView("signup"); }} style={{ background: "none", border: "none", color: "#0D9488", fontWeight: 600, cursor: "pointer", padding: 0 }}>Sign up</button></span>
               ) : (
-                <span>Already have an account? <button onClick={function () { setAuthView("signin"); }} style={{ background: "none", border: "none", color: "#0D9488", fontWeight: 600, cursor: "pointer", padding: 0 }}>Sign in</button></span>
+                <span>Already have an account? <button onClick={function () { resetAuthForm(); setAuthView("signin"); }} style={{ background: "none", border: "none", color: "#0D9488", fontWeight: 600, cursor: "pointer", padding: 0 }}>Sign in</button></span>
               )}
             </div>
+            </div>
+            )}
           </div>
         </div>
       ) : null;
 
   return (
     <div style={pageBg()}>
+      {authView || !fakeUser ? null : (
+      <>
       <div style={{ background: colors.ink, padding: "18px 28px", display: "flex", alignItems: "center", justifyContent: "space-between", gap: 12, flexWrap: "wrap" }}>
         <a href="/landing.html" style={{ display: "flex", alignItems: "center", gap: 14, textDecoration: "none", cursor: "pointer" }}>
           <div style={{ width: 46, height: 46, borderRadius: radius, background: colors.paper, display: "flex", alignItems: "center", justifyContent: "center", fontSize: 13, fontWeight: 700, color: colors.ink, flexShrink: 0, letterSpacing: "0.02em", fontFamily: fonts.mono }}>1004</div>
@@ -1306,8 +1548,8 @@ export default function App() {
             </div>
           ) : (
             <div style={{ display: "flex", gap: 8 }}>
-              <button onClick={function () { setAuthView("signin"); }} style={hdBtn}>Sign In</button>
-              <button onClick={function () { setAuthView("signup"); }} style={btnPrimary({ background: colors.paper, color: colors.ink })}>Sign Up</button>
+              <button onClick={function () { resetAuthForm(); setAuthView("signin"); }} style={hdBtn}>Sign In</button>
+              <button onClick={function () { resetAuthForm(); setAuthView("signup"); }} style={btnPrimary({ background: colors.paper, color: colors.ink })}>Sign Up</button>
             </div>
           )}
         </div>
@@ -1316,6 +1558,8 @@ export default function App() {
       <div style={{ background: colors.brassSoft, borderBottom: "1px solid rgba(13,148,136,0.3)", padding: "9px 28px", display: "flex", alignItems: "center", gap: 8, fontSize: 12.5, color: "#7a5c1e", fontFamily: fonts.mono }}>
         <span>⚠️</span><span>AI-generated analysis is a decision-support aid only and may contain errors. Always independently verify results before relying on them.</span>
       </div>
+      </>
+      )}
 
       {requestTarget ? (
         <div style={{ position: "fixed", inset: 0, background: "rgba(10,15,25,0.6)", display: "flex", alignItems: "center", justifyContent: "center", zIndex: 70, padding: 16 }} onClick={function (e) { if (e.target === e.currentTarget) setRequestTarget(null); }}>
@@ -1688,7 +1932,7 @@ export default function App() {
         <iframe
           src="/landing.html"
           title="1004 Appraisal Analyzer"
-          style={{ display: "block", width: "100%", height: "calc(100vh - 160px)", border: "none" }}
+          style={{ display: "block", width: "100%", height: "100vh", border: "none" }}
         />
       )}
     </div>

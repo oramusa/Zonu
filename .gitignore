@@ -28,3 +28,7 @@ Thumbs.db
 
 # Temp files
 /tmp/
+
+# Validation fixtures — real appraisal PDFs and extracted output contain PII, never commit
+backend/validation/fixtures/
+backend/validation/output/
