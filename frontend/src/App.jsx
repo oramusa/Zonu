@@ -3,8 +3,34 @@ import ConnectionsTab from "./ConnectionsTab";
 import TeamsTab from "./TeamsTab";
 import AccountTab from "./AccountTab";
 import BulkUploadTab from "./BulkUploadTab";
+import BatchResultsPanel from "./BatchResultsPanel";
 import { colors, fonts, radius, pageBg, card, label as themeLabel, input as themeInput, btnPrimary, btnGhost, eyebrow, headingMono } from "./theme";
 
+// ============================================================================
+// ⚠️  DUPLICATE SCORING LOGIC — MUST BE KEPT IN SYNC WITH backend/src/scoring.js
+// ============================================================================
+// FIELD_GROUPS, buildSubjectValues, computeCompScore, and diffLevel below
+// are an INDEPENDENT, simplified reimplementation of the backend's scoring
+// engine — not shared code, not imported from anywhere. They only drive the
+// Compare Homes table's red/yellow highlighting and the local
+// plainLanguageSummary() text; the actual stored/authoritative risk score
+// always comes from the backend (scoring.js's computeScore, persisted to
+// analyses.result_json). This split has already caused two real,
+// independently-discovered bugs from the two copies drifting apart:
+//   1. bulkPoller.js originally never rebuilt biasAnalysis from the
+//      deterministic scanner (see buildBiasAnalysis's own history).
+//   2. This file's diffLevel/computeCompScore had the SAME blank-subject-
+//      guard bug backend/src/scoring.js had (fixed 2026-07-09 in both
+//      places) — netAdjustmentPct/grossAdjustmentPct were silently never
+//      evaluated against the Fannie Mae 15%/25% thresholds here either,
+//      because this copy didn't even HAVE those thresholds until this fix.
+// A future refactor to stop maintaining two copies of this logic should be
+// seriously considered — e.g. extracting it to a shared package both
+// frontend and backend import, or having the frontend simply fetch/display
+// the backend's already-computed per-comp scores instead of recomputing
+// them locally. Not done here (deliberately out of scope for this fix) —
+// but the next time a scoring bug is found in one copy, check the other.
+// ============================================================================
 var FIELD_GROUPS = [
   { group: "Transaction Info", fields: [
     { key: "salePrice", label: "Sale Price" },
@@ -198,18 +224,44 @@ function describeFetchError(err, response) {
   return "Received an unexpected response from the server. Please try again.";
 }
 
-function scoreColor(s) {
+export function scoreColor(s) {
   var rec = recFromScore(s);
   if (rec === "approve") return "#16a34a";
   if (rec === "review") return "#ca8a04";
   return "#dc2626";
 }
 
-function sevColor(s) {
+export function sevColor(s) {
   if (s === "high") return "#dc2626";
   if (s === "medium") return "#d97706";
   if (s === "low") return colors.brass;
   return "#6b7280";
+}
+
+// result.flags can come from two structurally different producers:
+//  - aiAnalysis.js (PDF path): the model's own JSON extraction, shape
+//    { severity: 'high'|'medium'|'low', category, message }
+//  - scoring.js's computeScore (UAD path, via routes/uad.js's parsed.flags =
+//    scoreDetail.flags fix): the deterministic engine's shape
+//    { severity: 'red'|'yellow', field, fieldKey, explanation, ... }
+// Every place that reads severity/category/message needs to handle both —
+// this was the exact bug found in the Flags tab (UAD flags rendered with a
+// real count but blank text, and always fell through to the default gray
+// color, since 'red'/'yellow' never matched the 'high'/'medium'/'low' checks
+// written for the AI shape only). Normalize once here instead of re-checking
+// both shapes at every call site.
+export function normalizeFlagSeverity(sev) {
+  if (sev === "red") return "high";
+  if (sev === "yellow") return "medium";
+  return sev || "low"; // already 'high'/'medium'/'low', or unknown -> treat as lowest
+}
+
+export function flagDisplayTitle(f) {
+  return f.category || f.field || f.fieldKey || "Flag";
+}
+
+export function flagDisplayMessage(f) {
+  return f.message || f.explanation || "";
 }
 
 function recFromScore(score) {
@@ -219,7 +271,7 @@ function recFromScore(score) {
   return "approve";
 }
 
-function recBadge(r) {
+export function recBadge(r) {
   if (r === "approve") return ["#dcfce7", "#166534", "Looks Good"];
   if (r === "review") return ["#fef3c7", "#92400e", "Worth a Closer Look"];
   if (r === "reject") return ["#fee2e2", "#991b1b", "Needs Careful Review"];
@@ -228,8 +280,34 @@ function recBadge(r) {
 
 var BR = radius; // badge border radius, matching the sharp-corner theme throughout
 
+// Fields evaluated against a FIXED regulatory threshold (Fannie Mae
+// guideline), not a comp-vs-subject comparison — the subject property has
+// no "net adjustment" concept at all, only comps do. buildSubjectValues()
+// below correctly leaves these "—" for the subject; diffLevel/computeCompScore
+// must NOT let that blank subject placeholder gate them out the way it
+// correctly does for genuine bilateral fields. Mirrors
+// COMP_ONLY_THRESHOLD_FIELDS in backend/src/scoring.js — see the
+// KEEP-IN-SYNC note above FIELD_GROUPS for why this duplication exists and
+// what to do about it.
+var COMP_ONLY_THRESHOLD_FIELDS = { netAdjustmentPct: true, grossAdjustmentPct: true };
+// minor/major thresholds as a fraction of sale price — same values as
+// backend scoring.js's NUMERIC_THRESHOLDS.netAdjustmentPct/grossAdjustmentPct
+// (Fannie Mae guideline: net adjustments <=15%, gross adjustments <=25%).
+var COMP_ONLY_THRESHOLDS = {
+  netAdjustmentPct: { minor: 0.10, major: 0.15 },
+  grossAdjustmentPct: { minor: 0.20, major: 0.25 },
+};
+
 function diffLevel(cv, sv, fk) {
-  if (!cv || cv === "—" || !sv || sv === "—") return "none";
+  if (!cv || cv === "—") return "none";
+  if (COMP_ONLY_THRESHOLD_FIELDS[fk]) {
+    var pct = parseFloat(cv.replace(/[^0-9.]/g, "")) / 100 || 0;
+    var thresholds = COMP_ONLY_THRESHOLDS[fk];
+    if (pct >= thresholds.major) return "major";
+    if (pct >= thresholds.minor) return "minor";
+    return "none";
+  }
+  if (!sv || sv === "—") return "none";
   function norm(s) { return s.toString().toLowerCase().replace(/[^a-z0-9]/g, ""); }
   if (norm(cv) === norm(sv)) return "none";
   if (fk === "basementFinished") return "minor";
@@ -299,7 +377,10 @@ function computeCompScore(comp, sv, allFields) {
   allFields.forEach(function (f) {
     var s = sv[f.key] || "—";
     var c = comp[f.key] || "—";
-    if (s === "—" || c === "—") return;
+    // Comp-only threshold fields must not be gated out by a blank subject
+    // placeholder — see the comment on COMP_ONLY_THRESHOLD_FIELDS above.
+    if (c === "—") return;
+    if (!COMP_ONLY_THRESHOLD_FIELDS[f.key] && s === "—") return;
     total++;
     var l = diffLevel(c, s, f.key);
     if (l === "major") red++;
@@ -313,7 +394,7 @@ function computeCompScore(comp, sv, allFields) {
   return { score: score, red: red, yellow: yellow, total: total, rp: rp, yp: yp };
 }
 
-function computeScore(result) {
+export function computeScore(result) {
   var comps = (result.salesComparison && result.salesComparison.comps) || [];
   var sv = buildSubjectValues(result);
   var allFields = getAllFields();
@@ -356,7 +437,7 @@ function computeScore(result) {
   };
 }
 
-function plainLanguageSummary(result) {
+export function plainLanguageSummary(result) {
   var sd = result._scoreDetail;
   if (!sd) return "Analysis complete.";
   if (sd.rec === "approve" && (sd.red + sd.yellow) === 0) return "This appraisal looks solid, no issues found.";
@@ -368,7 +449,7 @@ function plainLanguageSummary(result) {
   return "This appraisal has " + sd.red + " significant issue" + (sd.red === 1 ? "" : "s") + " and needs careful review before relying on it.";
 }
 
-function plainLanguageIcon(rec) {
+export function plainLanguageIcon(rec) {
   if (rec === "approve") return "✅";
   if (rec === "review") return "⚠️";
   return "🛑";
@@ -439,7 +520,7 @@ function FieldLabel(props) {
   );
 }
 
-function kv(k, v) {
+export function kv(k, v) {
   if (!v) return null;
   return (
     <div key={k} style={{ background: "#EEF2F7", borderRadius: 6, padding: "10px 14px" }}>
@@ -449,7 +530,7 @@ function kv(k, v) {
   );
 }
 
-function kvTip(label, value, tooltip) {
+export function kvTip(label, value, tooltip) {
   if (!value) return null;
   return (
     <div key={label} style={{ background: "#EEF2F7", borderRadius: 6, padding: "10px 14px" }}>
@@ -461,8 +542,9 @@ function kvTip(label, value, tooltip) {
   );
 }
 
-function CompareTable(props) {
+export function CompareTable(props) {
   var result = props.result;
+  var printMode = !!props.printMode; // static PDF: always-expanded, no fullscreen, no scroll-clipping
   var comps = (result.salesComparison && result.salesComparison.comps) || [];
   var sv = buildSubjectValues(result);
   var av = (result.salesComparison && result.salesComparison.appraisedValue) || "";
@@ -477,12 +559,15 @@ function CompareTable(props) {
   comps.forEach(function (c) { glaValues.push(parseSqft(c.grossLivingArea)); });
   var maxG = Math.max.apply(null, glaValues);
 
+  // Hooks must run unconditionally (rules of hooks) — printMode just
+  // overrides the READ value below, always showing charts expanded and
+  // never entering fullscreen, without skipping the useState calls.
   var chartsOpenState = useState(false);
-  var chartsOpen = chartsOpenState[0];
+  var chartsOpen = printMode ? true : chartsOpenState[0];
   var setChartsOpen = chartsOpenState[1];
 
   var fullscreenState = useState(false);
-  var isFullscreen = fullscreenState[0];
+  var isFullscreen = printMode ? false : fullscreenState[0];
   var setIsFullscreen = fullscreenState[1];
 
   var priceRows = [{ label: "Subject", value: parseDollar(av), sub: true }];
@@ -497,10 +582,12 @@ function CompareTable(props) {
 
   return (
     <div>
+      {printMode ? null : (
       <button onClick={function () { setChartsOpen(!chartsOpen); }} style={{ display: "flex", alignItems: "center", gap: 8, background: "#EEF2F7", border: "1px solid #D8DEE7", borderRadius: 8, padding: "10px 14px", marginBottom: chartsOpen ? 14 : 18, cursor: "pointer", width: "100%", textAlign: "left", fontWeight: 600, fontSize: 13, color: "#5b6b80" }}>
         <span style={{ transform: chartsOpen ? "rotate(90deg)" : "rotate(0deg)", transition: "transform 0.15s", display: "inline-block", fontSize: 11 }}>▶</span>
         Price & Size Charts {chartsOpen ? "" : "(tap to view)"}
       </button>
+      )}
 
       {chartsOpen && maxP > 0 ? (
         <div style={{ marginBottom: 20 }}>
@@ -545,7 +632,7 @@ function CompareTable(props) {
 
       {renderCompareBox(false)}
 
-      {isFullscreen ? (
+      {!printMode && isFullscreen ? (
         <div
           onClick={function () { setIsFullscreen(false); }}
           style={{ position: "fixed", inset: 0, background: "rgba(15,27,46,0.75)", zIndex: 1000, display: "flex", alignItems: "center", justifyContent: "center", padding: 24 }}
@@ -565,7 +652,8 @@ function CompareTable(props) {
 
   function renderCompareBox(big) {
     return (
-      <div style={{ border: "1px solid #D8DEE7", borderRadius: 8, overflow: "hidden" }}>
+      <div style={{ border: "1px solid #D8DEE7", borderRadius: 8, overflow: printMode ? "visible" : "hidden" }}>
+        {printMode ? null : (
         <div style={{ display: "flex", justifyContent: "flex-end", alignItems: "center", padding: "6px 8px", background: "#EEF2F7", borderBottom: "1px solid #D8DEE7" }}>
           <button
             onClick={function () { setIsFullscreen(!big); }}
@@ -576,7 +664,8 @@ function CompareTable(props) {
             {big ? "Close" : "Full Screen"}
           </button>
         </div>
-        <div style={{ overflow: "auto", maxHeight: big ? "calc(94vh - 46px)" : "calc(100vh - 180px)", minHeight: big ? undefined : "500px" }}>
+        )}
+        <div style={{ overflow: printMode ? "visible" : "auto", maxHeight: printMode ? "none" : (big ? "calc(94vh - 46px)" : "calc(100vh - 180px)"), minHeight: (printMode || big) ? undefined : "500px" }}>
           <table style={{ width: "100%", borderCollapse: "collapse", fontSize: 12.5, tableLayout: "fixed", minWidth: 600 }}>
             <thead style={{ position: "sticky", top: 0, zIndex: 3 }}>
               <tr>
@@ -672,6 +761,8 @@ function ResultView(props) {
   var setActiveTab = props.setActiveTab;
   var tabs = props.tabs;
   var onReset = props.onReset;
+  var apiFetch = props.apiFetch;
+  var analysisId = props.analysisId;
   var sd = result._scoreDetail;
   var recParts = recBadge(result.recommendation);
   var recBg = recParts[0], recFg = recParts[1], recLabel = recParts[2];
@@ -679,9 +770,39 @@ function ResultView(props) {
   var showDetails = showDetailsState[0];
   var setShowDetails = showDetailsState[1];
 
+  var downloadingState = useState(false);
+  var downloading = downloadingState[0], setDownloading = downloadingState[1];
+  var downloadErrorState = useState(null);
+  var downloadError = downloadErrorState[0], setDownloadError = downloadErrorState[1];
+
+  function downloadReport() {
+    if (!analysisId || !apiFetch || downloading) return;
+    setDownloading(true);
+    setDownloadError(null);
+    apiFetch("/history/" + analysisId + "/export", { method: "POST" })
+      .then(function (r) {
+        if (!r.ok) {
+          return r.json().then(function (data) { throw new Error(data.error || "Could not generate report."); });
+        }
+        return r.blob();
+      })
+      .then(function (blob) {
+        var url = window.URL.createObjectURL(blob);
+        var a = document.createElement("a");
+        a.href = url;
+        a.download = "appraisal-report-" + analysisId + ".pdf";
+        document.body.appendChild(a);
+        a.click();
+        a.remove();
+        window.URL.revokeObjectURL(url);
+      })
+      .catch(function (e) { setDownloadError(e.message || "Could not generate report."); })
+      .finally(function () { setDownloading(false); });
+  }
+
   var sortedFlags = (result.flags || []).slice().sort(function (a, b) {
     var order = ["high", "medium", "low"];
-    return order.indexOf(a.severity) - order.indexOf(b.severity);
+    return order.indexOf(normalizeFlagSeverity(a.severity)) - order.indexOf(normalizeFlagSeverity(b.severity));
   });
 
   var headlineBg = "#fef2f2";
@@ -704,10 +825,20 @@ function ResultView(props) {
             {(result.salesComparison && result.salesComparison.appraisedValue) ? (" · Appraised at " + result.salesComparison.appraisedValue) : ""}
           </div>
         </div>
-        <button onClick={function () { setShowDetails(!showDetails); }} style={{ background: "#fff", border: "1px solid " + headlineBorder, borderRadius: 6, padding: "7px 14px", fontWeight: 600, fontSize: 12.5, color: headlineColor, cursor: "pointer", whiteSpace: "nowrap" }}>
-          {showDetails ? "Hide details" : "Show details"}
-        </button>
+        <div style={{ display: "flex", gap: 8, flexShrink: 0 }}>
+          {analysisId && apiFetch ? (
+            <button onClick={downloadReport} disabled={downloading} style={{ background: "#0F1B2E", border: "1px solid #0F1B2E", borderRadius: 6, padding: "7px 14px", fontWeight: 600, fontSize: 12.5, color: "#fff", cursor: downloading ? "default" : "pointer", whiteSpace: "nowrap", opacity: downloading ? 0.7 : 1 }}>
+              {downloading ? "Generating…" : "Download Report"}
+            </button>
+          ) : null}
+          <button onClick={function () { setShowDetails(!showDetails); }} style={{ background: "#fff", border: "1px solid " + headlineBorder, borderRadius: 6, padding: "7px 14px", fontWeight: 600, fontSize: 12.5, color: headlineColor, cursor: "pointer", whiteSpace: "nowrap" }}>
+            {showDetails ? "Hide details" : "Show details"}
+          </button>
+        </div>
       </div>
+      {downloadError ? (
+        <div style={{ background: "#fef2f2", border: "1px solid #fecaca", borderRadius: 6, padding: "10px 14px", marginBottom: 18, color: "#991b1b", fontSize: 12.5 }}>{downloadError}</div>
+      ) : null}
 
       {showDetails ? (
         <div style={{ display: "grid", gridTemplateColumns: "repeat(3,1fr)", gap: 14, marginBottom: 22 }}>
@@ -736,7 +867,7 @@ function ResultView(props) {
             <div style={{ fontSize: 11.5, color: "#64748b", marginBottom: 8, fontWeight: 600, letterSpacing: "0.04em" }}>FLAGS</div>
             <div style={{ display: "flex", justifyContent: "center", gap: 8, flexWrap: "wrap" }}>
               {["high", "medium", "low"].map(function (s) {
-                var n = (result.flags || []).filter(function (f) { return f.severity === s; }).length;
+                var n = (result.flags || []).filter(function (f) { return normalizeFlagSeverity(f.severity) === s; }).length;
                 if (n === 0) return null;
                 return <div key={s} style={{ background: sevColor(s), color: "#fff", borderRadius: 6, padding: "4px 11px", fontWeight: 700, fontSize: 13 }}>{n} {s}</div>;
               })}
@@ -835,15 +966,16 @@ function ResultView(props) {
               <div style={{ textAlign: "center", padding: 32, color: "#16a34a", fontWeight: 600 }}>No flags found, appraisal looks clean!</div>
             ) : (
               sortedFlags.map(function (f, i) {
+                var sev = normalizeFlagSeverity(f.severity);
                 var bg = "rgba(13,148,136,0.08)";
-                if (f.severity === "high") bg = "#fef2f2";
-                else if (f.severity === "medium") bg = "#fffbeb";
+                if (sev === "high") bg = "#fef2f2";
+                else if (sev === "medium") bg = "#fffbeb";
                 return (
-                  <div key={i} style={{ display: "flex", gap: 12, padding: 14, borderRadius: 8, marginBottom: 8, background: bg, borderLeft: "4px solid " + sevColor(f.severity) }}>
-                    <div style={{ fontWeight: 700, color: sevColor(f.severity), minWidth: 60, fontSize: 12, textTransform: "uppercase", paddingTop: 2 }}>{f.severity}</div>
+                  <div key={i} style={{ display: "flex", gap: 12, padding: 14, borderRadius: 8, marginBottom: 8, background: bg, borderLeft: "4px solid " + sevColor(sev) }}>
+                    <div style={{ fontWeight: 700, color: sevColor(sev), minWidth: 60, fontSize: 12, textTransform: "uppercase", paddingTop: 2 }}>{sev}</div>
                     <div>
-                      <div style={{ fontWeight: 600, fontSize: 13, marginBottom: 2 }}>{f.category}</div>
-                      <div style={{ color: "#5b6b80", fontSize: 13 }}>{f.message}</div>
+                      <div style={{ fontWeight: 600, fontSize: 13, marginBottom: 2 }}>{flagDisplayTitle(f)}</div>
+                      <div style={{ color: "#5b6b80", fontSize: 13 }}>{flagDisplayMessage(f)}</div>
                     </div>
                   </div>
                 );
@@ -924,7 +1056,7 @@ function PaginationBar(props) {
   );
 }
 
-var API_BASE = "http://localhost:3000/api";
+export var API_BASE = "http://localhost:3000/api";
 
 export default function App() {
   var modeState = useState("single"); var mode = modeState[0], setMode = modeState[1];
@@ -971,10 +1103,25 @@ export default function App() {
   var errorState = useState(null); var error = errorState[0], setError = errorState[1];
   var activeTabState = useState("summary"); var activeTab = activeTabState[0], setActiveTab = activeTabState[1];
   var dragOverState = useState(false); var dragOver = dragOverState[0], setDragOver = dragOverState[1];
+  var uadDragOverState = useState(false); var uadDragOver = uadDragOverState[0], setUadDragOver = uadDragOverState[1];
 
   var batchFilesState = useState([]); var batchFiles = batchFilesState[0], setBatchFiles = batchFilesState[1];
   var batchDragOverState = useState(false); var batchDragOver = batchDragOverState[0], setBatchDragOver = batchDragOverState[1];
   var selectedBatchIdState = useState(null); var selectedBatchId = selectedBatchIdState[0], setSelectedBatchId = selectedBatchIdState[1];
+
+  // Multiple UAD 3.6 ZIPs selected/dropped at once on the Single Upload UAD
+  // card — same {id,name,status,result,error} entry shape as batchFiles, so
+  // it can reuse the same results-table/detail-nav rendering (see
+  // renderBatchPanel below) instead of a third copy of that UI.
+  var uadBatchFilesState = useState([]); var uadBatchFiles = uadBatchFilesState[0], setUadBatchFiles = uadBatchFilesState[1];
+  var selectedUadBatchIdState = useState(null); var selectedUadBatchId = selectedUadBatchIdState[0], setSelectedUadBatchId = selectedUadBatchIdState[1];
+
+  // Results from a Bulk Upload ZIP that turned out to contain UAD 3.6
+  // sub-ZIPs (POST /bulk responding with { mode: 'uad-subzips', results }
+  // instead of the usual { id } job-tracking shape) — same entry shape as
+  // uadBatchFiles/batchFiles, rendered via the same BatchResultsPanel.
+  var uadSubZipEntriesState = useState([]); var uadSubZipEntries = uadSubZipEntriesState[0], setUadSubZipEntries = uadSubZipEntriesState[1];
+  var selectedUadSubZipIdState = useState(null); var selectedUadSubZipId = selectedUadSubZipIdState[0], setSelectedUadSubZipId = selectedUadSubZipIdState[1];
 
   var historyEntriesState = useState([]); var historyEntries = historyEntriesState[0], setHistoryEntries = historyEntriesState[1];
   var sharedEntriesState = useState([]); var sharedEntries = sharedEntriesState[0], setSharedEntries = sharedEntriesState[1];
@@ -1157,17 +1304,12 @@ export default function App() {
     })();
   }, [authToken, loadRecipients]);
 
-  var analyzeOne = useCallback(function (f) {
+  // Shared by both ingestion paths (PDF -> /analyze, UAD 3.6 ZIP -> /uad) —
+  // both endpoints return the identical { id, status } shape and are
+  // pollable through the same GET /analyze/:id endpoint, so the poll loop
+  // itself doesn't need to know which path started it.
+  var pollAnalysis = useCallback(function (analysisId) {
     return (async function () {
-      var formData = new FormData();
-      formData.append("file", f);
-
-      var enqueueResp = await apiFetch("/analyze", { method: "POST", body: formData });
-      var enqueueData = await enqueueResp.json();
-      if (!enqueueResp.ok) throw new Error(enqueueData.error || "Failed to start analysis");
-
-      var analysisId = enqueueData.id;
-
       // Poll every 3 seconds for up to 5 minutes (100 attempts).
       // Raised from 60×2s=120s because verbatim narrative extraction
       // takes longer than the old short-summary approach.
@@ -1199,11 +1341,50 @@ export default function App() {
     })();
   }, [authToken]);
 
-  var processFile = useCallback(function (f) {
+  var analyzeOne = useCallback(function (f) {
+    return (async function () {
+      var formData = new FormData();
+      formData.append("file", f);
+
+      var enqueueResp = await apiFetch("/analyze", { method: "POST", body: formData });
+      var enqueueData = await enqueueResp.json();
+      if (!enqueueResp.ok) throw new Error(enqueueData.error || "Failed to start analysis");
+
+      return pollAnalysis(enqueueData.id);
+    })();
+  }, [pollAnalysis]);
+
+  // UAD 3.6 ZIP path — mapping is fast/deterministic (no AI call), but the
+  // backend still returns { id, status:'pending' } for a consistent contract,
+  // so it polls the same way even though it'll typically resolve almost
+  // immediately.
+  var analyzeUadZip = useCallback(function (f) {
+    return (async function () {
+      var formData = new FormData();
+      formData.append("file", f);
+
+      var enqueueResp = await apiFetch("/uad", { method: "POST", body: formData });
+      var enqueueData = await enqueueResp.json();
+      if (!enqueueResp.ok) throw new Error(enqueueData.error || "Failed to start UAD analysis");
+
+      return pollAnalysis(enqueueData.id);
+    })();
+  }, [pollAnalysis]);
+
+  function isZipFile(f) {
+    return /\.zip$/i.test(f.name) || f.type === "application/zip" || f.type === "application/x-zip-compressed" || f.type === "application/x-zip";
+  }
+
+  // Runs either ingestion path against a fixed analyzeFn — factored out so
+  // the PDF zone and the UAD ZIP zone (two explicit, separately-labeled
+  // upload controls, not one auto-detecting zone — see 2026-07-12 UX
+  // revision below) share the same loading/error/history-refresh handling
+  // without duplicating it.
+  function runUpload(f, analyzeFn) {
     return (async function () {
       setFile(f); setResult(null); setError(null); setLoading(true);
       try {
-        var parsed = await analyzeOne(f);
+        var parsed = await analyzeFn(f);
         setResult(parsed);
         // Refresh history so the new result appears immediately if user
         // switches to History tab, without needing a manual refresh.
@@ -1225,7 +1406,19 @@ export default function App() {
         setLoading(false);
       }
     })();
-  }, [analyzeOne, loadHistory]);
+  }
+
+  // Explicit, separately-labeled entry points, not auto-detection. Real
+  // usage showed auto-detecting PDF vs. ZIP wasn't enough — a UAD 3.6 ZIP
+  // and a Bulk (many-PDFs) ZIP are both just .zip files with no reliable
+  // way to tell them apart from the file alone, so a single drop zone that
+  // "guessed" produced a confusing "no XML found" error for anyone who
+  // dragged a Bulk-shaped zip in by mistake, with no pointer to the actual
+  // Bulk Upload tab. Two distinct, clearly-labeled zones (PDF / UAD 3.6
+  // ZIP) plus an inline link to Bulk Upload fixes this at the label level
+  // instead of the error-message level.
+  var processFile = useCallback(function (f) { return runUpload(f, analyzeOne); }, [analyzeOne, loadHistory]);
+  var processUadFile = useCallback(function (f) { return runUpload(f, analyzeUadZip); }, [analyzeUadZip, loadHistory]);
 
   var processBatch = useCallback(function (files) {
     return (async function () {
@@ -1244,12 +1437,120 @@ export default function App() {
     })();
   }, [analyzeOne]);
 
+  // Generic capped-concurrency runner — used for multiple UAD 3.6 ZIPs
+  // dropped at once. Unlike processBatch's fully-sequential loop (fine for
+  // the AI/PDF path, which is bottlenecked by the Anthropic call anyway),
+  // each /uad call is fast local work (no AI, no queue — see routes/uad.js),
+  // so running them one at a time would be needlessly slow. But firing all
+  // N simultaneously risks a burst of concurrent disk extraction/multer temp
+  // file churn on the backend if someone drops a large batch of ZIPs at
+  // once — capped at `concurrency` in flight balances both concerns.
+  function runConcurrentBatch(files, analyzeFn, setEntries, concurrency) {
+    return (async function () {
+      var entries = files.map(function (f, i) { return { id: Date.now() + "_" + i + "_" + Math.random().toString(36).slice(2, 6), name: f.name, status: "pending", result: null, error: null, file: f }; });
+      setEntries(function (prev) { return prev.concat(entries); });
+
+      var nextIndex = 0;
+      function worker() {
+        return (async function () {
+          while (nextIndex < entries.length) {
+            var entry = entries[nextIndex++];
+            setEntries(function (prev) { return prev.map(function (e) { return e.id === entry.id ? Object.assign({}, e, { status: "analyzing" }) : e; }); });
+            try {
+              var parsed = await analyzeFn(entry.file);
+              setEntries(function (prev) { return prev.map(function (e) { return e.id === entry.id ? Object.assign({}, e, { status: "done", result: parsed }) : e; }); });
+            } catch (err) {
+              setEntries(function (prev) { return prev.map(function (e) { return e.id === entry.id ? Object.assign({}, e, { status: "error", error: err.message || "Failed" }) : e; }); });
+            }
+          }
+        })();
+      }
+
+      var workers = [];
+      for (var w = 0; w < Math.min(concurrency, entries.length); w++) workers.push(worker());
+      await Promise.all(workers);
+    })();
+  }
+
+  var processUadBatch = useCallback(function (files) {
+    return runConcurrentBatch(files, analyzeUadZip, setUadBatchFiles, 4);
+  }, [analyzeUadZip]);
+
+  // POST /bulk's uad-subzips response already ran computeScore server-side
+  // and saved each result — each item is a { fileName, status, analysisId,
+  // error } summary, not the full result. Fetch each done item's full
+  // result_json (same GET /analyze/:id every other path uses) and recompute
+  // _scoreDetail client-side, matching how pollAnalysis enriches every other
+  // result before display.
+  var enrichAndStoreUadSubZipResults = useCallback(function (results) {
+    return (async function () {
+      var entries = await Promise.all(results.map(function (item, i) {
+        return (async function () {
+          var id = item.analysisId || ("subzip_" + Date.now() + "_" + i);
+          if (item.status !== "done" || !item.analysisId) {
+            return { id: id, name: item.fileName, status: "error", result: null, error: item.error || "Failed" };
+          }
+          try {
+            var resp = await apiFetch("/analyze/" + item.analysisId);
+            var data = await resp.json();
+            if (!resp.ok || data.status !== "done") throw new Error(data.error || "Could not load result.");
+            var parsed = data.result_json;
+            parsed.qualityScore = data.quality_score;
+            parsed.recommendation = data.recommendation;
+            parsed._scoreDetail = computeScore(parsed);
+            parsed._backendId = item.analysisId;
+            return { id: item.analysisId, name: item.fileName, status: "done", result: parsed, error: null };
+          } catch (e) {
+            return { id: id, name: item.fileName, status: "error", result: null, error: e.message || "Failed" };
+          }
+        })();
+      }));
+      setUadSubZipEntries(function (prev) { return prev.concat(entries); });
+    })();
+  }, [apiFetch]);
+
+  // Shared results-table + detail-nav rendering (BatchResultsPanel.jsx) is
+  // used for both PDF Batch Mode and multiple UAD 3.6 ZIPs below — see that
+  // file's header comment for why this was lifted out of App.jsx.
+  function renderBatchResultsPanel(opts) {
+    return (
+      <BatchResultsPanel
+        entries={opts.entries} setEntries={opts.setEntries}
+        selectedId={opts.selectedId} setSelectedId={opts.setSelectedId}
+        deleteKind={opts.deleteKind} resultsLabel={opts.resultsLabel} backLabel={opts.backLabel}
+        setConfirmDelete={setConfirmDelete}
+        activeTab={activeTab} setActiveTab={setActiveTab} tabs={tabs} apiFetch={apiFetch}
+        ResultView={ResultView}
+        colors={colors} radius={radius}
+        headingMono={headingMono} btnPrimary={btnPrimary} btnGhost={btnGhost}
+        scoreColor={scoreColor} recBadge={recBadge}
+      />
+    );
+  }
+
   var onDrop = useCallback(function (e) {
     e.preventDefault(); setDragOver(false);
     var f = e.dataTransfer.files[0];
     if (!f || f.type !== "application/pdf") { setError("Please upload a PDF file."); return; }
     processFile(f);
   }, [processFile]);
+
+  // Multiple UAD 3.6 ZIPs may be dropped/selected at once — each is
+  // processed independently (separate files, not one outer ZIP containing
+  // several). A single ZIP keeps the existing full-page single-result flow;
+  // 2+ route to the capped-concurrency batch runner, rendered via the same
+  // renderBatchResultsPanel table used by PDF Batch Mode.
+  function handleUadFiles(fileList) {
+    var files = Array.from(fileList || []).filter(isZipFile);
+    if (files.length === 0) { setError("Please upload one or more UAD 3.6 ZIP exports."); return; }
+    if (files.length === 1) { processUadFile(files[0]); return; }
+    processUadBatch(files);
+  }
+
+  var onUadDrop = useCallback(function (e) {
+    e.preventDefault(); setUadDragOver(false);
+    handleUadFiles(e.dataTransfer.files);
+  }, [processUadFile, processUadBatch]);
 
   var onBatchDrop = useCallback(function (e) {
     e.preventDefault(); setBatchDragOver(false);
@@ -1645,6 +1946,8 @@ export default function App() {
               <button onClick={function () { setConfirmDelete(null); }} style={{ flex: 1, padding: "9px 16px", borderRadius: 6, border: "1px solid #D8DEE7", background: "#fff", color: "#5b6b80", fontWeight: 600, fontSize: 13, cursor: "pointer" }}>No, cancel</button>
               <button onClick={function () {
                 if (confirmDelete.kind === "batch") setBatchFiles(function (prev) { return prev.filter(function (x) { return x.id !== confirmDelete.id; }); });
+                if (confirmDelete.kind === "uadBatch") setUadBatchFiles(function (prev) { return prev.filter(function (x) { return x.id !== confirmDelete.id; }); });
+                if (confirmDelete.kind === "uadSubZip") setUadSubZipEntries(function (prev) { return prev.filter(function (x) { return x.id !== confirmDelete.id; }); });
                 if (confirmDelete.kind === "history") deleteFromHistory(confirmDelete.entry);
                 setConfirmDelete(null);
               }} style={{ flex: 1, padding: "9px 16px", borderRadius: 6, border: "none", background: "#b91c1c", color: "#fff", fontWeight: 700, fontSize: 13, cursor: "pointer" }}>Yes, delete</button>
@@ -1671,16 +1974,39 @@ export default function App() {
         {mode === "single" ? (
           <div>
             {!result && !loading ? (
-              <div onDragOver={function (e) { e.preventDefault(); setDragOver(true); }} onDragLeave={function () { setDragOver(false); }} onDrop={onDrop}
-                style={{ border: "1.5px dashed " + (dragOver ? colors.brass : colors.line), borderRadius: radius, background: dragOver ? colors.brassSoft : colors.white, minHeight: 280, display: "flex", flexDirection: "column", alignItems: "center", justifyContent: "center", textAlign: "center", cursor: "pointer", marginBottom: 24, boxSizing: "border-box" }}
-                onClick={function () { document.getElementById("fileInput").click(); }}>
-                <div style={{ width: 48, height: 48, borderRadius: radius, background: colors.paper2, display: "flex", alignItems: "center", justifyContent: "center", margin: "0 auto 16px", fontSize: 20 }}>📄</div>
-                <div style={headingMono({ fontSize: 16, marginBottom: 6 })}>Upload 1004 Form</div>
-                <div style={{ color: colors.inkMuted, marginBottom: 18, fontSize: 13.5 }}>Drag and drop, or click to select a PDF appraisal report</div>
-                <div style={btnPrimary({ display: "inline-block", padding: "10px 24px" })}>Select PDF</div>
-                <input id="fileInput" type="file" accept="application/pdf" style={{ display: "none" }} onChange={function (e) { if (e.target.files[0]) processFile(e.target.files[0]); }} />
+              <div>
+                <div style={{ display: "flex", gap: 20, marginBottom: 10, flexWrap: "wrap" }}>
+                  <div onDragOver={function (e) { e.preventDefault(); setDragOver(true); }} onDragLeave={function () { setDragOver(false); }} onDrop={onDrop}
+                    style={{ flex: "1 1 300px", border: "1.5px dashed " + (dragOver ? colors.brass : colors.line), borderRadius: radius, background: dragOver ? colors.brassSoft : colors.white, minHeight: 280, display: "flex", flexDirection: "column", alignItems: "center", justifyContent: "center", textAlign: "center", cursor: "pointer", boxSizing: "border-box" }}
+                    onClick={function () { document.getElementById("fileInput").click(); }}>
+                    <div style={{ width: 48, height: 48, borderRadius: radius, background: colors.paper2, display: "flex", alignItems: "center", justifyContent: "center", margin: "0 auto 16px", fontSize: 20 }}>📄</div>
+                    <div style={headingMono({ fontSize: 16, marginBottom: 6 })}>Upload PDF</div>
+                    <div style={{ color: colors.inkMuted, marginBottom: 18, fontSize: 13.5 }}>Drag and drop, or click to select a single PDF appraisal report</div>
+                    <div style={btnPrimary({ display: "inline-block", padding: "10px 24px" })}>Select PDF</div>
+                    <input id="fileInput" type="file" accept="application/pdf" style={{ display: "none" }} onChange={function (e) { if (e.target.files[0]) processFile(e.target.files[0]); }} />
+                  </div>
+
+                  <div onDragOver={function (e) { e.preventDefault(); setUadDragOver(true); }} onDragLeave={function () { setUadDragOver(false); }} onDrop={onUadDrop}
+                    style={{ flex: "1 1 300px", border: "1.5px dashed " + (uadDragOver ? colors.brass : colors.line), borderRadius: radius, background: uadDragOver ? colors.brassSoft : colors.white, minHeight: 280, display: "flex", flexDirection: "column", alignItems: "center", justifyContent: "center", textAlign: "center", cursor: "pointer", boxSizing: "border-box" }}
+                    onClick={function () { document.getElementById("uadFileInput").click(); }}>
+                    <div style={{ width: 48, height: 48, borderRadius: radius, background: colors.paper2, display: "flex", alignItems: "center", justifyContent: "center", margin: "0 auto 16px", fontSize: 20 }}>🗂️</div>
+                    <div style={headingMono({ fontSize: 16, marginBottom: 6 })}>Upload UAD 3.6 ZIP</div>
+                    <div style={{ color: colors.inkMuted, marginBottom: 18, fontSize: 13.5 }}>Drag and drop, or click to select one or more UAD 3.6 ZIP exports</div>
+                    <div style={btnPrimary({ display: "inline-block", padding: "10px 24px" })}>Select ZIP(s)</div>
+                    <input id="uadFileInput" type="file" accept=".zip,application/zip" multiple style={{ display: "none" }} onChange={function (e) { handleUadFiles(e.target.files); }} />
+                  </div>
+                </div>
+                <div style={{ textAlign: "center", color: colors.inkMuted, fontSize: 12.5, marginBottom: 24 }}>
+                  Have a ZIP of multiple PDF appraisals? Use{" "}
+                  <span onClick={function () { setMode("bulk"); }} style={{ color: colors.brass, cursor: "pointer", fontWeight: 600, textDecoration: "underline" }}>Bulk Upload</span> instead.
+                </div>
               </div>
             ) : null}
+            {uadBatchFiles.length > 0 ? renderBatchResultsPanel({
+              entries: uadBatchFiles, setEntries: setUadBatchFiles,
+              selectedId: selectedUadBatchId, setSelectedId: setSelectedUadBatchId,
+              deleteKind: "uadBatch", resultsLabel: "UAD ZIP Results", backLabel: "UAD ZIP Results",
+            }) : null}
             {loading ? (
               <div style={{ background: colors.white, borderRadius: radius, padding: 52, textAlign: "center", border: "1px solid " + colors.line }}>
                 <div style={{ fontSize: 40, marginBottom: 16, display: "inline-block", animation: "spin 1s linear infinite" }}>⚙️</div>
@@ -1690,7 +2016,7 @@ export default function App() {
               </div>
             ) : null}
             {error ? <div style={{ background: colors.stampRedSoft, border: "1px solid #e8c4bf", borderRadius: radius, padding: 16, marginBottom: 16, color: colors.stampRed, fontSize: 13.5 }}>{error}</div> : null}
-            {result ? <ResultView result={result} activeTab={activeTab} setActiveTab={setActiveTab} tabs={tabs} onReset={function () { setResult(null); setFile(null); setError(null); }} /> : null}
+            {result ? <ResultView result={result} activeTab={activeTab} setActiveTab={setActiveTab} tabs={tabs} apiFetch={apiFetch} analysisId={result._backendId} onReset={function () { setResult(null); setFile(null); setError(null); }} /> : null}
           </div>
         ) : null}
 
@@ -1707,82 +2033,11 @@ export default function App() {
                 <input id="batchInput" type="file" accept="application/pdf" multiple style={{ display: "none" }} onChange={function (e) { var fs = Array.from(e.target.files || []); if (fs.length) processBatch(fs); }} />
               </div>
             ) : null}
-            {!selectedBatch && batchFiles.length > 0 ? (
-              <div>
-                <div style={headingMono({ fontSize: 14, marginBottom: 10 })}>Batch Results ({batchFiles.filter(function (e) { return e.status === "done"; }).length}/{batchFiles.length} complete)</div>
-                <div style={{ overflowX: "auto", marginBottom: 16 }}>
-                  <table style={{ width: "100%", borderCollapse: "collapse", fontSize: 13, background: colors.white, borderRadius: radius, overflow: "hidden", border: "1px solid " + colors.line }}>
-                    <thead><tr style={{ background: colors.ink }}>
-                      <th style={{ color: "#fff", padding: "10px 14px", textAlign: "left" }}>File</th>
-                      <th style={{ color: "#fff", padding: "10px 14px", textAlign: "left" }}>Address</th>
-                      <th style={{ color: "#fff", padding: "10px 14px", textAlign: "center" }}>Appraised Value</th>
-                      <th style={{ color: "#fff", padding: "10px 14px", textAlign: "center" }}>Score</th>
-                      <th style={{ color: "#fff", padding: "10px 14px", textAlign: "center" }}>Recommendation</th>
-                      <th style={{ color: "#fff", padding: "10px 14px", textAlign: "center" }}>Flags</th>
-                      <th style={{ color: "#fff", padding: "10px 14px", textAlign: "center" }}></th>
-                    </tr></thead>
-                    <tbody>
-                      {batchFiles.map(function (e, i) {
-                        var recBg = null, recFg = null, recLabel = null;
-                        if (e.status === "done") {
-                          var liveRec = recFromScore(e.result.qualityScore);
-                          var parts = recBadge(liveRec);
-                          recBg = parts[0]; recFg = parts[1]; recLabel = parts[2];
-                        }
-                        return (
-                          <tr key={e.id} style={{ background: i % 2 === 0 ? colors.paper2 : colors.white, borderBottom: "1px solid " + colors.line }}>
-                            <td style={{ padding: "10px 14px", fontWeight: 600, maxWidth: 160, overflow: "hidden", textOverflow: "ellipsis" }}>{e.name}</td>
-                            <td style={{ padding: "10px 14px", color: colors.inkMuted }}>{e.result && e.result.subject ? e.result.subject.address : (e.status === "error" ? "—" : "...")}</td>
-                            <td style={{ padding: "10px 14px", textAlign: "center", fontWeight: 700 }}>{e.result && e.result.salesComparison ? e.result.salesComparison.appraisedValue : "—"}</td>
-                            <td style={{ padding: "10px 14px", textAlign: "center", fontWeight: 800, color: e.result ? scoreColor(e.result.qualityScore) : colors.inkFaint }}>
-                              {e.status === "done" ? e.result.qualityScore : e.status === "error" ? "—" : <span style={{ fontSize: 11 }}>analyzing…</span>}
-                            </td>
-                            <td style={{ padding: "10px 14px", textAlign: "center" }}>
-                              {e.status === "done" ? <span style={{ background: recBg, color: recFg, padding: "4px 11px", borderRadius: BR, fontWeight: 700, fontSize: 11 }}>{recLabel}</span> : null}
-                              {e.status === "error" ? <span style={{ color: colors.stampRed, fontWeight: 600, fontSize: 12 }}>Error</span> : null}
-                              {(e.status === "pending" || e.status === "analyzing") ? <span style={{ color: colors.inkFaint, fontSize: 12 }}>—</span> : null}
-                            </td>
-                            <td style={{ padding: "10px 14px", textAlign: "center" }}>{e.status === "done" ? (e.result.flags || []).length : "—"}</td>
-                            <td style={{ padding: "10px 14px", textAlign: "center" }}>
-                              {e.status === "done" ? (
-                                <div style={{ display: "flex", gap: 6, justifyContent: "center" }}>
-                                  <button onClick={function () { setSelectedBatchId(e.id); }} style={btnPrimary({ padding: "5px 12px", fontSize: 12 })}>View</button>
-                                  <button onClick={function () { setConfirmDelete({ kind: "batch", id: e.id, name: e.name }); }} title="Delete" style={{ background: colors.white, color: colors.stampRed, border: "1px solid #fecaca", borderRadius: radius, padding: "5px 9px", fontSize: 13, cursor: "pointer" }}>🗑</button>
-                                </div>
-                              ) : null}
-                              {e.status === "error" ? <span title={e.error} style={{ fontSize: 11, color: colors.stampRed }}>⚠️</span> : null}
-                            </td>
-                          </tr>
-                        );
-                      })}
-                    </tbody>
-                  </table>
-                </div>
-                <button onClick={function () { setBatchFiles([]); }} style={btnGhost({ width: "100%", padding: 10 })}>Clear Batch</button>
-              </div>
-            ) : null}
-            {selectedBatch ? (function () {
-              var doneList = batchFiles.filter(function (e) { return e.status === "done"; });
-              var idx = doneList.findIndex(function (e) { return e.id === selectedBatchId; });
-              var hasPrev = idx > 0;
-              var hasNext = idx >= 0 && idx < doneList.length - 1;
-              function navBtn(disabled) {
-                return { padding: "8px 16px", borderRadius: 6, border: "1px solid #D8DEE7", background: disabled ? "#EEF2F7" : "#fff", color: disabled ? "#D8DEE7" : "#5b6b80", fontWeight: 600, fontSize: 13, cursor: disabled ? "default" : "pointer" };
-              }
-              return (
-                <div>
-                  <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: 16, flexWrap: "wrap", gap: 8 }}>
-                    <button onClick={function () { setSelectedBatchId(null); }} style={{ background: "#fff", border: "1px solid #D8DEE7", borderRadius: 6, padding: "8px 16px", fontWeight: 600, color: "#5b6b80", fontSize: 13, cursor: "pointer" }}>← Back to Batch Results</button>
-                    <div style={{ display: "flex", gap: 8, alignItems: "center" }}>
-                      {idx >= 0 ? <span style={{ fontSize: 12.5, color: "#94a3b8" }}>{idx + 1} of {doneList.length}</span> : null}
-                      <button onClick={function () { if (hasPrev) setSelectedBatchId(doneList[idx - 1].id); }} disabled={!hasPrev} style={navBtn(!hasPrev)}>‹ Previous</button>
-                      <button onClick={function () { if (hasNext) setSelectedBatchId(doneList[idx + 1].id); }} disabled={!hasNext} style={navBtn(!hasNext)}>Next ›</button>
-                    </div>
-                  </div>
-                  <ResultView result={selectedBatch.result} activeTab={activeTab} setActiveTab={setActiveTab} tabs={tabs} />
-                </div>
-              );
-            })() : null}
+            {renderBatchResultsPanel({
+              entries: batchFiles, setEntries: setBatchFiles,
+              selectedId: selectedBatchId, setSelectedId: setSelectedBatchId,
+              deleteKind: "batch", resultsLabel: "Batch Results", backLabel: "Batch Results",
+            })}
           </div>
         ) : null}
 
@@ -1818,7 +2073,7 @@ export default function App() {
                       </div>
                     ) : null}
                   </div>
-                  <ResultView result={selHistEntry.result} activeTab={activeTab} setActiveTab={setActiveTab} tabs={tabs} />
+                  <ResultView result={selHistEntry.result} activeTab={activeTab} setActiveTab={setActiveTab} tabs={tabs} apiFetch={apiFetch} analysisId={selHistEntry.id} />
                 </div>
               );
             })() : (
@@ -1926,7 +2181,18 @@ export default function App() {
 
         {mode === "account" ? <AccountTab apiFetch={apiFetch} /> : null}
 
-        {mode === "bulk" ? <BulkUploadTab apiFetch={apiFetch} /> : null}
+        {mode === "bulk" ? (
+          <BulkUploadTab
+            apiFetch={apiFetch}
+            onUadSubZipResults={enrichAndStoreUadSubZipResults}
+            uadSubZipEntries={uadSubZipEntries}
+            uadSubZipPanelNode={renderBatchResultsPanel({
+              entries: uadSubZipEntries, setEntries: setUadSubZipEntries,
+              selectedId: selectedUadSubZipId, setSelectedId: setSelectedUadSubZipId,
+              deleteKind: "uadSubZip", resultsLabel: "UAD Sub-ZIP Results", backLabel: "UAD Sub-ZIP Results",
+            })}
+          />
+        ) : null}
       </div>
       ) : (
         <iframe

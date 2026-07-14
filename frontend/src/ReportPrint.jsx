@@ -1,0 +1,260 @@
+// frontend/src/ReportPrint.jsx
+//
+// Print-only rendering of one analysis, at /report/:id/print?token=...
+// This is the page Puppeteer navigates to (see backend/src/reportExport.js)
+// to generate the exported PDF — NOT meant for normal users to visit. It has
+// no login UI, no navigation chrome, and authenticates via a short-lived
+// print token in the URL instead of a normal session (see signPrintToken /
+// verifyPrintToken in backend/src/auth.js for why).
+//
+// Reuses the same presentational pieces as the live ResultView in App.jsx
+// (CompareTable, kv, kvTip, scoreColor, sevColor, recBadge,
+// plainLanguageSummary, plainLanguageIcon) so the exported PDF stays
+// visually in sync with the live app instead of drifting as a hand-built
+// duplicate. Unlike ResultView, this renders every section stacked in one
+// linear document — a PDF is a scroll of paper, not a tab-switcher, so
+// there's no click-to-switch UI here.
+
+import React, { useState, useEffect } from "react";
+import {
+  API_BASE, CompareTable, kv, kvTip, scoreColor, sevColor, recBadge,
+  plainLanguageSummary, plainLanguageIcon, computeScore,
+  normalizeFlagSeverity, flagDisplayTitle, flagDisplayMessage,
+} from "./App";
+
+function parsePrintRoute() {
+  var m = window.location.pathname.match(/^\/report\/([^/]+)\/print\/?$/);
+  var id = m ? m[1] : null;
+  var token = new URLSearchParams(window.location.search).get("token");
+  return { id: id, token: token };
+}
+
+export default function ReportPrint() {
+  var routeState = useState(parsePrintRoute);
+  var route = routeState[0];
+
+  var resultState = useState(null);
+  var result = resultState[0], setResult = resultState[1];
+  var errorState = useState(null);
+  var error = errorState[0], setError = errorState[1];
+
+  useEffect(function () {
+    if (!route.id || !route.token) {
+      setError("Missing report id or token.");
+      return;
+    }
+    (async function () {
+      try {
+        var resp = await fetch(API_BASE + "/report/" + route.id + "/print-data?token=" + encodeURIComponent(route.token));
+        var data = await resp.json();
+        if (!resp.ok) { setError(data.error || "Could not load this report."); return; }
+        if (data.status !== "done" || !data.result_json) { setError("This analysis has not finished processing."); return; }
+        var parsed = data.result_json;
+        parsed.qualityScore = data.quality_score;
+        parsed.recommendation = data.recommendation;
+        // Backend attaches its own _scoreDetail shape (scoring.js's
+        // computeScore — has .recommendation, not .rec), but
+        // plainLanguageSummary() expects the frontend's local per-field
+        // comp-diff shape (.rec, .red, .yellow) that analyzeOne() normally
+        // computes right after fetch in the live app. Match that here too,
+        // or plainLanguageSummary silently falls through to its worst-case
+        // text branch regardless of the actual result.
+        parsed._scoreDetail = computeScore(parsed);
+        setResult(parsed);
+      } catch (e) {
+        setError("Could not reach the server.");
+      }
+    })();
+  }, [route.id, route.token]);
+
+  if (error) {
+    return <div style={{ padding: 40, fontFamily: "sans-serif", color: "#991b1b" }}>{error}</div>;
+  }
+  if (!result) {
+    return <div style={{ padding: 40, fontFamily: "sans-serif", color: "#5b6b80" }}>Loading report…</div>;
+  }
+
+  var recParts = recBadge(result.recommendation);
+  var recBg = recParts[0], recFg = recParts[1], recLabel = recParts[2];
+  var sortedFlags = (result.flags || []).slice().sort(function (a, b) {
+    var order = ["high", "medium", "low"];
+    return order.indexOf(normalizeFlagSeverity(a.severity)) - order.indexOf(normalizeFlagSeverity(b.severity));
+  });
+
+  var headlineBg = "#fef2f2", headlineBorder = "#fecaca", headlineColor = "#991b1b";
+  if (result.recommendation === "approve") { headlineBg = "#f0fdf4"; headlineBorder = "#bbf7d0"; headlineColor = "#166534"; }
+  else if (result.recommendation === "review") { headlineBg = "#fffbeb"; headlineBorder = "#fde68a"; headlineColor = "#92400e"; }
+
+  var section = { marginBottom: 28 };
+  var sectionTitle = { margin: "0 0 14px", color: "#0F1B2E", fontSize: 16 };
+
+  return (
+    <div style={{ fontFamily: "'IBM Plex Sans', sans-serif", padding: "10px 6px", color: "#0F1B2E", maxWidth: 980, margin: "0 auto" }}>
+      <div style={{ display: "flex", alignItems: "center", gap: 12, marginBottom: 22, borderBottom: "2px solid #0F1B2E", paddingBottom: 14 }}>
+        <div style={{ width: 40, height: 40, borderRadius: 4, background: "#0F1B2E", display: "flex", alignItems: "center", justifyContent: "center", fontSize: 11, fontWeight: 700, color: "#fff", fontFamily: "'IBM Plex Mono', monospace" }}>1004</div>
+        <div>
+          <div style={{ fontWeight: 700, fontSize: 16 }}>Appraisal Analyzer — Risk Report</div>
+          <div style={{ fontSize: 11.5, color: "#5b6b80" }}>Generated {new Date().toLocaleDateString(undefined, { year: "numeric", month: "long", day: "numeric" })}</div>
+        </div>
+      </div>
+
+      <div style={{ background: headlineBg, border: "1px solid " + headlineBorder, borderRadius: 10, padding: "18px 22px", marginBottom: 22, display: "flex", alignItems: "flex-start", gap: 14 }}>
+        <div style={{ fontSize: 26, lineHeight: 1 }}>{plainLanguageIcon(result.recommendation)}</div>
+        <div style={{ flex: 1 }}>
+          <div style={{ fontSize: 16, fontWeight: 700, color: headlineColor, marginBottom: 4 }}>{plainLanguageSummary(result)}</div>
+          <div style={{ fontSize: 13, color: "#5b6b80" }}>
+            {(result.subject && result.subject.address) || ""}{(result.subject && result.subject.city) ? (", " + result.subject.city) : ""}
+            {(result.salesComparison && result.salesComparison.appraisedValue) ? (" · Appraised at " + result.salesComparison.appraisedValue) : ""}
+          </div>
+        </div>
+      </div>
+
+      <div style={{ display: "grid", gridTemplateColumns: "repeat(3,1fr)", gap: 14, marginBottom: 22 }}>
+        <div style={{ background: "#fff", borderRadius: 8, padding: 22, textAlign: "center", border: "1px solid #D8DEE7" }}>
+          <div style={{ fontSize: 11.5, color: "#64748b", marginBottom: 8, fontWeight: 600, letterSpacing: "0.04em" }}>RISK SCORE</div>
+          <div style={{ fontSize: 38, fontWeight: 700, color: scoreColor(result.qualityScore) }}>{result.qualityScore}</div>
+          <div style={{ fontSize: 12, color: "#94a3b8" }}>average across comps · 0 = lowest risk</div>
+        </div>
+        <div style={{ background: "#fff", borderRadius: 8, padding: 22, textAlign: "center", border: "1px solid #D8DEE7" }}>
+          <div style={{ fontSize: 11.5, color: "#64748b", marginBottom: 8, fontWeight: 600, letterSpacing: "0.04em" }}>RECOMMENDATION</div>
+          <div style={{ background: recBg, color: recFg, display: "inline-block", padding: "7px 16px", borderRadius: 6, fontWeight: 700, fontSize: 14 }}>{recLabel}</div>
+        </div>
+        <div style={{ background: "#fff", borderRadius: 8, padding: 22, textAlign: "center", border: "1px solid #D8DEE7" }}>
+          <div style={{ fontSize: 11.5, color: "#64748b", marginBottom: 8, fontWeight: 600, letterSpacing: "0.04em" }}>FLAGS</div>
+          <div style={{ display: "flex", justifyContent: "center", gap: 8, flexWrap: "wrap" }}>
+            {["high", "medium", "low"].map(function (s) {
+              var n = (result.flags || []).filter(function (f) { return normalizeFlagSeverity(f.severity) === s; }).length;
+              if (n === 0) return null;
+              return <div key={s} style={{ background: sevColor(s), color: "#fff", borderRadius: 6, padding: "4px 11px", fontWeight: 700, fontSize: 13 }}>{n} {s}</div>;
+            })}
+            {(result.flags || []).length === 0 ? <div style={{ color: "#16a34a", fontWeight: 600 }}>None</div> : null}
+          </div>
+        </div>
+      </div>
+
+      {result.salesComparison && result.salesComparison.appraisedValue ? (
+        <div style={{ background: "#0F1B2E", borderRadius: 8, padding: "18px 26px", marginBottom: 28, color: "#fff", display: "flex", justifyContent: "space-between", alignItems: "center", flexWrap: "wrap", gap: 10, borderLeft: "4px solid #0D9488" }}>
+          <div>
+            <div style={{ fontSize: 11.5, color: "#94a8c2", fontWeight: 600, letterSpacing: "0.04em" }}>APPRAISED VALUE</div>
+            <div style={{ fontSize: 30, fontWeight: 700 }}>{result.salesComparison.appraisedValue}</div>
+          </div>
+          <div style={{ textAlign: "right" }}>
+            <div style={{ fontSize: 11.5, color: "#94a8c2", fontWeight: 600, letterSpacing: "0.04em" }}>SUBJECT PROPERTY</div>
+            <div style={{ fontWeight: 600 }}>{result.subject ? result.subject.address : ""}</div>
+            <div style={{ color: "#94a8c2", fontSize: 13 }}>{result.subject ? result.subject.city : ""}, {result.subject ? result.subject.state : ""} {result.subject ? result.subject.zip : ""}</div>
+          </div>
+        </div>
+      ) : null}
+
+      <div style={section}>
+        <h3 style={sectionTitle}>Quality Summary</h3>
+        <p style={{ color: "#5b6b80", lineHeight: 1.7, margin: "0 0 20px" }}>{result.qualitySummary}</p>
+        <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 10 }}>
+          {kv("Borrower", result.subject ? result.subject.borrower : null)}
+          {kv("Lender", result.subject ? result.subject.lender : null)}
+          {kv("Effective Date", result.appraiser ? result.appraiser.effectiveDate : null)}
+          {kv("Year Built", result.siteAndImprovements ? result.siteAndImprovements.yearBuilt : null)}
+          {kvTip("GLA", result.siteAndImprovements ? result.siteAndImprovements.grossLivingArea : null, "Gross Living Area — total finished square footage, not counting the basement.")}
+          {kvTip("Condition", result.siteAndImprovements ? result.siteAndImprovements.condition : null, "The home's physical condition (e.g. updated, needs repair).")}
+          {kv("Bedrooms", result.siteAndImprovements ? result.siteAndImprovements.bedrooms : null)}
+          {kv("Bathrooms", result.siteAndImprovements ? result.siteAndImprovements.bathrooms : null)}
+        </div>
+      </div>
+
+      <div style={{ ...section, pageBreakBefore: "always" }}>
+        <h3 style={sectionTitle}>Compare Homes</h3>
+        <CompareTable result={result} printMode={true} />
+      </div>
+
+      <div style={{ ...section, pageBreakBefore: "always" }}>
+        <h3 style={sectionTitle}>Subject Property</h3>
+        <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 10, marginBottom: 20 }}>
+          {Object.entries(result.subject || {}).map(function (entry) { return kv(entry[0], entry[1]); })}
+        </div>
+        <h3 style={sectionTitle}>Site & Improvements</h3>
+        <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 10 }}>
+          {Object.entries(result.siteAndImprovements || {}).map(function (entry) { return kv(entry[0], entry[1]); })}
+        </div>
+      </div>
+
+      <div style={section}>
+        <h3 style={sectionTitle}>Market Conditions</h3>
+        <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 10 }}>
+          {Object.entries(result.marketConditions || {}).map(function (entry) { return kv(entry[0], entry[1]); })}
+        </div>
+      </div>
+
+      <div style={section}>
+        <h3 style={sectionTitle}>Appraiser Information</h3>
+        <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 10 }}>
+          {Object.entries(result.appraiser || {}).map(function (entry) { return kv(entry[0], entry[1]); })}
+        </div>
+      </div>
+
+      <div style={{ ...section, pageBreakBefore: "always" }}>
+        <h3 style={{ ...sectionTitle, marginBottom: 4 }}>Review Flags</h3>
+        <p style={{ color: "#94a3b8", fontSize: 12, margin: "0 0 16px" }}>Contextual notes. The Risk Score is calculated separately from the red/yellow field differences in Compare Homes.</p>
+        {sortedFlags.length === 0 ? (
+          <div style={{ textAlign: "center", padding: 32, color: "#16a34a", fontWeight: 600 }}>No flags found, appraisal looks clean!</div>
+        ) : (
+          sortedFlags.map(function (f, i) {
+            var sev = normalizeFlagSeverity(f.severity);
+            var bg = "rgba(13,148,136,0.08)";
+            if (sev === "high") bg = "#fef2f2";
+            else if (sev === "medium") bg = "#fffbeb";
+            return (
+              <div key={i} style={{ display: "flex", gap: 12, padding: 14, borderRadius: 8, marginBottom: 8, background: bg, borderLeft: "4px solid " + sevColor(sev) }}>
+                <div style={{ fontWeight: 700, color: sevColor(sev), minWidth: 60, fontSize: 12, textTransform: "uppercase", paddingTop: 2 }}>{sev}</div>
+                <div>
+                  <div style={{ fontWeight: 600, fontSize: 13, marginBottom: 2 }}>{flagDisplayTitle(f)}</div>
+                  <div style={{ color: "#5b6b80", fontSize: 13 }}>{flagDisplayMessage(f)}</div>
+                </div>
+              </div>
+            );
+          })
+        )}
+      </div>
+
+      {(function () {
+        var ba = result.biasAnalysis;
+        if (!ba) return null;
+        var levelBg = "#f0fdf4", levelColor = "#166534", levelLabel = "No Concerns Found";
+        if (ba.riskLevel === "low") { levelBg = "#fefce8"; levelColor = "#854d0e"; levelLabel = "Low Concern"; }
+        else if (ba.riskLevel === "medium") { levelBg = "#fffbeb"; levelColor = "#92400e"; levelLabel = "Medium Concern"; }
+        else if (ba.riskLevel === "high") { levelBg = "#fef2f2"; levelColor = "#991b1b"; levelLabel = "High Concern"; }
+        return (
+          <div style={section}>
+            <h3 style={{ ...sectionTitle, marginBottom: 4 }}>Fair Housing Language Review</h3>
+            <p style={{ color: "#94a3b8", fontSize: 12, margin: "0 0 16px" }}>
+              Scans narrative comments and descriptions for language that may raise Fair Housing Act concerns. This is informational only and does not affect the Risk Score. Always use independent professional judgment, this is not legal advice.
+            </p>
+            <div style={{ display: "inline-block", background: levelBg, color: levelColor, padding: "6px 14px", borderRadius: 6, fontWeight: 700, fontSize: 13, marginBottom: 16 }}>
+              {levelLabel}
+            </div>
+            {ba.summary ? <p style={{ color: "#5b6b80", lineHeight: 1.7, margin: "0 0 18px" }}>{ba.summary}</p> : null}
+            {ba.findings && ba.findings.length > 0 ? (
+              <div>
+                <h4 style={{ margin: "0 0 10px", color: "#0F1B2E", fontSize: 13.5 }}>Flagged Language</h4>
+                {ba.findings.map(function (f, i) {
+                  return (
+                    <div key={i} style={{ background: "#fffbeb", border: "1px solid #fde68a", borderRadius: 8, padding: 14, marginBottom: 10 }}>
+                      <div style={{ fontStyle: "italic", color: "#78350f", fontSize: 13.5, marginBottom: 6 }}>"{f.quote}"</div>
+                      <div style={{ fontWeight: 700, fontSize: 11.5, color: "#92400e", textTransform: "uppercase", marginBottom: 4 }}>{f.category}</div>
+                      <div style={{ color: "#5b6b80", fontSize: 13 }}>{f.explanation}</div>
+                    </div>
+                  );
+                })}
+              </div>
+            ) : (
+              <div style={{ textAlign: "center", padding: 24, color: "#16a34a", fontWeight: 600 }}>No concerning language found in the narrative sections.</div>
+            )}
+          </div>
+        );
+      })()}
+
+      <div style={{ marginTop: 30, paddingTop: 14, borderTop: "1px solid #D8DEE7", fontSize: 10.5, color: "#94a3b8", textAlign: "center" }}>
+        AI-generated analysis is a decision-support aid only and may contain errors. Always independently verify results before relying on them.
+      </div>
+    </div>
+  );
+}

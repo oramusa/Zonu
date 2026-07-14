@@ -1,9 +1,11 @@
 // frontend/src/BulkUploadTab.jsx
 //
-// Lets a user upload a .zip of PDFs for bulk analysis via the Anthropic
-// Batch API, and tracks the resulting job's progress. Distinct from
-// Single Upload and Batch Mode, which only accept individual PDFs and
-// process them in real time.
+// Lets a user upload either multiple raw PDFs or a single .zip of PDFs for
+// bulk analysis via the Anthropic Batch API, and tracks the resulting job's
+// progress. Two explicit, separately-labeled cards (mutually exclusive —
+// picking one clears the other), mirroring Single Upload's PDF/UAD-ZIP
+// layout. Distinct from Single Upload and Batch Mode, which only accept
+// one PDF at a time / process individually in real time, respectively.
 //
 // Usage in App.jsx:
 //   import BulkUploadTab from "./BulkUploadTab";
@@ -16,10 +18,15 @@ import { colors, fonts, radius } from "./theme";
 export default function BulkUploadTab(props) {
   var apiFetch = props.apiFetch;
 
+  // "file" holds the ZIP selection; "pdfFiles" holds the raw-multi-PDF
+  // selection — mutually exclusive (picking one clears the other) since
+  // a single bulk job is either a ZIP or a set of raw PDFs, not both.
   var fileState = useState(null); var file = fileState[0], setFile = fileState[1];
+  var pdfFilesState = useState([]); var pdfFiles = pdfFilesState[0], setPdfFiles = pdfFilesState[1];
   var uploadingState = useState(false); var uploading = uploadingState[0], setUploading = uploadingState[1];
   var errorState = useState(null); var error = errorState[0], setError = errorState[1];
   var dragOverState = useState(false); var dragOver = dragOverState[0], setDragOver = dragOverState[1];
+  var pdfDragOverState = useState(false); var pdfDragOver = pdfDragOverState[0], setPdfDragOver = pdfDragOverState[1];
 
   var jobsState = useState([]); var jobs = jobsState[0], setJobs = jobsState[1];
   var jobsLoadingState = useState(true); var jobsLoading = jobsLoadingState[0], setJobsLoading = jobsLoadingState[1];
@@ -72,24 +79,50 @@ export default function BulkUploadTab(props) {
       setError("Please select a .zip file containing PDF forms.");
       return;
     }
+    setPdfFiles([]); // mutually exclusive with the raw-PDFs card
     setFile(f);
   }
 
+  function handlePdfFiles(fileList) {
+    setError(null);
+    var arr = Array.from(fileList || []).filter(function (f) { return f.type === "application/pdf"; });
+    if (arr.length === 0) {
+      setError("Please select one or more PDF files.");
+      return;
+    }
+    setFile(null); // mutually exclusive with the ZIP card
+    setPdfFiles(arr);
+  }
+
   function startUpload() {
-    if (!file) return;
+    if (!file && pdfFiles.length === 0) return;
     setUploading(true);
     setError(null);
     (async function () {
       try {
         var formData = new FormData();
-        formData.append("file", file);
+        if (file) {
+          formData.append("file", file);
+        } else {
+          pdfFiles.forEach(function (f) { formData.append("files", f); });
+        }
         var resp = await apiFetch("/bulk", { method: "POST", body: formData });
         var data = await resp.json();
         if (!resp.ok) throw new Error(data.error || "Bulk upload failed.");
         setFile(null);
-        setSelectedJobId(data.id);
-        setSelectedJob(null);
-        loadJobs();
+        setPdfFiles([]);
+        if (data.mode === "uad-subzips") {
+          // Synchronous path (ZIP of UAD 3.6 sub-ZIPs, no BullMQ/AI call) —
+          // nothing to poll, results are already computed. Hand off to
+          // App.jsx to fetch+enrich each result the same way every other
+          // ingestion path does, then render via the shared batch panel
+          // (uadSubZipPanelNode) instead of the async job-tracking view.
+          await props.onUadSubZipResults(data.results);
+        } else {
+          setSelectedJobId(data.id);
+          setSelectedJob(null);
+          loadJobs();
+        }
       } catch (e) {
         setError(e.message || "Bulk upload failed.");
       } finally {
@@ -119,36 +152,63 @@ export default function BulkUploadTab(props) {
     return { bg: "#fffbeb", fg: "#92400e" };
   }
 
+  var hasUadSubZipResults = props.uadSubZipEntries && props.uadSubZipEntries.length > 0;
+
   return (
     <div>
       <div style={{ background: "rgba(13,148,136,0.08)", border: "1px solid #99E6DD", borderRadius: radius, padding: 14, marginBottom: 18, fontSize: 13, color: "#0D9488" }}>
-        For large batches of forms (dozens to thousands). Upload a single <strong>.zip</strong> file containing your PDFs — processing happens in the background via batch analysis and can take up to about an hour to complete, even for small batches.
+        For large batches of forms (dozens to thousands). Upload multiple PDFs directly, or a single <strong>.zip</strong> file containing your PDFs — either way, processing happens in the background via batch analysis and can take up to about an hour to complete, even for small batches. A ZIP containing multiple UAD 3.6 ZIP exports is also supported and processes immediately (no waiting), since UAD mapping needs no AI call.
       </div>
 
-      {!selectedJobId ? (
+      {hasUadSubZipResults ? (
+        <div>{props.uadSubZipPanelNode}</div>
+      ) : !selectedJobId ? (
         <div>
-          <div
-            onDragOver={function (e) { e.preventDefault(); setDragOver(true); }}
-            onDragLeave={function () { setDragOver(false); }}
-            onDrop={function (e) { e.preventDefault(); setDragOver(false); handleFile(e.dataTransfer.files[0]); }}
-            onClick={function () { document.getElementById("bulkZipInput").click(); }}
-            style={{ border: "1.5px dashed " + (dragOver ? "#0D9488" : "#D8DEE7"), borderRadius: radius, background: dragOver ? "rgba(13,148,136,0.08)" : "#fff", minHeight: 180, display: "flex", flexDirection: "column", alignItems: "center", justifyContent: "center", textAlign: "center", cursor: "pointer", marginBottom: 18, boxSizing: "border-box" }}
-          >
-            <div style={{ width: 44, height: 44, borderRadius: radius, background: "#eef2f7", display: "flex", alignItems: "center", justifyContent: "center", margin: "0 auto 14px", fontSize: 18 }}>🗀</div>
-            {file ? (
-              <div style={{ fontWeight: 600, fontSize: 14, color: "#0F1B2E" }}>{file.name}</div>
-            ) : (
-              <div>
-                <div style={{ fontWeight: 600, fontSize: 14, marginBottom: 4, color: "#0F1B2E" }}>Drop a .zip file here</div>
-                <div style={{ color: "#64748b", fontSize: 12.5 }}>or click to select</div>
-              </div>
-            )}
-            <input id="bulkZipInput" type="file" accept=".zip" style={{ display: "none" }} onChange={function (e) { handleFile(e.target.files[0]); }} />
+          <div style={{ display: "flex", gap: 20, marginBottom: 18, flexWrap: "wrap" }}>
+            <div
+              onDragOver={function (e) { e.preventDefault(); setPdfDragOver(true); }}
+              onDragLeave={function () { setPdfDragOver(false); }}
+              onDrop={function (e) { e.preventDefault(); setPdfDragOver(false); handlePdfFiles(e.dataTransfer.files); }}
+              onClick={function () { document.getElementById("bulkPdfInput").click(); }}
+              style={{ flex: "1 1 300px", border: "1.5px dashed " + (pdfDragOver ? colors.brass : colors.line), borderRadius: radius, background: pdfDragOver ? colors.brassSoft : colors.white, minHeight: 220, display: "flex", flexDirection: "column", alignItems: "center", justifyContent: "center", textAlign: "center", cursor: "pointer", boxSizing: "border-box" }}
+            >
+              <div style={{ width: 44, height: 44, borderRadius: radius, background: colors.paper2, display: "flex", alignItems: "center", justifyContent: "center", margin: "0 auto 14px", fontSize: 18 }}>📄</div>
+              {pdfFiles.length > 0 ? (
+                <div style={{ fontWeight: 600, fontSize: 14, color: colors.ink }}>{pdfFiles.length} PDF{pdfFiles.length === 1 ? "" : "s"} selected</div>
+              ) : (
+                <div>
+                  <div style={{ fontWeight: 700, fontSize: 15, marginBottom: 6, color: colors.ink, fontFamily: fonts.mono }}>Upload PDFs</div>
+                  <div style={{ fontWeight: 600, fontSize: 13.5, marginBottom: 4, color: colors.ink }}>Drop multiple PDF appraisals here</div>
+                  <div style={{ color: colors.inkMuted, fontSize: 12.5 }}>or click to select — no zipping required</div>
+                </div>
+              )}
+              <input id="bulkPdfInput" type="file" accept="application/pdf" multiple style={{ display: "none" }} onChange={function (e) { handlePdfFiles(e.target.files); }} />
+            </div>
+
+            <div
+              onDragOver={function (e) { e.preventDefault(); setDragOver(true); }}
+              onDragLeave={function () { setDragOver(false); }}
+              onDrop={function (e) { e.preventDefault(); setDragOver(false); handleFile(e.dataTransfer.files[0]); }}
+              onClick={function () { document.getElementById("bulkZipInput").click(); }}
+              style={{ flex: "1 1 300px", border: "1.5px dashed " + (dragOver ? colors.brass : colors.line), borderRadius: radius, background: dragOver ? colors.brassSoft : colors.white, minHeight: 220, display: "flex", flexDirection: "column", alignItems: "center", justifyContent: "center", textAlign: "center", cursor: "pointer", boxSizing: "border-box" }}
+            >
+              <div style={{ width: 44, height: 44, borderRadius: radius, background: colors.paper2, display: "flex", alignItems: "center", justifyContent: "center", margin: "0 auto 14px", fontSize: 18 }}>🗀</div>
+              {file ? (
+                <div style={{ fontWeight: 600, fontSize: 14, color: colors.ink }}>{file.name}</div>
+              ) : (
+                <div>
+                  <div style={{ fontWeight: 700, fontSize: 15, marginBottom: 6, color: colors.ink, fontFamily: fonts.mono }}>Upload ZIP</div>
+                  <div style={{ fontWeight: 600, fontSize: 13.5, marginBottom: 4, color: colors.ink }}>Drop a .zip file here</div>
+                  <div style={{ color: colors.inkMuted, fontSize: 12.5 }}>or click to select</div>
+                </div>
+              )}
+              <input id="bulkZipInput" type="file" accept=".zip" style={{ display: "none" }} onChange={function (e) { handleFile(e.target.files[0]); }} />
+            </div>
           </div>
 
           {error ? <div style={{ background: "#fef2f2", border: "1px solid #fecaca", borderRadius: radius, padding: 14, color: "#DC2626", marginBottom: 16, fontSize: 13 }}>{error}</div> : null}
 
-          <button onClick={startUpload} disabled={!file || uploading} style={{ width: "100%", padding: 12, background: (!file || uploading) ? "#D8DEE7" : "#0F1B2E", color: "#fff", border: "none", borderRadius: radius, cursor: (!file || uploading) ? "default" : "pointer", fontWeight: 700, fontSize: 14, marginBottom: 28 }}>
+          <button onClick={startUpload} disabled={(!file && pdfFiles.length === 0) || uploading} style={{ width: "100%", padding: 12, background: ((!file && pdfFiles.length === 0) || uploading) ? "#D8DEE7" : "#0F1B2E", color: "#fff", border: "none", borderRadius: radius, cursor: ((!file && pdfFiles.length === 0) || uploading) ? "default" : "pointer", fontWeight: 700, fontSize: 14, marginBottom: 28 }}>
             {uploading ? "Uploading…" : "Start Bulk Analysis"}
           </button>
 
@@ -179,7 +239,15 @@ export default function BulkUploadTab(props) {
         </div>
       ) : (
         <div>
-          <button onClick={function () { setSelectedJobId(null); setSelectedJob(null); loadJobs(); }} style={{ background: "#fff", border: "1px solid #D8DEE7", borderRadius: radius, padding: "8px 16px", fontWeight: 600, color: "#5b6b80", fontSize: 13, cursor: "pointer", marginBottom: 18 }}>← Back to Bulk Uploads</button>
+          <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: 18, flexWrap: "wrap", gap: 10 }}>
+            <button onClick={function () { setSelectedJobId(null); setSelectedJob(null); loadJobs(); }} style={{ background: "#fff", border: "1px solid #D8DEE7", borderRadius: radius, padding: "8px 16px", fontWeight: 600, color: "#5b6b80", fontSize: 13, cursor: "pointer" }}>← Back to Bulk Uploads</button>
+            {/* Persistent, more prominent than the back link above — the job-detail
+                view otherwise has no upload option visible at all, so someone who
+                clicks "View" on a job has no obvious way back to the upload zone
+                besides noticing that small link. Same setSelectedJobId(null) action,
+                framed as its own clear affordance. */}
+            <button onClick={function () { setSelectedJobId(null); setSelectedJob(null); loadJobs(); }} style={{ background: "#0F1B2E", color: "#fff", border: "none", borderRadius: radius, padding: "8px 16px", fontWeight: 700, fontSize: 13, cursor: "pointer" }}>Upload Another File</button>
+          </div>
 
           {!selectedJob ? (
             <div style={{ textAlign: "center", padding: 40, color: "#94a3b8" }}>Loading job status…</div>
