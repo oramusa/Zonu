@@ -42,6 +42,23 @@
 // ─────────────────────────────────────────────────────────────
 // SECTION 1 — FIELD GROUPS (unchanged from v1 — feeds Compare Homes UI)
 // ─────────────────────────────────────────────────────────────
+//
+// ⚠️  DUPLICATE SCORING LOGIC — MUST BE KEPT IN SYNC WITH frontend/src/App.jsx
+// FIELD_GROUPS, buildSubjectValues, computeCompScore, and diffLevel in this
+// file are the AUTHORITATIVE scoring engine (this is what produces the
+// stored analyses.result_json risk score). frontend/src/App.jsx has its own
+// INDEPENDENT, simplified reimplementation of all four (not shared code, not
+// imported) — used only for the Compare Homes table's local red/yellow
+// highlighting and plainLanguageSummary() text. This split has already
+// caused two real, independently-discovered bugs from the two copies
+// drifting apart (see the frontend copy's own comment for the full list,
+// most recently the netAdjustmentPct/grossAdjustmentPct blank-subject-guard
+// bug fixed 2026-07-09 in both places). A future refactor to stop
+// maintaining two copies should be seriously considered — e.g. a shared
+// package, or having the frontend fetch/display the backend's already-
+// computed per-comp scores instead of recomputing them locally. Not done
+// here — but the next time a scoring bug is found in one copy, check the
+// other.
 
 export const FIELD_GROUPS = [
   { group: 'Transaction Info', fields: [
@@ -59,8 +76,18 @@ export const FIELD_GROUPS = [
     { key: 'site',                  label: 'Site' },
     { key: 'view',                  label: 'View' },
     { key: 'designStyle',           label: 'Design (Style)' },
-    { key: 'qualityOfConstruction', label: 'Quality of Construction' },
-    { key: 'condition',             label: 'Condition' },
+    // UAD 3.6 splits the legacy single Quality/Condition rating into
+    // separate interior and exterior ratings (InteriorQualityRatingCode /
+    // ExteriorQualityRatingCode / InteriorConditionRatingCode /
+    // ExteriorConditionRatingCode — see uadMapping.js). computeScore()
+    // backfills these from the legacy single qualityOfConstruction/condition
+    // fields when a source (like PDF extraction) only provides one rating,
+    // via backfillPairedRatingFields() below — so these are always present
+    // by the time scoring runs, regardless of ingestion path.
+    { key: 'interiorQuality',       label: 'Interior Quality' },
+    { key: 'exteriorQuality',       label: 'Exterior Quality' },
+    { key: 'interiorCondition',     label: 'Interior Condition' },
+    { key: 'exteriorCondition',     label: 'Exterior Condition' },
   ]},
   { group: 'Above Grade', fields: [
     { key: 'roomCountTotal',    label: 'Room Count (Total)' },
@@ -138,12 +165,30 @@ const NUMERIC_THRESHOLDS = {
 
 const DEFAULT_NUMERIC_THRESHOLD = { minor: 0.05, major: 0.10 };
 
-// For ordinal/condition fields (C1–C6, Q1–Q6): number of rating steps apart
-const ORDINAL_FIELD_KEYS = new Set(['condition', 'qualityOfConstruction']);
+// For ordinal/condition fields (C1–C6, Q1–Q6): number of rating steps apart.
+// 'condition'/'qualityOfConstruction' (the legacy single-value fields) are
+// kept here too — harmless, since they're no longer in FIELD_GROUPS so
+// computeCompScore never iterates them, but keeping them means diffLevel()
+// still classifies them correctly for any external caller that passes them
+// directly (e.g. future code, or a test) rather than silently falling
+// through to the generic/wrong comparison branch.
+const ORDINAL_FIELD_KEYS = new Set([
+  'condition', 'qualityOfConstruction',
+  'interiorCondition', 'exteriorCondition', 'interiorQuality', 'exteriorQuality',
+]);
 const ORDINAL_THRESHOLDS = {
   minor: 1,  // 1 step apart → yellow
   major: 2,  // 2+ steps apart → red
 };
+
+// Fields that are evaluated against a FIXED regulatory threshold (see
+// diffLevel's netAdjustmentPct/grossAdjustmentPct branch below), not a
+// comp-vs-subject comparison — the subject property has no "net adjustment"
+// concept at all, only comps do. buildSubjectValues() correctly leaves
+// these '—' for the subject; computeCompScore must NOT let that blank
+// subject placeholder gate them out the way it correctly does for genuine
+// bilateral fields (see the CRITICAL BUG note on computeCompScore below).
+const COMP_ONLY_THRESHOLD_FIELDS = new Set(['netAdjustmentPct', 'grossAdjustmentPct']);
 
 // Fields that are categorical — any mismatch = red, regardless of degree
 // (property type mismatch should never happen without explicit appraiser explanation)
@@ -166,13 +211,26 @@ const FIELD_WEIGHTS = {
   grossLivingArea:     { minor: 4,  major: 10 },  // Physical comparability
   pricePerSqft:        { minor: 3,  major: 8  },  // Derived value check
 
-  // Medium weight — condition and quality directly affect value opinion
-  condition:           { minor: 5,  major: 12 },
-  qualityOfConstruction: { minor: 5, major: 12 },
+  // Medium weight — condition and quality directly affect value opinion.
+  // Halved from the old single condition/qualityOfConstruction weight
+  // (minor:5, major:12) since a mismatch can now fire on BOTH interior and
+  // exterior independently — halving keeps the worst case (both axes wrong)
+  // matching the original single-field worst case instead of doubling it.
+  interiorCondition:   { minor: 3,  major: 6 },
+  exteriorCondition:   { minor: 3,  major: 6 },
+  interiorQuality:     { minor: 3,  major: 6 },
+  exteriorQuality:     { minor: 3,  major: 6 },
 
   // High weight categorical — type mismatch is a serious appraiser error
   feeSimple:           { minor: 0,  major: 20 },
   leasehold:           { minor: 0,  major: 20 },
+
+  // Always-major, comp-internal consistency check (not a comp-vs-subject
+  // comparability judgment) — see adjustmentArithmeticMismatch below. Weighted
+  // at least as high as our current highest-tier flags (salePrice/feeSimple,
+  // 20) since it undermines confidence in the whole comp's numbers, not just
+  // one field.
+  adjustmentArithmeticMismatch: { minor: 0, major: 20 },
 
   // Lower weight — contextual fields
   location:            { minor: 2,  major: 5  },
@@ -363,6 +421,18 @@ const parseDollar = (s) => parseFloat((s || '').toString().replace(/[^0-9.]/g, '
 const parseSqft   = (s) => parseFloat((s || '').toString().replace(/[^0-9.]/g, '')) || 0;
 const parsePct    = (s) => parseFloat((s || '').toString().replace(/[^0-9.]/g, '')) / 100 || 0;
 
+// Unlike parseDollar (which strips sign along with $/,/etc, for magnitude-only
+// comparisons), this preserves the sign — needed for arithmetic that actually
+// depends on direction, e.g. salePrice + netAdjustment = adjustedValue. Also
+// recognizes accounting-style negative notation ("($6,900)"), since that's a
+// real formatting variant appraisal forms use.
+const parseDollarSigned = (s) => {
+  const str = (s || '').toString().trim();
+  const negative = /^-/.test(str) || /^\(.*\)$/.test(str);
+  const magnitude = parseFloat(str.replace(/[^0-9.]/g, '')) || 0;
+  return negative ? -magnitude : magnitude;
+};
+
 /**
  * diffLevel — determine whether a comp field differs from the subject by
  * a meaningful amount, using field-specific thresholds.
@@ -381,7 +451,12 @@ export const diffLevel = (compVal, compRaw, subVal, subRaw, fieldKey) => {
     compRaw = null;
   }
 
-  if (!compVal || compVal === '—' || !subVal || subVal === '—') return 'none';
+  // Comp-only threshold fields (netAdjustmentPct/grossAdjustmentPct) are
+  // compared against a fixed regulatory %, not the subject value — see the
+  // CRITICAL BUG note on computeCompScore. A blank/placeholder subVal must
+  // not gate them out here, same reasoning as computeCompScore's own guard.
+  if (!compVal || compVal === '—') return 'none';
+  if (!COMP_ONLY_THRESHOLD_FIELDS.has(fieldKey) && (!subVal || subVal === '—')) return 'none';
 
   const norm = (s) => String(s).toLowerCase().replace(/[^a-z0-9]/g, '');
   if (norm(compVal) === norm(subVal)) return 'none';
@@ -607,6 +682,45 @@ function scanFairHousingLanguage(result, proximityWindow = FAIR_HOUSING_PROXIMIT
 // SECTION 9 — SUBJECT VALUES BUILDER (unchanged from v1)
 // ─────────────────────────────────────────────────────────────
 
+/**
+ * backfillPairedRatingFields — mutates obj in place so a legacy single
+ * rating field and its interior/exterior split are always both present,
+ * regardless of which ingestion path produced the data:
+ *   - AI/PDF extraction (aiAnalysis.js) only ever produces the single
+ *     legacy field (e.g. "condition": "C4") — the 1004 form itself only
+ *     has one condition/quality rating, not separate interior/exterior.
+ *   - UAD 3.6 XML (uadMapping.js) only ever produces the interior/exterior
+ *     split (InteriorConditionRatingCode / ExteriorConditionRatingCode,
+ *     etc.) — there is no single combined field in the source data.
+ * Called for siteAndImprovements (subject) and each comp before scoring, so
+ * neither computeCompScore nor any other downstream code has to know or
+ * care which path a given report came from.
+ */
+function backfillPairedRatingFields(obj, singleKey, interiorKey, exteriorKey) {
+  if (!obj) return;
+  const single = obj[singleKey];
+  const interior = obj[interiorKey];
+  const exterior = obj[exteriorKey];
+  if (single && !interior) obj[interiorKey] = single;
+  if (single && !exterior) obj[exteriorKey] = single;
+  if (!single && (interior || exterior)) {
+    // Prefer exterior as the representative single value when only the
+    // split is available — historically the one visible without entering
+    // the home (e.g. a drive-by). Somewhat arbitrary; revisit if this ever
+    // turns out to matter for anything that still reads the single field.
+    obj[singleKey] = exterior || interior;
+  }
+}
+
+function backfillConditionQualityFields(result) {
+  backfillPairedRatingFields(result.siteAndImprovements, 'condition', 'interiorCondition', 'exteriorCondition');
+  backfillPairedRatingFields(result.siteAndImprovements, 'quality', 'interiorQuality', 'exteriorQuality');
+  for (const comp of result.salesComparison?.comps || []) {
+    backfillPairedRatingFields(comp, 'condition', 'interiorCondition', 'exteriorCondition');
+    backfillPairedRatingFields(comp, 'qualityOfConstruction', 'interiorQuality', 'exteriorQuality');
+  }
+}
+
 function buildSubjectValues(result) {
   const si = result.siteAndImprovements || {};
   const av = result.salesComparison?.appraisedValue || '';
@@ -620,6 +734,8 @@ function buildSubjectValues(result) {
     leasehold: '—', feeSimple: result.subject?.propertyRights || '—',
     site: si.lotSize || '—', view: '—', designStyle: '—',
     qualityOfConstruction: si.quality || '—', condition: si.condition || '—',
+    interiorQuality: si.interiorQuality || '—', exteriorQuality: si.exteriorQuality || '—',
+    interiorCondition: si.interiorCondition || '—', exteriorCondition: si.exteriorCondition || '—',
     roomCountTotal: si.roomCountTotal || '—',
     aboveGradeBedrooms: si.bedrooms || '—', aboveGradeBaths: si.bathrooms || '—',
     grossLivingArea: gl, basementFinished: si.basement || '—',
@@ -647,6 +763,52 @@ function getAllFields() {
 // SECTION 10 — PER-COMP SCORING
 // ─────────────────────────────────────────────────────────────
 
+const ADJUSTMENT_ARITHMETIC_TOLERANCE_CENTS = 500; // $5 — rounding/display slack, not a real tolerance for the underlying math
+
+/**
+ * checkAdjustmentArithmetic — comp-internal consistency check, not a
+ * comp-vs-subject comparability judgment: does salePrice + netAdjustment
+ * actually equal adjustedValue for THIS comp's own numbers?
+ *
+ * This exists specifically to catch a dropped/flipped sign on netAdjustment
+ * (see the SYSTEM_PROMPT's explicit sign-preservation instruction in
+ * aiAnalysis.js) — magnitude-based flagging elsewhere (diffLevel's use of
+ * parsePct) is sign-agnostic by construction, so it cannot detect this.
+ * Arithmetic is the one place a sign error is guaranteed to surface as a
+ * checkable mismatch.
+ *
+ * Labeled/categorized as "verify" rather than a confirmed defect: legitimate
+ * supplemental adjustments not captured in the simple netAdjustment field
+ * could also trigger this, and there's no production data yet on the real
+ * false-positive rate. It always flags — nothing is hidden — but the label
+ * and category are intentionally softer than a confirmed threshold
+ * violation, asking for a second look rather than asserting the comp is bad.
+ */
+function checkAdjustmentArithmetic(comp) {
+  if (!comp.salePrice || !comp.netAdjustment || !comp.adjustedValue) return null; // insufficient data — don't guess
+
+  const salePrice = parseDollar(comp.salePrice);
+  const netAdjustment = parseDollarSigned(comp.netAdjustment);
+  const adjustedValue = parseDollar(comp.adjustedValue);
+  if (!salePrice || !adjustedValue) return null;
+
+  const expected = salePrice + netAdjustment;
+  const diffCents = Math.abs(expected - adjustedValue) * 100;
+  if (diffCents <= ADJUSTMENT_ARITHMETIC_TOLERANCE_CENTS) return null;
+
+  const w = FIELD_WEIGHTS.adjustmentArithmeticMismatch;
+  return {
+    field: 'Verify: Adjustment Arithmetic',
+    fieldKey: 'adjustmentArithmeticMismatch',
+    category: 'verify',
+    severity: 'red',
+    subjectValue: '—',
+    compValue: `Sale $${salePrice.toLocaleString()} + Adj $${netAdjustment.toLocaleString()} = $${expected.toLocaleString()}, but Adjusted Sale Price shows $${adjustedValue.toLocaleString()}`,
+    points: w.major,
+    explanation: `Verify: This comp's own numbers don't reconcile — sale price ($${salePrice.toLocaleString()}) plus net adjustment ($${netAdjustment.toLocaleString()}) should equal the adjusted sale price ($${expected.toLocaleString()}), but the form shows $${adjustedValue.toLocaleString()}. This often indicates a sign error on the net adjustment (e.g. a "-" was dropped or misread) — worth confirming against the original form before relying on this comp, rather than a confirmed defect.`,
+  };
+}
+
 /**
  * computeCompScore — score ONE comparable against the subject.
  *
@@ -655,6 +817,20 @@ function getAllFields() {
  *
  * Score formula: sum of field weights for all flags on this comp,
  * normalized to 0–100 using the field-level ceiling for one comp.
+ *
+ * FIXED 2026-07-09 — CRITICAL BUG, live since the first commit: the field
+ * loop below used to skip a field whenever EITHER side was '—', including
+ * the subject side. buildSubjectValues() correctly hardcodes
+ * netAdjustmentPct/grossAdjustmentPct/netAdjustment to '—' for the subject
+ * (it has no such concept) — but that meant these two Fannie Mae
+ * hard-guideline checks (net adjustment >15%, gross adjustment >25%) were
+ * NEVER evaluated for ANY report, on either ingestion path, because
+ * diffLevel's threshold-based special case for them (compares the comp's
+ * own value against a fixed regulatory %, not against the subject) was
+ * unreachable — the blank-subject guard fired first and skipped the field
+ * before diffLevel was ever called. Confirmed live: a comp with 40% net /
+ * 60% gross adjustment scored 0/"approve" with zero flags. See
+ * crossPathEquivalence.test.js for the regression test.
  */
 export function computeCompScore(comp, subjectValues, allFields) {
   let rawScore = 0;
@@ -664,7 +840,14 @@ export function computeCompScore(comp, subjectValues, allFields) {
   for (const f of allFields) {
     const s = subjectValues[f.key] || '—';
     const c = comp[f.key] || '—';
-    if (s === '—' || c === '—') continue;
+    // Comp-only threshold fields (netAdjustmentPct/grossAdjustmentPct) are
+    // compared against a fixed regulatory %, not the subject value — a
+    // blank subject placeholder must not gate them out. Every other field
+    // is a genuine bilateral comp-vs-subject comparison and still requires
+    // both sides present.
+    const isCompOnlyThresholdField = COMP_ONLY_THRESHOLD_FIELDS.has(f.key);
+    if (c === '—') continue;
+    if (!isCompOnlyThresholdField && s === '—') continue;
     total++;
 
     const level = diffLevelCompat(c, s, f.key);
@@ -688,6 +871,14 @@ export function computeCompScore(comp, subjectValues, allFields) {
       points,
       explanation: buildFieldExplanation(f.key, f.label, s, c, level),
     });
+  }
+
+  const arithmeticFlag = checkAdjustmentArithmetic(comp);
+  if (arithmeticFlag) {
+    total++;
+    red++;
+    rawScore += arithmeticFlag.points;
+    flags.push(arithmeticFlag);
   }
 
   // Normalize per-comp score to 0–100 using a per-comp ceiling
@@ -750,6 +941,12 @@ function buildFieldExplanation(fieldKey, fieldLabel, subjectVal, compVal, level)
  */
 export function computeScore(result, options = {}) {
   const proximityWindow = options.proximityWindow ?? FAIR_HOUSING_PROXIMITY_WINDOW;
+  // Must run before buildSubjectValues()/computeCompScore() below — see
+  // backfillPairedRatingFields' comment for why both the legacy single
+  // condition/quality fields and the interior/exterior split need to be
+  // present regardless of which ingestion path (AI/PDF vs UAD 3.6) produced
+  // this result.
+  backfillConditionQualityFields(result);
   const comps = result.salesComparison?.comps || [];
   const subjectValues = buildSubjectValues(result);
   const allFields = getAllFields();
@@ -1001,4 +1198,7 @@ export {
   classifyScore,
   scanFairHousingLanguage,
   buildSubjectValues,
+  buildFieldExplanation,
+  checkAdjustmentArithmetic,
+  parseDollarSigned,
 };

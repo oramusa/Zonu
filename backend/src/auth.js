@@ -44,6 +44,24 @@ export function verifyToken(token) {
   return jwt.verify(token, config.jwtSecret); // throws if invalid/expired
 }
 
+// Print tokens let the headless Puppeteer browser (used for PDF report
+// export — see reportExport.js) view exactly one report's print-only route
+// without a normal login session. Puppeteer's browser context has no access
+// to the user's localStorage/JWT, so it can't send a normal Authorization
+// header — this is a separate, narrowly-scoped credential instead: valid
+// for ONE analysis id only, expires in 5 minutes, and carries a distinct
+// `purpose` claim so it can never be mistaken for (or reused as) a real
+// session token even if it leaked.
+export function signPrintToken(analysisId) {
+  return jwt.sign({ purpose: 'print', analysisId }, config.jwtSecret, { expiresIn: '5m' });
+}
+
+export function verifyPrintToken(token) {
+  const payload = jwt.verify(token, config.jwtSecret); // throws if invalid/expired
+  if (payload.purpose !== 'print') throw new Error('Not a valid print token.');
+  return payload;
+}
+
 // Express middleware: requires a valid Bearer token, populates req.user.
 // Apply this to any route that needs a logged-in user (analyze, history, etc).
 export async function requireAuth(req, res, next) {

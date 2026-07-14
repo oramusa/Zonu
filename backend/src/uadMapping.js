@@ -1,0 +1,647 @@
+/* ============================================================================
+ * backend/src/uadMapping.js
+ *
+ * UAD 3.6 XML -> internal schema mapping. Verified against a real sample
+ * (backend/test/fixtures/uad36/SF1_Appraisal_v1.4.xml) and the official
+ * Appendix G-1 cross-reference guide (backend/test/fixtures/uad36/
+ * cross_reference_guide.csv) — see backend/test/uadMapping.test.js for the
+ * regression tests locking in each of these xPaths against that real data.
+ *
+ * Output shape matches aiAnalysis.js's extraction shape closely enough to
+ * flow through the exact same downstream pipeline unchanged (computeScore ->
+ * buildBiasAnalysis -> saveResult in queue.js) — see CLAUDE.md's UAD 3.6
+ * reconnaissance notes for why that boundary was chosen. qualityScore/
+ * recommendation/biasAnalysis are left as the same stub defaults
+ * aiAnalysis.js uses; those are always computed downstream by scoring.js,
+ * never by the extraction step itself.
+ *
+ * KNOWN STRUCTURAL DIFFERENCES FROM THE PDF/AI EXTRACTION PATH (flagged
+ * during reconnaissance, all handled below):
+ *   1. Quality/condition are split into interior + exterior ratings in UAD
+ *      3.6, not a single value — scoring.js's backfillConditionQualityFields
+ *      reconciles this with the legacy single-field shape the AI path uses.
+ *   2. Each comp's SALES_HISTORY can contain multiple entries (the current
+ *      comparable transaction AND that property's own prior sale history) —
+ *      must filter out entries whose xlink:label contains "PriorSales",
+ *      not just take the first one (see findCurrentSalePrice below).
+ *   3. All narrative text lives in repeated VALUATION_COMMENTARY blocks
+ *      tagged with a category enum, not five distinctly-named fields — every
+ *      block is scanned regardless of category, same as otherNarrativeSections
+ *      already does for the AI path.
+ *   4. There is no stored gross-adjustment-total field — only net. Gross
+ *      must be computed as sum(abs(ComparableAdjustmentAmount)) across that
+ *      comp's COMPARABLE_ADJUSTMENT line items.
+ *   5. PARTY entries (appraiser/lender/borrower/etc.) are one generic list
+ *      distinguished only by ROLES/ROLE/ROLE_DETAIL/PartyRoleType — never
+ *      assume position/count, always filter by role.
+ *
+ * FIELD COVERAGE: only 11 of 36 FIELD_GROUPS keys are mapped as of
+ * 2026-07-09 (see backend/test/uadFieldCoverage.test.js for the enforced,
+ * living record of exactly which — that test fails loudly if this drifts
+ * without a deliberate update). This is a KNOWN, currently-live gap: since
+ * computeCompScore skips any field blank on either side, and rawScore isn't
+ * normalized by fields-checked, UAD-sourced comps have structurally fewer
+ * chances to accumulate risk points than AI/PDF-sourced comps for the same
+ * real property. Investigation findings on closing it (2026-07-09), from
+ * the real sample + Appendix G-1 — NOT implemented yet, pending a decision
+ * on how much to close now vs. accept as documented scope:
+ *
+ *   CONFIRMED MAPPABLE (real xPath + real non-null value verified in the
+ *   sample) — straightforward, same nested-lookup pattern already used:
+ *     - aboveGradeBedrooms/aboveGradeBaths: PROPERTY_UNIT_DETAIL/BedroomCount,
+ *       FullBathroomCount + HalfBathroomCount
+ *     - dateOfSale: SALES_HISTORY/OwnershipTransferDate (same container/same
+ *       PriorSales filtering as salePrice — sits right next to the field
+ *       already being read)
+ *     - site (comp + subject): SITE/SITE_SIZE_LAYOUT/LotSizeAreaMeasure
+ *     - view: SITE/SITE_VIEWS/SITE_VIEW/ViewType (+ ViewRangeType)
+ *     - designStyle: STRUCTURE/ARCHITECTURAL_DESIGN/ArchitecturalDesignCategoryType
+ *     - heatingCooling: SYSTEM/HEATING_SYSTEMS + COOLING_SYSTEMS (two enums,
+ *       combine like the legacy packed "GFWA/C Air" convention)
+ *     - basementFinished: PROPERTY_UNIT_AREA's UnitStandardBelowGradeFinishedAreaMeasure
+ *       + UnitBelowGradeUnfinishedAreaMeasure (same container as GLA)
+ *     - feeSimple/leasehold: PROPERTY_DETAIL/PropertyEstateType (one enum,
+ *       "FeeSimple"/"Leasehold", maps to both legacy keys — mutually exclusive)
+ *
+ *   CONFIRMED MAPPABLE, but a genuinely different implementation pattern
+ *   (filter/aggregate a repeating list by type, not a direct nested lookup —
+ *   real added engineering effort, not blocked by missing data):
+ *     - fireplace / porchPatioDeck / otherFeatures: AMENITIES/AMENITY list,
+ *       filter by AmenityType (IndoorFireplace / Porch|Patio|Deck / Other +
+ *       AmenityTypeOtherDescription) — confirmed real entries in the sample
+ *       ("Media Room", "Wet Bar", "Porch", "Deck", "IndoorFireplace")
+ *     - timeAdjustment / saleOrFinancingConcessions: COMPARABLE_ADJUSTMENT
+ *       list, filter by ComparableAdjustmentType == 'SaleDate' / 'SalesConcessions'
+ *       — same list gross adjustment already sums, just filtered instead of
+ *       summed-all — confirmed both enum values present in the sample
+ *     - roomsBelowGrade: ROOMS/ROOM entries filtered by LevelType starting
+ *       with "BelowGrade", count them — confirmed real entries in the sample
+ *
+ *   REAL xPATH IN THE CSV, NOT YET CONFIRMED WITH NON-NULL DATA IN OUR ONE
+ *   SAMPLE (may be legitimately optional/scenario-dependent — worth checking
+ *   against a second real sample before implementing):
+ *     - roomCountTotal: INTERIOR_ROOM_SUMMARY/TotalRoomCount (CSV-confirmed
+ *       xPath, container not present in this particular scenario)
+ *     - garageCarport: CSV references a VehicleStorage-related container/
+ *       ValuationAnalysisCategoryType, but this sample's subject has no
+ *       populated space-count data (only a boolean defects indicator) —
+ *       couldn't confirm the real field shape from this sample alone
+ *
+ *   HARDER / NOT CLEANLY 1:1 (real xPath exists but requires either tracing
+ *   an xlink RELATIONSHIP graph, or synthesizing from multiple unrelated
+ *   fields — genuinely more design work, not a quick win):
+ *     - dataSource / verificationSource / dataSourceValue / effectiveDateSource:
+ *       DATA_SOURCE is a shared top-level list referenced via
+ *       xlink:arcrole RELATIONSHIP edges (not direct containment) — which
+ *       DATA_SOURCE applies to which fact requires graph-tracing, not a
+ *       nested lookup like everything above
+ *     - functionalUtility / energyEfficientItems: no single dedicated field
+ *       found: functionalUtility has no clear equivalent located yet;
+ *       energyEfficientItems' closest analog is a VALUATION_COMMENTARY
+ *       category (already captured in narrative text) plus scattered
+ *       STRUCTURE_COMPONENT window/HERS-score details — synthesizing a
+ *       short legacy-style value ("Standard"/"None") from those would be a
+ *       judgment call, not an extraction
+ *     - location: legacy 1004's field is a compact code (urban/suburban/
+ *       rural, adjacency); closest real candidate is
+ *       SITE_INFLUENCES/SITE_INFLUENCE/SiteInfluenceType ("Residential" in
+ *       the sample), but that doesn't cleanly capture the legacy field's
+ *       full semantics — partial equivalent at best
+ * ============================================================================ */
+import { XMLParser } from 'fast-xml-parser';
+import { attachCombinedNarrative } from './aiAnalysis.js';
+
+// Elements that repeat in real UAD 3.6 files (confirmed against the sample)
+// must always parse to arrays, even when only one instance is present in a
+// given file — otherwise code that does `.map()`/`.find()` on them breaks
+// the moment a file happens to have exactly one PROPERTY, one PARTY, etc.
+const ALWAYS_ARRAY = new Set([
+  'PROPERTY', 'COMPARABLE', 'COMPARABLE_ADJUSTMENT', 'VALUATION_COMMENTARY',
+  'PARTY', 'ROLE', 'SALES_HISTORY', 'LICENSE', 'DESIGNATION', 'DATA_SOURCE',
+  'PROPERTY_UNIT',
+]);
+
+const parser = new XMLParser({
+  ignoreAttributes: false,
+  attributeNamePrefix: '@_',
+  isArray: (name) => ALWAYS_ARRAY.has(name),
+});
+
+export function parseUadXml(xmlString) {
+  return parser.parse(xmlString);
+}
+
+function arr(x) {
+  if (x == null) return [];
+  return Array.isArray(x) ? x : [x];
+}
+
+function text(x) {
+  // fast-xml-parser gives plain strings/numbers for simple text-only nodes,
+  // but an element with BOTH text content AND an attribute (e.g.
+  // <UnitStandardAboveGradeFinishedAreaMeasure AreaUnitOfMeasureType="SquareFeet">3002</...>)
+  // parses to { '#text': 3002, '@_AreaUnitOfMeasureType': 'SquareFeet' } —
+  // this bit us for real during development (GLA and proximity both use
+  // this shape) — must unwrap '#text' rather than treating any object as
+  // empty, or these fields silently come back blank.
+  if (x == null) return '';
+  if (typeof x === 'object') return '#text' in x ? String(x['#text']) : '';
+  return String(x);
+}
+
+function attr(x, attrName) {
+  if (x && typeof x === 'object' && x['@_' + attrName] != null) return String(x['@_' + attrName]);
+  return '';
+}
+
+// ── Navigate to the two roots everything else hangs off of ────────────────
+// Both paths are constant across every UAD 3.6 file (confirmed in the
+// sample) — a single appraisal message always has exactly one of each
+// container in this chain, so firstOf-style unwrapping (not ALWAYS_ARRAY) is
+// correct here, unlike PROPERTY/PARTY/etc. which genuinely repeat.
+
+function getService(parsed) {
+  const message = parsed.MESSAGE || {};
+  const documentSet = message.DOCUMENT_SETS?.DOCUMENT_SET;
+  const document = documentSet?.DOCUMENTS?.DOCUMENT;
+  const dealSet = document?.DEAL_SETS?.DEAL_SET;
+  const deal = dealSet?.DEALS?.DEAL;
+  return deal?.SERVICES?.SERVICE || {};
+}
+
+function getValuationAnalysis(service) {
+  return service.VALUATION?.VALUATION_RESPONSE?.VALUATION_ANALYSES?.VALUATION_ANALYSIS || {};
+}
+
+// ── PARTY / role filtering (structural difference #5) ──────────────────────
+
+function partyName(party) {
+  if (party.INDIVIDUAL) {
+    const n = party.INDIVIDUAL.NAME || {};
+    return [text(n.FirstName), text(n.MiddleName), text(n.LastName), text(n.SuffixName)]
+      .filter(Boolean).join(' ');
+  }
+  if (party.LEGAL_ENTITY) {
+    return text(party.LEGAL_ENTITY.LEGAL_ENTITY_DETAIL?.FullName);
+  }
+  return '';
+}
+
+// Finds the first PARTY with a ROLE whose PartyRoleType matches roleType.
+// Returns { party, role } or null — never assumes position/count in the
+// PARTY list, always filters by role, per structural difference #5.
+function findPartyByRole(parties, roleType) {
+  for (const party of parties) {
+    for (const role of arr(party.ROLES?.ROLE)) {
+      if (text(role.ROLE_DETAIL?.PartyRoleType) === roleType) return { party, role };
+    }
+  }
+  return null;
+}
+
+function findAllPartiesByRole(parties, roleType) {
+  const results = [];
+  for (const party of parties) {
+    for (const role of arr(party.ROLES?.ROLE)) {
+      if (text(role.ROLE_DETAIL?.PartyRoleType) === roleType) results.push({ party, role });
+    }
+  }
+  return results;
+}
+
+// ── Sale price (structural difference #2) ───────────────────────────────
+
+// A comp's own PROPERTY node can contain multiple SALES_HISTORY entries:
+// the current comparable transaction, AND that property's own prior sale
+// history (confirmed in the sample: comp 1 has both a 460000 "current" entry
+// and a 430000 entry labeled xlink:label="SALES_HISTORY_SalesComp1_PriorSales").
+// Explicitly filter out anything labeled as prior-sales history rather than
+// relying on document order — see uadMapping.test.js for the regression test
+// against this exact real data.
+function findCurrentSalePrice(property) {
+  const histories = arr(property.SALES_HISTORIES?.SALES_HISTORY);
+  const current = histories.find((h) => {
+    const label = text(h['@_xlink:label']);
+    return !label.includes('PriorSales');
+  });
+  return current ? text(current.OwnershipTransferTransactionAmount) : '';
+}
+
+// ── Narrative (structural difference #3) ────────────────────────────────
+
+// Scans every VALUATION_COMMENTARY block regardless of category — same
+// "scan everything" approach otherNarrativeSections already uses for the
+// AI/PDF path (see aiAnalysis.js's prompt rule 6). UAD 3.6 has no field
+// literally called "Neighborhood Description"; coded/demographic language
+// could land in ANY category the appraiser chose to write in, so narrowing
+// to specific categories here would risk silently missing Fair Housing
+// language that the scanner needs to see.
+function extractNarrativeSections(valuationAnalysis) {
+  const commentaries = arr(valuationAnalysis.VALUATION_REPORT?.VALUATION_COMMENTARIES?.VALUATION_COMMENTARY);
+  return commentaries
+    .map((c) => ({
+      sectionTitle: text(c.ValuationAnalysisCategoryType) || 'Commentary',
+      text: text(c.ValuationCommentText),
+    }))
+    .filter((s) => s.text);
+}
+
+// COMPARABLE is in ALWAYS_ARRAY (it's a repeating element in general MISMO,
+// even though every real PROPERTY in our sample has exactly one) — always
+// index [0] rather than accessing it as a bare object, or every field read
+// through it silently comes back empty (bit us for real during development:
+// proximity/netAdjustment/adjustedValue/pricePerSqft/grossAdjustment all
+// read through here).
+function firstComparable(property) {
+  return arr(property.COMPARABLE)[0] || {};
+}
+
+// ── Gross adjustment (structural difference #4) ─────────────────────────
+
+// UAD 3.6 stores the net adjustment total directly (SalePriceNetTotalAdjustmentAmount)
+// but has no equivalent stored gross total — only the individual signed line
+// items. Gross adjustment is, by definition, the sum of the ABSOLUTE VALUE
+// of every adjustment applied to a comp, so it must be computed here rather
+// than read.
+function computeGrossAdjustment(property) {
+  const comparable = firstComparable(property);
+  const adjustments = arr(comparable.COMPARABLE_ADJUSTMENTS?.COMPARABLE_ADJUSTMENT);
+  return adjustments.reduce((sum, a) => {
+    const amt = parseFloat(text(a.ComparableAdjustmentAmount));
+    return sum + (isNaN(amt) ? 0 : Math.abs(amt));
+  }, 0);
+}
+
+// ── Quality/Condition (structural difference #1 — reconciled in scoring.js) ─
+// This module only reads the native interior/exterior split; scoring.js's
+// backfillConditionQualityFields() reconciles it with the legacy single-field
+// shape the AI/PDF path produces, so this module doesn't need to guess at a
+// combined value.
+
+function readConditionQuality(unitDetail, structureDetail) {
+  return {
+    interiorCondition: text(unitDetail?.InteriorConditionRatingCode),
+    interiorQuality: text(unitDetail?.InteriorQualityRatingCode),
+    exteriorCondition: text(structureDetail?.ExteriorConditionRatingCode),
+    exteriorQuality: text(structureDetail?.ExteriorQualityRatingCode),
+  };
+}
+
+// ── Per-PROPERTY extraction (shared shape for subject and each comp) ────
+
+function extractPropertyUnit(property) {
+  const unit = arr(property.IMPROVEMENTS?.IMPROVEMENT?.PROPERTY_UNITS?.PROPERTY_UNIT)[0] || {};
+  return { area: unit.PROPERTY_UNIT_AREA || {}, detail: unit.PROPERTY_UNIT_DETAIL || {} };
+}
+
+function extractStructure(property) {
+  return property.IMPROVEMENTS?.IMPROVEMENT?.STRUCTURE?.STRUCTURE_DETAIL || {};
+}
+
+// ── Coverage-gap closure (2026-07-09) — 13 of the 14 fields identified in
+// the module header's field-coverage investigation. roomsBelowGrade was
+// EXCLUDED despite being listed there as "confirmed real entries in the
+// sample": that finding was based on the SUBJECT's own ROOMS list (17 real
+// entries with real LevelType values) — re-verified per-comp before writing
+// this, and every comp in the sample has exactly ONE sparse ROOM entry with
+// no LevelType at all. Counting below-grade rooms would silently return 0
+// for every comp regardless of their real below-grade area (which IS
+// present — see basementFinished below), which is worse than leaving it
+// blank: a false "no rooms below grade" reads as a real answer, not a
+// missing one. Left blank/TODO — see uadFieldCoverage.test.js.
+
+// Bedroom/bathroom count — real, simple fields on PROPERTY_UNIT_DETAIL
+// (same container InteriorConditionRatingCode/InteriorQualityRatingCode
+// already read). Bathrooms combine full+half into one display value, same
+// convention as legacy 1004 forms ("3.1" style: 3 full, 1 half).
+function bedroomsText(unitDetail) {
+  return text(unitDetail?.BedroomCount);
+}
+function bathroomsText(unitDetail) {
+  const full = text(unitDetail?.FullBathroomCount);
+  const half = text(unitDetail?.HalfBathroomCount);
+  if (!full && !half) return '';
+  return `${full || 0}.${half || 0}`;
+}
+
+// dateOfSale — same SALES_HISTORY container and same PriorSales filtering
+// findCurrentSalePrice already does; sits right next to the amount field.
+function findCurrentSaleDate(property) {
+  const histories = arr(property.SALES_HISTORIES?.SALES_HISTORY);
+  const current = histories.find((h) => !text(h['@_xlink:label']).includes('PriorSales'));
+  return current ? text(current.OwnershipTransferDate) : '';
+}
+
+function extractSite(property) {
+  return property.SITE || {};
+}
+
+function siteSizeText(site) {
+  const val = text(site.SITE_SIZE_LAYOUT?.LotSizeAreaMeasure);
+  if (!val) return '';
+  return `${val} sf`;
+}
+
+function viewText(site) {
+  // SITE_VIEWS can (per the schema) hold more than one SITE_VIEW, though
+  // the sample only ever has one — arr() handles either shape defensively.
+  const view = arr(site.SITE_VIEWS?.SITE_VIEW)[0];
+  if (!view) return '';
+  const type = text(view.ViewType);
+  const range = text(view.ViewRangeType);
+  return [range, type].filter(Boolean).join(' ');
+}
+
+function designStyleText(property) {
+  return text(property.IMPROVEMENTS?.IMPROVEMENT?.STRUCTURE?.ARCHITECTURAL_DESIGN?.ArchitecturalDesignCategoryType);
+}
+
+// HEATING_SYSTEM/COOLING_SYSTEM aren't in ALWAYS_ARRAY (real appraisals with
+// zone heating COULD have more than one, but every instance in our sample
+// has exactly one, parsing to a bare object, not an array) — arr()[0]
+// handles either shape without needing to add them to ALWAYS_ARRAY.
+function heatingCoolingText(property) {
+  const system = property.IMPROVEMENTS?.IMPROVEMENT?.SYSTEM || {};
+  const heating = arr(system.HEATING_SYSTEMS?.HEATING_SYSTEM)[0];
+  const cooling = arr(system.COOLING_SYSTEMS?.COOLING_SYSTEM)[0];
+  const parts = [];
+  if (heating) parts.push(text(heating.HeatingSystemType));
+  if (cooling) parts.push(text(cooling.CoolingSystemType));
+  return parts.filter(Boolean).join('/');
+}
+
+// Packed-style string mirroring the legacy 1004 convention (see
+// pdfValidation-adjacent aiAnalysis.js comments on basementFinished being a
+// "verbatim packed code, e.g. 356sf0sfwo") — finished sqft + unfinished sqft.
+function basementFinishedText(unitArea) {
+  const finished = text(unitArea.UnitStandardBelowGradeFinishedAreaMeasure);
+  const unfinished = text(unitArea.UnitBelowGradeUnfinishedAreaMeasure);
+  if (!finished && !unfinished) return '';
+  return `${finished || 0}sf finished / ${unfinished || 0}sf unfinished`;
+}
+
+// feeSimple/leasehold — one MISMO enum (PropertyEstateType) maps to legacy's
+// two mutually-exclusive fields, same as a real 1004 form only ever having
+// one of its two checkboxes filled in.
+function propertyEstateText(property) {
+  return text(property.PROPERTY_DETAIL?.PropertyEstateType);
+}
+function feeSimpleLeaseholdFields(property) {
+  const estateType = propertyEstateText(property);
+  if (estateType === 'FeeSimple') return { feeSimple: 'Fee Simple', leasehold: '' };
+  if (estateType === 'Leasehold') return { feeSimple: '', leasehold: 'Leasehold' };
+  return { feeSimple: '', leasehold: '' };
+}
+
+// Amenities: a repeating, categorized list (PROPERTY_AMENITY/AMENITY_CATEGORIES/
+// AMENITY_CATEGORY[]/AMENITIES/AMENITY[]/AMENITY_DETAIL/{AmenityType,
+// AmenityTypeOtherDescription}) — nested one level deeper than "just AMENITY",
+// confirmed by direct inspection (an earlier assumption based on a flatter
+// grep match was wrong; verified against the real parsed structure before
+// writing this). Not in ALWAYS_ARRAY — arr() at each level handles it.
+const PORCH_PATIO_DECK_TYPES = new Set(['Porch', 'Patio', 'Deck']);
+
+function extractAmenities(property) {
+  const categories = arr(property.PROPERTY_AMENITY?.AMENITY_CATEGORIES?.AMENITY_CATEGORY);
+  const amenities = [];
+  for (const cat of categories) {
+    for (const a of arr(cat.AMENITIES?.AMENITY)) {
+      const type = text(a.AMENITY_DETAIL?.AmenityType);
+      const otherDesc = text(a.AMENITY_DETAIL?.AmenityTypeOtherDescription);
+      if (type) amenities.push({ type, otherDesc });
+    }
+  }
+  return amenities;
+}
+
+function amenityDerivedFields(property) {
+  const amenities = extractAmenities(property);
+  const hasFireplace = amenities.some((a) => a.type === 'IndoorFireplace' || a.type === 'OutdoorFireplace');
+  const porchPatioDeck = amenities
+    .filter((a) => PORCH_PATIO_DECK_TYPES.has(a.type))
+    .map((a) => a.type);
+  // Anything not Porch/Patio/Deck/Fireplace goes into otherFeatures — same
+  // "catch everything else" role otherFeatures already plays for the AI/PDF
+  // path. "Other" entries use their free-text description; named types
+  // (e.g. "Fence") use the type name itself.
+  const other = amenities
+    .filter((a) => !PORCH_PATIO_DECK_TYPES.has(a.type) && a.type !== 'IndoorFireplace' && a.type !== 'OutdoorFireplace')
+    .map((a) => (a.type === 'Other' ? a.otherDesc : a.type))
+    .filter(Boolean);
+  return {
+    fireplace: hasFireplace ? 'Yes' : '',
+    porchPatioDeck: porchPatioDeck.join(', '),
+    otherFeatures: other.join(', '),
+  };
+}
+
+// timeAdjustment/saleOrFinancingConcessions — same COMPARABLE_ADJUSTMENT list
+// computeGrossAdjustment already sums, filtered by type instead of summed-all.
+// $0 is a real, valid answer here (a comp can genuinely have no concessions
+// or no time adjustment applied) — only missing entirely (no matching
+// ComparableAdjustmentType) maps to blank.
+function findAdjustmentByType(property, adjustmentType) {
+  const comparable = firstComparable(property);
+  const adjustments = arr(comparable.COMPARABLE_ADJUSTMENTS?.COMPARABLE_ADJUSTMENT);
+  const match = adjustments.find((a) => text(a.ComparableAdjustmentType) === adjustmentType);
+  return match ? text(match.ComparableAdjustmentAmount) : '';
+}
+
+// ── Main entry point ─────────────────────────────────────────────────────
+
+/**
+ * mapUadToInternalSchema — the real field mapping. See the module header for
+ * the five structural differences this reconciles, and uadMapping.test.js
+ * for regression coverage against the real sample XML.
+ */
+export function mapUadToInternalSchema(parsedXml) {
+  const service = getService(parsedXml);
+  const valuationAnalysis = getValuationAnalysis(service);
+  const properties = arr(valuationAnalysis.PROPERTIES?.PROPERTY);
+  const parties = arr(service.PARTIES?.PARTY);
+
+  const subjectProperty = properties.find((p) => text(p['@_ValuationUseType']) === 'SubjectProperty');
+  const compProperties = properties.filter((p) => text(p['@_ValuationUseType']) === 'SalesComparable');
+
+  // ── Subject ──
+  const subjAddress = subjectProperty?.ADDRESS || {};
+  const subjUnit = extractPropertyUnit(subjectProperty || {});
+  const subjStructure = extractStructure(subjectProperty || {});
+  const subjRatings = readConditionQuality(subjUnit.detail, subjStructure);
+  const subjSite = extractSite(subjectProperty || {});
+  const subjAmenities = amenityDerivedFields(subjectProperty || {});
+  // Formatted for display ("Fee Simple"/"Leasehold") — matches what
+  // scoring.js's buildSubjectValues reads into the comp-comparable
+  // 'feeSimple' field (subject.propertyRights). 'leasehold' has no subject-
+  // side equivalent in buildSubjectValues (hardcoded '—' regardless of
+  // ingestion path — a pre-existing characteristic, not a UAD-specific
+  // gap), so only feeSimple actually participates in scoring.
+  const subjEstateType = propertyEstateText(subjectProperty || {});
+
+  const appraiserMatch = findPartyByRole(parties, 'Appraiser');
+  const supervisoryMatch = findPartyByRole(parties, 'SupervisoryAppraiser');
+  const lenderMatch = findPartyByRole(parties, 'Lender');
+  const borrowerMatches = findAllPartiesByRole(parties, 'Borrower');
+
+  const reconciliationSummary = valuationAnalysis.VALUATION_REPORT?.VALUATION_RECONCILIATION
+    ?.VALUATION_RECONCILIATION_SUMMARY?.VALUATION_RECONCILIATION_SUMMARY_DETAIL || {};
+
+  const subject = {
+    address: text(subjAddress.AddressLineText),
+    city: text(subjAddress.CityName),
+    state: text(subjAddress.StateCode),
+    zip: text(subjAddress.PostalCode),
+    county: '',
+    legalDescription: '',
+    assessorParcel: '',
+    taxYear: '',
+    taxes: '',
+    propertyRights: subjEstateType === 'FeeSimple' ? 'Fee Simple' : (subjEstateType === 'Leasehold' ? 'Leasehold' : ''),
+    assignmentType: '',
+    lender: lenderMatch ? partyName(lenderMatch.party) : '',
+    borrower: borrowerMatches.map((m) => partyName(m.party)).filter(Boolean).join(' & '),
+  };
+
+  const siteAndImprovements = {
+    lotSize: siteSizeText(subjSite),
+    zoning: '',
+    utilities: '',
+    yearBuilt: '',
+    actualAge: '',
+    effectiveAge: '',
+    grossLivingArea: text(subjUnit.area.UnitStandardAboveGradeFinishedAreaMeasure),
+    bedrooms: bedroomsText(subjUnit.detail),
+    bathrooms: bathroomsText(subjUnit.detail),
+    basement: basementFinishedText(subjUnit.area),
+    garage: '',
+    roomCountTotal: '',
+    // roomsBelowGrade deliberately left blank — see the comment on the
+    // coverage-gap-closure section above for why (unreliable for comps).
+    roomsBelowGrade: '',
+    functionalUtility: '',
+    heatingCooling: heatingCoolingText(subjectProperty || {}),
+    energyEfficientItems: '',
+    porchPatioDeck: subjAmenities.porchPatioDeck,
+    fireplace: subjAmenities.fireplace,
+    otherFeatures: subjAmenities.otherFeatures,
+    // view/designStyle are real, extractable comp-level data (see the comp
+    // mapping below) but buildSubjectValues in scoring.js hardcodes the
+    // subject side of BOTH to '—' regardless of ingestion path — not a
+    // UAD-specific gap, the AI/PDF extraction schema has no siteAndImprovements
+    // equivalent for either. Included here anyway for Compare Homes UI
+    // display completeness; neither will affect scoring until that's
+    // addressed separately.
+    view: viewText(subjSite),
+    designStyle: designStyleText(subjectProperty || {}),
+    ...subjRatings, // interiorCondition/exteriorCondition/interiorQuality/exteriorQuality
+  };
+
+  // ── Comps ──
+  const comps = compProperties.map((property, i) => {
+    const address = property.ADDRESS || {};
+    const unit = extractPropertyUnit(property);
+    const structure = extractStructure(property);
+    const ratings = readConditionQuality(unit.detail, structure);
+    const detail = firstComparable(property).COMPARABLE_DETAIL || {};
+    const grossAdjustment = computeGrossAdjustment(property);
+    const salePrice = findCurrentSalePrice(property);
+    const netAdjustment = text(detail.SalePriceNetTotalAdjustmentAmount);
+    const salePriceNum = parseFloat(salePrice);
+    const netAdjustmentNum = parseFloat(netAdjustment);
+    const compSite = extractSite(property);
+    const compAmenities = amenityDerivedFields(property);
+    const compEstate = feeSimpleLeaseholdFields(property);
+
+    return {
+      compNumber: i + 1,
+      page: '',
+      address: text(address.AddressLineText),
+      proximity: text(detail.ProximityToSubjectDistanceLinearMeasure)
+        ? `${text(detail.ProximityToSubjectDistanceLinearMeasure)} ${attr(detail.ProximityToSubjectDistanceLinearMeasure, 'LinearUnitOfMeasureType') || 'miles'}`
+        : '',
+      salePrice,
+      grossLivingArea: text(unit.area.UnitStandardAboveGradeFinishedAreaMeasure),
+      actualAge: '',
+      dataSource: '',
+      verificationSource: '',
+      // $0 is a real, valid answer (see findAdjustmentByType's comment) —
+      // not the same as "unknown/blank".
+      saleOrFinancingConcessions: findAdjustmentByType(property, 'SalesConcessions'),
+      dateOfSale: findCurrentSaleDate(property),
+      timeAdjustment: findAdjustmentByType(property, 'SaleDate'),
+      location: '',
+      leasehold: compEstate.leasehold,
+      feeSimple: compEstate.feeSimple,
+      site: siteSizeText(compSite),
+      view: viewText(compSite),
+      designStyle: designStyleText(property),
+      roomCountTotal: '',
+      aboveGradeBedrooms: bedroomsText(unit.detail),
+      aboveGradeBaths: bathroomsText(unit.detail),
+      basementFinished: basementFinishedText(unit.area),
+      // roomsBelowGrade deliberately left blank for comps — see the comment
+      // on the coverage-gap-closure section above.
+      roomsBelowGrade: '',
+      functionalUtility: '',
+      heatingCooling: heatingCoolingText(property),
+      energyEfficientItems: '',
+      garageCarport: '',
+      porchPatioDeck: compAmenities.porchPatioDeck,
+      fireplace: compAmenities.fireplace,
+      otherFeatures: compAmenities.otherFeatures,
+      pricePerSqft: text(detail.PricePerTotalStandardAboveGradeFinishedAreaAmount),
+      // Sign convention matches aiAnalysis.js's prompt (rule 4): the amount
+      // reflects the direction of the adjustment applied to the comp.
+      netAdjustment,
+      netAdjustmentPct: (!isNaN(salePriceNum) && salePriceNum > 0 && !isNaN(netAdjustmentNum))
+        ? `${((netAdjustmentNum / salePriceNum) * 100).toFixed(1)}%` : '',
+      grossAdjustmentPct: (!isNaN(salePriceNum) && salePriceNum > 0)
+        ? `${((grossAdjustment / salePriceNum) * 100).toFixed(1)}%` : '',
+      adjustedValue: text(detail.AdjustedSalesPriceAmount),
+      dataSourceValue: '',
+      effectiveDateSource: '',
+      ...ratings, // interiorCondition/exteriorCondition/interiorQuality/exteriorQuality
+    };
+  });
+
+  const parsed = {
+    subject,
+    marketConditions: {
+      neighborhoodName: '', builtUp: '', growth: '', propertyValues: '',
+      demandSupply: '', marketingTime: '', priceRangeLow: '', priceRangeHigh: '',
+      predominantPrice: '',
+    },
+    siteAndImprovements,
+    salesComparison: {
+      // VALUATION_RECONCILIATION_SUMMARY_DETAIL/OpinionOfValueAmount — confirmed
+      // in the real sample (491000), CSV report location "1.001: Summary -
+      // Opinion of Market Value" / "26.007: Reconciliation - Appraisal Summary".
+      appraisedValue: text(reconciliationSummary.OpinionOfValueAmount),
+      comps,
+      netAdjustmentRange: '',
+      grossAdjustmentRange: '',
+    },
+    appraiser: {
+      name: appraiserMatch ? partyName(appraiserMatch.party) : '',
+      license: appraiserMatch ? text(appraiserMatch.role.LICENSES?.LICENSE?.[0]?.LICENSE_DETAIL?.LicenseIdentifier) : '',
+      company: appraiserMatch ? text(appraiserMatch.role.APPRAISER?.APPRAISER_DETAIL?.AppraiserCompanyName) : '',
+      effectiveDate: text(reconciliationSummary.AppraisalReportEffectiveDate),
+      supervisoryAppraiser: supervisoryMatch ? partyName(supervisoryMatch.party) : '',
+    },
+    flags: [],
+    narrativeTexts: {
+      neighborhoodDescription: '',
+      marketConditionsCommentary: '',
+      improvementsComments: '',
+      reconciliationComments: '',
+      additionalComments: '',
+      otherNarrativeSections: extractNarrativeSections(valuationAnalysis),
+    },
+    biasAnalysis: { riskLevel: 'none', findings: [], summary: 'Fair Housing analysis is performed by the deterministic scoring engine. See flags array for results.' },
+    qualityScore: 0,
+    qualitySummary: '',
+    recommendation: 'review',
+  };
+
+  return attachCombinedNarrative(parsed);
+}

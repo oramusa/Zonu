@@ -1,12 +1,27 @@
 import { Router } from 'express';
 import {
   listUserHistory, listSharedHistory, listByBiasRiskLevel, setShared, setFavorite, deleteAnalysis,
-  addRecipient, removeRecipient, listRecipients, listReceivedShares,
+  addRecipient, removeRecipient, listRecipients, listReceivedShares, getAnalysis,
 } from '../db.js';
-import { requireAuth } from '../auth.js';
+import { requireAuth, signPrintToken } from '../auth.js';
+import { renderAnalysisPdf } from '../reportExport.js';
 
 export const historyRouter = Router();
 historyRouter.use(requireAuth);
+
+// A stuck Puppeteer render shouldn't hang this request forever — same
+// category of fix as the Anthropic client's explicit timeout in
+// aiAnalysis.js. This wraps the whole render call, on top of (not instead
+// of) reportExport.js's own internal page.goto/page.pdf timeouts, as
+// defense in depth against a hang that slips past those.
+const EXPORT_TIMEOUT_MS = 45 * 1000;
+function withTimeout(promise, ms, message) {
+  let timer;
+  const timeout = new Promise((_, reject) => {
+    timer = setTimeout(() => reject(new Error(message)), ms);
+  });
+  return Promise.race([promise, timeout]).finally(() => clearTimeout(timer));
+}
 
 historyRouter.get('/history', async (req, res) => {
   const userId = req.user.id;
@@ -89,4 +104,28 @@ historyRouter.delete('/history/:id/recipients/:email', async (req, res) => {
 historyRouter.get('/history/shared-with-me', async (req, res) => {
   const rows = await listReceivedShares(req.user.email);
   res.json(rows);
+});
+
+// POST /api/history/:id/export — generate a PDF of this report via Puppeteer.
+// Ownership check follows the same pattern as GET /api/analyze/:id.
+historyRouter.post('/history/:id/export', async (req, res) => {
+  try {
+    const row = await getAnalysis(req.params.id);
+    if (!row) return res.status(404).json({ error: 'Not found' });
+    if (row.user_id !== req.user.id) return res.status(403).json({ error: 'Not your analysis' });
+    if (row.status !== 'done') return res.status(400).json({ error: 'This analysis has not finished processing yet.' });
+
+    const printToken = signPrintToken(row.id);
+    const pdfBuffer = await withTimeout(
+      renderAnalysisPdf(row.id, printToken),
+      EXPORT_TIMEOUT_MS,
+      'Report generation timed out. Please try again.'
+    );
+
+    res.set('Content-Type', 'application/pdf');
+    res.set('Content-Disposition', `attachment; filename="appraisal-report-${row.id}.pdf"`);
+    res.send(pdfBuffer);
+  } catch (err) {
+    res.status(500).json({ error: err.message || 'Could not generate report.' });
+  }
 });

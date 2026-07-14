@@ -1,0 +1,125 @@
+/* ============================================================================
+ * backend/src/uadIngestion.js
+ *
+ * UAD 3.6 delivery ZIP ingestion. A UAD 3.6 delivery is a ZIP (spec'd up to
+ * 60MB) containing:
+ *   - one XML data file (the structured appraisal data, MISMO v3.6-based)
+ *   - one human-readable PDF (the rendered form, for display/records —
+ *     NOT what we parse; the XML is the source of truth)
+ *   - an images folder (separate JPEGs referenced by the PDF/XML)
+ *
+ * This module extracts the ZIP, locates those three pieces, and (via
+ * uadMapping.js) maps the XML into the same internal schema aiAnalysis.js
+ * produces for the PDF/AI path — verified against a real sample (Appendix
+ * D-1) and the official field-mapping guide (Appendix G-1), see
+ * backend/test/fixtures/uad36/ and uadMapping.test.js.
+ *
+ * The mapped `normalized` output flows through the exact same downstream
+ * pipeline as the AI path, unchanged (computeScore -> buildBiasAnalysis ->
+ * saveResult) — wired up in routes/uad.js, run synchronously (no BullMQ
+ * queue — mapping is fast, in-process, deterministic work, unlike the PDF
+ * path's AI call; see routes/uad.js's module comment for the full tradeoff).
+ * ============================================================================ */
+import fs from 'fs';
+import path from 'path';
+import { extractZipBuffer } from './zipExtract.js';
+import { parseUadXml, mapUadToInternalSchema } from './uadMapping.js';
+
+const IMAGE_EXTENSIONS = new Set(['.jpg', '.jpeg', '.png']);
+
+// Recursively walks the extracted ZIP contents, sorting files into the three
+// categories we care about. Mirrors routes/bulk.js's findPdfsRecursive —
+// same reasoning: zip tools often nest everything inside a subfolder rather
+// than putting files at the top level, and __MACOSX/dotfiles are Finder/zip
+// metadata junk to skip, not real content.
+function walkExtractedFiles(dir) {
+  const xmlPaths = [];
+  const pdfPaths = [];
+  const imagePaths = [];
+
+  function walk(currentDir) {
+    const entries = fs.readdirSync(currentDir, { withFileTypes: true });
+    for (const entry of entries) {
+      if (entry.name.startsWith('.') || entry.name === '__MACOSX') continue;
+      const fullPath = path.join(currentDir, entry.name);
+      if (entry.isDirectory()) {
+        walk(fullPath);
+        continue;
+      }
+      const ext = path.extname(entry.name).toLowerCase();
+      if (ext === '.xml') xmlPaths.push(fullPath);
+      else if (ext === '.pdf') pdfPaths.push(fullPath);
+      else if (IMAGE_EXTENSIONS.has(ext)) imagePaths.push(fullPath);
+    }
+  }
+  walk(dir);
+  return { xmlPaths, pdfPaths, imagePaths };
+}
+
+/**
+ * ingestUadZip — extracts a UAD 3.6 delivery ZIP, locates its XML data
+ * file, human-readable PDF, and image files, and maps the XML into the
+ * internal schema (see uadMapping.js). `normalized` is null if no XML was
+ * found or mapping threw (reported via `warnings` instead of throwing, so
+ * a malformed/unexpected file doesn't crash the whole request).
+ *
+ * @param {Buffer} buffer - the raw ZIP file contents.
+ * @param {string} extractDir - directory to extract into (caller creates
+ *   and is responsible for cleaning up — this function only writes into it,
+ *   matching routes/bulk.js's pattern of cleanup happening at the route
+ *   level after the response is built, not inside the extraction helper).
+ * @returns {Promise<{
+ *   extractDir: string,
+ *   xmlPath: string|null,
+ *   xmlContent: string|null,
+ *   pdfPath: string|null,
+ *   imagePaths: string[],
+ *   normalized: object|null,
+ *   warnings: string[],
+ * }>}
+ *
+ * NOTE on memory: this takes a Buffer (matching the shape of a memory-storage
+ * multer upload) rather than streaming directly from a file path on disk. For
+ * a 60-100MB ZIP that's a real memory cost — routes/bulk.js's equivalent
+ * avoids this by streaming from `req.file.path` (disk storage) straight into
+ * unzipper. If/when this route sees real production volume, switching this
+ * function to accept a file path instead of a Buffer (and having the route
+ * pass `req.file.path` directly) would match that more memory-efficient
+ * pattern. Left as a buffer for now since this is scaffolding, not yet
+ * wired into any high-volume path.
+ */
+export async function ingestUadZip(buffer, extractDir) {
+  const warnings = [];
+
+  // extractZipBuffer, not unzipper.Extract directly — see zipExtract.js for
+  // the silent >16-file truncation bug found and fixed there. A real UAD
+  // delivery ZIP's images folder commonly has 20-40+ photos, so this bug
+  // was live here too, not just in routes/bulk.js.
+  await extractZipBuffer(buffer, extractDir);
+
+  const { xmlPaths, pdfPaths, imagePaths } = walkExtractedFiles(extractDir);
+
+  if (xmlPaths.length === 0) warnings.push('No XML file found in the ZIP — this may not be a valid UAD 3.6 delivery.');
+  if (xmlPaths.length > 1) warnings.push(`Found ${xmlPaths.length} XML files — expected exactly 1. Using the first: ${xmlPaths[0]}`);
+  if (pdfPaths.length === 0) warnings.push('No human-readable PDF found in the ZIP.');
+  if (pdfPaths.length > 1) warnings.push(`Found ${pdfPaths.length} PDF files — expected exactly 1. Using the first: ${pdfPaths[0]}`);
+
+  const xmlPath = xmlPaths[0] || null;
+  const pdfPath = pdfPaths[0] || null;
+  const xmlContent = xmlPath ? fs.readFileSync(xmlPath, 'utf8') : null;
+
+  // Field mapping — see uadMapping.js for the real logic (verified against
+  // backend/test/fixtures/uad36/SF1_Appraisal_v1.4.xml and Appendix G-1) and
+  // uadMapping.test.js for regression coverage.
+  let normalized = null;
+  if (xmlContent) {
+    try {
+      const parsedXml = parseUadXml(xmlContent);
+      normalized = mapUadToInternalSchema(parsedXml);
+    } catch (err) {
+      warnings.push(`Could not map XML to internal schema: ${err.message}`);
+    }
+  }
+
+  return { extractDir, xmlPath, xmlContent, pdfPath, imagePaths, normalized, warnings };
+}

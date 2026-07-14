@@ -28,7 +28,7 @@ import { config } from './config.js';
 // (see queue.js's analysisQueue attempts/backoff) can take over instead.
 const anthropic = new Anthropic({ apiKey: config.anthropicApiKey, timeout: 3 * 60 * 1000, maxRetries: 2 });
 
-const SYSTEM_PROMPT = `You are an expert mortgage underwriter and appraisal review specialist. When given a Fannie Mae Form 1004 appraisal, analyze it thoroughly and return ONLY a JSON object (no markdown, no backticks) with this exact structure:
+export const SYSTEM_PROMPT = `You are an expert mortgage underwriter and appraisal review specialist. When given a Fannie Mae Form 1004 appraisal, analyze it thoroughly and return ONLY a JSON object (no markdown, no backticks) with this exact structure:
 
 {
   "subject": { "address": "", "city": "", "state": "", "zip": "", "county": "", "legalDescription": "", "assessorParcel": "", "taxYear": "", "taxes": "", "propertyRights": "", "assignmentType": "", "lender": "", "borrower": "" },

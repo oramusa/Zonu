@@ -8,6 +8,10 @@ export const config = {
   // Cap on simultaneous in-flight AI provider calls. Tune based on your rate limits / cost tolerance.
   queueConcurrency: parseInt(process.env.QUEUE_CONCURRENCY || '10', 10),
   maxFileSizeMb: 15,
+  // UAD 3.6 delivery ZIPs (XML + human-readable PDF + images folder) are
+  // spec'd up to 60MB (see CLAUDE.md's UAD 3.6 reference notes) — capped
+  // well above that for headroom, same reasoning as bulk.js's 2GB ceiling.
+  maxUadZipSizeMb: 100,
   jwtSecret: process.env.JWT_SECRET, // REQUIRED in production — generate with `openssl rand -hex 32`
   jwtExpiresIn: process.env.JWT_EXPIRES_IN || '7d',
   bcryptRounds: 12,
