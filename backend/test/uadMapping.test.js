@@ -1,0 +1,225 @@
+/* ============================================================================
+ * backend/test/uadMapping.test.js
+ *
+ * Regression tests for UAD 3.6 XML -> internal schema mapping, verified
+ * against the real sample fixture (backend/test/fixtures/uad36/
+ * SF1_Appraisal_v1.4.xml) — every assertion here reflects a value read
+ * directly out of that real file, not a guessed/synthetic expectation.
+ *
+ * Run: node --test  (from backend/)
+ * ============================================================================ */
+
+import { test, describe } from 'node:test';
+import assert from 'node:assert/strict';
+import fs from 'fs';
+import path from 'path';
+import { fileURLToPath } from 'url';
+import { parseUadXml, mapUadToInternalSchema } from '../src/uadMapping.js';
+import { computeScore } from '../src/scoring.js';
+
+const __dirname = path.dirname(fileURLToPath(import.meta.url));
+const FIXTURE_PATH = path.join(__dirname, 'fixtures', 'uad36', 'SF1_Appraisal_v1.4.xml');
+const xmlText = fs.readFileSync(FIXTURE_PATH, 'utf8');
+
+// Parse once and reuse — parsing is pure/side-effect-free, and re-parsing a
+// 148KB real file in every single test would slow the suite for no reason.
+const parsedXml = parseUadXml(xmlText);
+const result = mapUadToInternalSchema(parsedXml);
+
+describe('mapUadToInternalSchema — subject core fields', () => {
+  test('subject address/city/state/zip', () => {
+    assert.equal(result.subject.address, '123 Falling Tree Ct');
+    assert.equal(result.subject.city, 'Treeville');
+    assert.equal(result.subject.state, 'VA');
+    assert.equal(result.subject.zip, '12345');
+  });
+
+  test('appraised value (OpinionOfValueAmount)', () => {
+    assert.equal(result.salesComparison.appraisedValue, '491000');
+  });
+
+  test('subject GLA reads through the text+attribute element shape correctly', () => {
+    // Regression test for: UnitStandardAboveGradeFinishedAreaMeasure has both
+    // text content AND an AreaUnitOfMeasureType attribute, which fast-xml-parser
+    // collapses to { '#text': 3002, '@_AreaUnitOfMeasureType': 'SquareFeet' } —
+    // this silently returned '' before text() was fixed to unwrap '#text'.
+    assert.equal(result.siteAndImprovements.grossLivingArea, '3002');
+  });
+
+  test('lender and borrower names, resolved via PARTY role filtering', () => {
+    assert.equal(result.subject.lender, 'DEF Bank');
+    assert.equal(result.subject.borrower, 'Betty Borrower & Bob Borrower');
+  });
+});
+
+describe('mapUadToInternalSchema — condition/quality interior/exterior split', () => {
+  test('subject interior and exterior condition/quality', () => {
+    assert.equal(result.siteAndImprovements.interiorCondition, 'C4');
+    assert.equal(result.siteAndImprovements.exteriorCondition, 'C4');
+    assert.equal(result.siteAndImprovements.interiorQuality, 'Q4');
+    assert.equal(result.siteAndImprovements.exteriorQuality, 'Q4');
+  });
+
+  test('comps carry the same four fields, not a single collapsed value', () => {
+    for (const comp of result.salesComparison.comps) {
+      assert.ok('interiorCondition' in comp);
+      assert.ok('exteriorCondition' in comp);
+      assert.ok('interiorQuality' in comp);
+      assert.ok('exteriorQuality' in comp);
+    }
+  });
+});
+
+describe('mapUadToInternalSchema — sale price / SALES_HISTORY filtering', () => {
+  // THE regression test for the real gotcha found during reconnaissance:
+  // comp 1's PROPERTY has TWO SALES_HISTORY entries — the current comparable
+  // transaction (460000, no special label) and that property's OWN prior
+  // sale (430000, xlink:label="SALES_HISTORY_SalesComp1_PriorSales"). Taking
+  // the first SALES_HISTORY in document order happens to work here by luck,
+  // but findCurrentSalePrice explicitly filters out anything labeled
+  // "PriorSales" instead of relying on order — this test would catch a
+  // regression to order-based logic if the fixture's order ever changed.
+  test('comp 1 sale price is the current transaction (460000), not its own prior sale (430000)', () => {
+    assert.equal(result.salesComparison.comps[0].salePrice, '460000');
+  });
+
+  test('all three comps resolve to their real, distinct current sale prices', () => {
+    assert.deepEqual(
+      result.salesComparison.comps.map((c) => c.salePrice),
+      ['460000', '450000', '520000']
+    );
+  });
+});
+
+describe('mapUadToInternalSchema — narrative concatenation', () => {
+  test('every VALUATION_COMMENTARY block is captured regardless of category', () => {
+    // The real sample has exactly 8 commentary blocks across 8 different
+    // ValuationAnalysisCategoryType values (Market, SalesContract,
+    // SubjectListing, HighestAndBestUse, OverallQualityAndCondition,
+    // SubjectPriorSalesAndTransferHistory, ComparablesPriorSalesAndTransferHistory,
+    // EnergyEfficientAndGreenFeatures) — none of them literally "Neighborhood",
+    // confirming UAD 3.6 has no single dedicated neighborhood-description
+    // field the way the legacy 1004 form did.
+    assert.equal(result.narrativeTexts.otherNarrativeSections.length, 8);
+  });
+
+  test('a real commentary block is captured with its actual text', () => {
+    const market = result.narrativeTexts.otherNarrativeSections.find((s) => s.sectionTitle === 'Market');
+    assert.ok(market);
+    assert.match(market.text, /Despite lack of supply/);
+  });
+
+  test('allNarrativesCombined is populated for the Fair Housing scanner to read', () => {
+    assert.ok(result.narrativeTexts.allNarrativesCombined.length > 500);
+  });
+});
+
+describe('mapUadToInternalSchema — computed gross adjustment', () => {
+  // Regression test for: UAD 3.6 has no stored gross-adjustment-total field
+  // (only SalePriceNetTotalAdjustmentAmount) — gross must be computed as
+  // sum(abs(ComparableAdjustmentAmount)) across that comp's line items.
+  test('comp net adjustment is read directly from the stored field', () => {
+    assert.deepEqual(
+      result.salesComparison.comps.map((c) => c.netAdjustment),
+      ['30760', '40540', '14400']
+    );
+  });
+
+  test('comp gross adjustment percentage is computed, not read, and is a real nonzero value', () => {
+    const grossPcts = result.salesComparison.comps.map((c) => c.grossAdjustmentPct);
+    for (const pct of grossPcts) {
+      assert.notEqual(pct, '');
+      assert.notEqual(pct, '0.0%');
+    }
+  });
+
+  test('comp 1 adjusted value matches the stored AdjustedSalesPriceAmount', () => {
+    assert.equal(result.salesComparison.comps[0].adjustedValue, '490760');
+  });
+});
+
+describe('mapUadToInternalSchema — appraiser via PARTY role filtering', () => {
+  test('appraiser name, license, and company resolve correctly, not by list position', () => {
+    // The PARTIES list in the real sample has 7 entries in this order: Lender,
+    // ManagementCompany, Appraiser, trainee, Borrower, Borrower, ... — the
+    // appraiser is NOT first, so this only passes if role filtering actually
+    // works rather than assuming a fixed position.
+    assert.equal(result.appraiser.name, 'Agatha Appraiser');
+    assert.equal(result.appraiser.license, 'XYZ12345');
+    assert.equal(result.appraiser.company, 'ABC Appraisal Co.');
+  });
+});
+
+describe('mapUadToInternalSchema — coverage-gap closure (2026-07-09, 14 -> 13 of 14 fields)', () => {
+  test('subject simple-lookup fields', () => {
+    assert.equal(result.siteAndImprovements.bedrooms, '5');
+    assert.equal(result.siteAndImprovements.bathrooms, '3.1'); // 3 full, 1 half
+    assert.equal(result.siteAndImprovements.lotSize, '14950 sf');
+    assert.equal(result.siteAndImprovements.heatingCooling, 'ForcedWarmAir/Centralized');
+    assert.equal(result.siteAndImprovements.basement, '1300sf finished / 230sf unfinished');
+    assert.equal(result.subject.propertyRights, 'Fee Simple');
+  });
+
+  test('subject amenity-derived fields (list-filtering)', () => {
+    assert.equal(result.siteAndImprovements.porchPatioDeck, 'Deck, Porch');
+    assert.equal(result.siteAndImprovements.fireplace, 'Yes');
+    assert.equal(result.siteAndImprovements.otherFeatures, 'Fence, Media Room, Wet Bar');
+  });
+
+  test('comp 1 simple-lookup fields', () => {
+    const c1 = result.salesComparison.comps[0];
+    assert.equal(c1.aboveGradeBedrooms, '4');
+    assert.equal(c1.aboveGradeBaths, '2.1'); // 2 full, 1 half
+    assert.equal(c1.site, '17886 sf');
+    assert.equal(c1.designStyle, 'Colonial');
+    assert.equal(c1.heatingCooling, 'ForcedWarmAir/Centralized');
+    assert.equal(c1.basementFinished, '0sf finished / 1624sf unfinished');
+    assert.equal(c1.feeSimple, 'Fee Simple');
+    assert.equal(c1.leasehold, ''); // mutually exclusive with feeSimple
+    // Same PriorSales-filtered SALES_HISTORY entry salePrice already uses.
+    assert.equal(c1.dateOfSale, '2019-08-17');
+  });
+
+  test('comp 1 list-filtered adjustment fields — $0 is a real value, not missing data', () => {
+    const c1 = result.salesComparison.comps[0];
+    assert.equal(c1.saleOrFinancingConcessions, '0');
+    assert.equal(c1.timeAdjustment, '0');
+  });
+
+  test('amenity filtering produces genuinely different real values across different comps', () => {
+    // Regression test for: verifying this ONLY against comp 1 risked masking
+    // a bug where the filtering logic just happened to always return the
+    // same (possibly wrong) thing — comp 3 has real, distinct amenity data
+    // ("IngroundPool", not present on comps 1/2) confirming the AMENITY_CATEGORY
+    // list-filtering genuinely varies per comp rather than being coincidentally
+    // static.
+    const comps = result.salesComparison.comps;
+    assert.equal(comps[0].otherFeatures, '');
+    assert.equal(comps[1].otherFeatures, '');
+    assert.equal(comps[2].otherFeatures, 'IngroundPool');
+  });
+
+  test('roomsBelowGrade is deliberately still blank — comp ROOMS data is too sparse to count reliably', () => {
+    // See uadMapping.js's coverage-gap-closure comment: every comp in the
+    // real sample has exactly one ROOM entry with no LevelType at all,
+    // unlike the subject's 17 real, level-tagged entries. Counting would
+    // silently return 0 for every comp regardless of real below-grade area.
+    for (const comp of result.salesComparison.comps) {
+      assert.equal(comp.roomsBelowGrade, '');
+    }
+  });
+});
+
+describe('mapUadToInternalSchema -> computeScore integration', () => {
+  test('the mapped result flows through computeScore without throwing', () => {
+    assert.doesNotThrow(() => computeScore(result));
+  });
+
+  test('computeScore produces a real score, not the noUsableData 100/reject fallback', () => {
+    const sd = computeScore(result);
+    assert.notEqual(sd.recommendation, undefined);
+    // With 3 real comps and a real appraised value, this must NOT hit the
+    // insufficient-data guard (which only fires on 0 comps / missing value).
+    assert.ok(!sd.flags.some((f) => f.fieldKey === 'insufficientData'));
+  });
+});

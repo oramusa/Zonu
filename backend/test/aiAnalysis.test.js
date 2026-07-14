@@ -12,7 +12,7 @@
 
 import { test, describe } from 'node:test';
 import assert from 'node:assert/strict';
-import { parseModelJson, attachCombinedNarrative } from '../src/aiAnalysis.js';
+import { parseModelJson, attachCombinedNarrative, SYSTEM_PROMPT } from '../src/aiAnalysis.js';
 
 describe('parseModelJson — happy path', () => {
   test('parses clean JSON as-is', () => {
@@ -68,6 +68,53 @@ describe('parseModelJson — truncation repair', () => {
       () => parseModelJson(garbage),
       (err) => err.message.includes('could not be parsed as JSON') && err.message.includes('Raw output length'),
     );
+  });
+});
+
+describe('parseModelJson — net adjustment sign/polarity preservation', () => {
+  // Regression coverage for: the SYSTEM_PROMPT calls a dropped negative sign
+  // on netAdjustment "a serious extraction error" (rule 4), implying it was
+  // observed as a real failure historically. The model call itself can't be
+  // unit tested, but the JSON parsing/repair layer around it can — these
+  // tests lock in that JSON.parse and the truncation-repair heuristic never
+  // touch string content (only structural braces/quotes), so neither could
+  // be the source of a dropped sign, now or after future changes to either.
+
+  test('a negative netAdjustment string survives clean JSON parsing intact', () => {
+    const text = JSON.stringify({
+      salesComparison: { comps: [{ compNumber: 1, netAdjustment: '-6900', netAdjustmentPct: '-6.9%' }] },
+    });
+    const result = parseModelJson(text);
+    assert.equal(result.salesComparison.comps[0].netAdjustment, '-6900');
+    assert.equal(result.salesComparison.comps[0].netAdjustmentPct, '-6.9%');
+  });
+
+  test('a negative netAdjustment on an earlier, complete comp survives truncation-repair of a later comp', () => {
+    // Comp 1 is fully written out (including its sign); comp 2 is cut off
+    // mid-field, forcing the repair heuristic to close quotes/braces. Comp
+    // 1's already-complete sign must not be touched by that repair.
+    const truncated = '{"salesComparison": {"comps": [' +
+      '{"compNumber": 1, "netAdjustment": "-6900", "netAdjustmentPct": "-6.9%"}, ' +
+      '{"compNumber": 2, "netAdjustment": "-320';
+    const result = parseModelJson(truncated);
+    assert.equal(result.salesComparison.comps[0].netAdjustment, '-6900');
+    assert.equal(result.salesComparison.comps[0].netAdjustmentPct, '-6.9%');
+    // Comp 2's own (also negative) value, cut mid-string, should still at
+    // least retain the sign character it had already emitted before the cut.
+    assert.equal(result.salesComparison.comps[1].netAdjustment, '-320');
+  });
+});
+
+describe('SYSTEM_PROMPT — sign-preservation instruction tripwire', () => {
+  // Not a behavioral test — a cheap guard against someone editing the prompt
+  // and accidentally dropping the explicit sign-preservation instruction,
+  // which is load-bearing (the prompt itself calls a dropped sign "a serious
+  // extraction error"). If this fails, the instruction was removed/reworded;
+  // go verify SYSTEM_PROMPT in aiAnalysis.js still tells the model to
+  // preserve the +/- polarity on net/gross adjustment values.
+  test('prompt still instructs the model to preserve adjustment sign/polarity', () => {
+    assert.match(SYSTEM_PROMPT, /SIGN\/POLARITY/i);
+    assert.match(SYSTEM_PROMPT, /preserve this sign/i);
   });
 });
 

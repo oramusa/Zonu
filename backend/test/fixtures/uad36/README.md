@@ -1,0 +1,27 @@
+# UAD 3.6 reference fixtures
+
+- `SF1_Appraisal_v1.4.xml` — Fannie Mae/Freddie Mac's official public sample
+  UAD 3.6 appraisal XML (from Appendix D-1: URAR Sample Use Cases and XML
+  Files). Synthetic/example data for implementers, not real customer data —
+  safe to commit, unlike `backend/validation/fixtures/` (which holds real
+  customer PDFs and is gitignored for that reason).
+- `Condo1_Appraisal_v1.4.xml`, `Coop1_Appraisal_v1.4.xml`,
+  `MH1_Appraisal_v1.4.xml` — the same Appendix D-1 sample set's condo,
+  co-op, and manufactured-home scenarios. Added 2026-07-13 while
+  investigating property-type-specific gaps (Condo1 has a real mapping bug —
+  see `uadMapping.js`'s `getService` comment; Coop1/MH1 map correctly).
+- `bulk_uad_subzips.zip` — a "ZIP of UAD 3.6 ZIPs" built from the four XML
+  files above (each re-zipped alone, matching a real UAD delivery ZIP's
+  shape minus the PDF/images, which aren't needed for mapping). Used by
+  `backend/test/bulkUadSubZips.test.js` and for manual Bulk Upload UI
+  verification of the "ZIP containing multiple UAD 3.6 ZIPs" feature.
+- `cross_reference_guide.csv` — the "Cross Ref Guide (Clean) 1.4" sheet from
+  Appendix G-1 (Redesign to Legacy UAD Cross Reference Guide), converted from
+  the original `.xlsx` for easier grep/parsing. Ground truth for MISMO
+  xPaths, parent containers, data point names, and legacy 1004 field mapping.
+
+Used by `backend/src/uadMapping.js` and its tests
+(`backend/test/uadMapping.test.js`) to verify XML→internal-schema field
+mapping against real xPaths rather than guessed ones.
+
+Source: https://singlefamily.fanniemae.com/delivering/uniform-mortgage-data-program/uniform-appraisal-dataset

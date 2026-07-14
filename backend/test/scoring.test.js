@@ -11,7 +11,7 @@
 
 import { test, describe } from 'node:test';
 import assert from 'node:assert/strict';
-import { computeScore, recFromScore, scanFairHousingLanguage, diffLevel, buildBiasAnalysis } from '../src/scoring.js';
+import { computeScore, recFromScore, scanFairHousingLanguage, diffLevel, diffLevelCompat, buildBiasAnalysis, buildFieldExplanation, checkAdjustmentArithmetic, parseDollarSigned, computeCompScore } from '../src/scoring.js';
 
 function cleanReport(overrides = {}) {
   return {
@@ -145,6 +145,140 @@ describe('diffLevel field comparison', () => {
   test('numeric field within minor threshold', () => {
     // salePrice minor/major thresholds — a small percentage difference should be "minor" or "none", not "major"
     assert.notEqual(diffLevel('101000', '100000', 'salePrice'), 'major');
+  });
+});
+
+describe('diffLevel — net adjustment sign/polarity does not affect flagging', () => {
+  // Regression coverage for: the SYSTEM_PROMPT treats a dropped adjustment
+  // sign as a serious extraction error. parsePct() (scoring.js) strips
+  // everything but digits/dot via /[^0-9.]/, which incidentally also strips
+  // any minus sign — so magnitude-based threshold flagging is already
+  // sign-agnostic today. These tests lock that in, so a future "fix" to
+  // parsePct that starts respecting sign doesn't silently break the
+  // `cPct >= thresholds.major` comparison (a negative cPct would never be
+  // >= a positive threshold, which would stop flagging negative adjustments
+  // entirely — a much worse regression than the one being guarded against).
+
+  test('a large negative net adjustment is flagged "major", same as an equivalent positive one', () => {
+    // netAdjustmentPct major threshold is 15% (Fannie Mae guideline) — 22%
+    // magnitude should flag major regardless of sign.
+    assert.equal(diffLevelCompat('-22%', 'n/a', 'netAdjustmentPct'), 'major');
+  });
+
+  test('the equivalent positive-signed value produces the identical flag', () => {
+    assert.equal(diffLevelCompat('22%', 'n/a', 'netAdjustmentPct'), diffLevelCompat('-22%', 'n/a', 'netAdjustmentPct'));
+  });
+
+  test('buildFieldExplanation reports the magnitude, never a negative percentage', () => {
+    const explanation = buildFieldExplanation('netAdjustmentPct', 'Net Adjustment (%)', 'n/a', '-22%', 'major');
+    assert.match(explanation, /22\.0%/);
+    assert.doesNotMatch(explanation, /-22/);
+  });
+
+  test('negative zero and positive zero both classify as "none" (no false flag from sign alone)', () => {
+    assert.equal(diffLevelCompat('-0%', 'n/a', 'netAdjustmentPct'), 'none');
+    assert.equal(diffLevelCompat('0%', 'n/a', 'netAdjustmentPct'), 'none');
+  });
+
+  test('malformed sign/stray-character input does not throw and still flags on magnitude', () => {
+    // Real-world extraction noise: a double-negative or a misplaced minus
+    // sign shouldn't crash the scorer — parsePct's digit-only regex should
+    // still recover the "22" magnitude from either.
+    assert.doesNotThrow(() => diffLevelCompat('--22%', 'n/a', 'netAdjustmentPct'));
+    assert.equal(diffLevelCompat('--22%', 'n/a', 'netAdjustmentPct'), 'major');
+    assert.doesNotThrow(() => diffLevelCompat('22-%', 'n/a', 'netAdjustmentPct'));
+    assert.equal(diffLevelCompat('22-%', 'n/a', 'netAdjustmentPct'), 'major');
+  });
+});
+
+describe('parseDollarSigned', () => {
+  test('preserves a leading minus sign', () => {
+    assert.equal(parseDollarSigned('-6900'), -6900);
+  });
+
+  test('preserves sign through $ and comma formatting', () => {
+    assert.equal(parseDollarSigned('-$6,900'), -6900);
+  });
+
+  test('recognizes accounting-style parenthetical negatives', () => {
+    assert.equal(parseDollarSigned('($6,900)'), -6900);
+  });
+
+  test('positive values are unaffected', () => {
+    assert.equal(parseDollarSigned('$6,900'), 6900);
+    assert.equal(parseDollarSigned('6900'), 6900);
+  });
+
+  test('empty/missing input returns 0, not NaN', () => {
+    assert.equal(parseDollarSigned(''), 0);
+    assert.equal(parseDollarSigned(undefined), 0);
+  });
+});
+
+describe('checkAdjustmentArithmetic — comp-internal consistency ("verify" flag, #9)', () => {
+  // This is the one check that can actually catch a dropped/flipped sign on
+  // netAdjustment — diffLevel's magnitude-based flagging (parsePct) is
+  // sign-agnostic by construction and blind to it (see the sibling describe
+  // block above). This checks the arithmetic instead: salePrice +
+  // netAdjustment should equal adjustedValue for THIS comp's own numbers.
+
+  test('consistent arithmetic (correct sign) produces no flag', () => {
+    const comp = { salePrice: '100000', netAdjustment: '-6900', adjustedValue: '93100' };
+    assert.equal(checkAdjustmentArithmetic(comp), null);
+  });
+
+  test('a dropped negative sign on netAdjustment is caught as a mismatch', () => {
+    // Should have been "-6900" (adjustedValue 93100); sign was dropped.
+    const comp = { salePrice: '100000', netAdjustment: '6900', adjustedValue: '93100' };
+    const flag = checkAdjustmentArithmetic(comp);
+    assert.ok(flag);
+    assert.equal(flag.severity, 'red');
+    assert.equal(flag.fieldKey, 'adjustmentArithmeticMismatch');
+  });
+
+  test('flag is labeled/categorized distinctly as "verify", not a confirmed defect', () => {
+    const comp = { salePrice: '100000', netAdjustment: '6900', adjustedValue: '93100' };
+    const flag = checkAdjustmentArithmetic(comp);
+    assert.equal(flag.field, 'Verify: Adjustment Arithmetic');
+    assert.equal(flag.category, 'verify');
+    assert.match(flag.explanation, /^Verify:/);
+    assert.match(flag.explanation, /rather than a confirmed defect/);
+  });
+
+  test('flag weight is at least as high as the current highest-tier flags (20)', () => {
+    const comp = { salePrice: '100000', netAdjustment: '6900', adjustedValue: '93100' };
+    const flag = checkAdjustmentArithmetic(comp);
+    assert.ok(flag.points >= 20);
+  });
+
+  test('small rounding differences within tolerance do not flag', () => {
+    // $2 gap — within the $5 tolerance for rounding/display slack.
+    const comp = { salePrice: '100000', netAdjustment: '-6900', adjustedValue: '93102' };
+    assert.equal(checkAdjustmentArithmetic(comp), null);
+  });
+
+  test('a gap just outside tolerance does flag', () => {
+    const comp = { salePrice: '100000', netAdjustment: '-6900', adjustedValue: '93110' };
+    assert.ok(checkAdjustmentArithmetic(comp));
+  });
+
+  test('missing salePrice, netAdjustment, or adjustedValue skips the check rather than guessing', () => {
+    assert.equal(checkAdjustmentArithmetic({ netAdjustment: '-6900', adjustedValue: '93100' }), null);
+    assert.equal(checkAdjustmentArithmetic({ salePrice: '100000', adjustedValue: '93100' }), null);
+    assert.equal(checkAdjustmentArithmetic({ salePrice: '100000', netAdjustment: '-6900' }), null);
+  });
+
+  test('computeCompScore includes the verify flag and counts it as red', () => {
+    const comp = { compNumber: 1, salePrice: '100000', netAdjustment: '6900', adjustedValue: '93100' };
+    const cs = computeCompScore(comp, { salePrice: '100000' }, []);
+    assert.ok(cs.flags.some((f) => f.fieldKey === 'adjustmentArithmeticMismatch'));
+    assert.equal(cs.red, 1);
+  });
+
+  test('computeCompScore does not add the flag when arithmetic is consistent', () => {
+    const comp = { compNumber: 1, salePrice: '100000', netAdjustment: '-6900', adjustedValue: '93100' };
+    const cs = computeCompScore(comp, { salePrice: '100000' }, []);
+    assert.ok(!cs.flags.some((f) => f.fieldKey === 'adjustmentArithmeticMismatch'));
   });
 });
 
