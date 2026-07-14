@@ -223,3 +223,43 @@ describe('mapUadToInternalSchema -> computeScore integration', () => {
     assert.ok(!sd.flags.some((f) => f.fieldKey === 'insufficientData'));
   });
 });
+
+describe('getService — multi-SERVICE array bug (Condo1, fixed 2026-07-14)', () => {
+  // Condo1's real sample XML has TWO SERVICE entries (an INSPECTION_SERVICE
+  // alongside the actual VALUATION service) — unlike SF1/Coop1/MH1, which
+  // each have exactly one. getService() used to assume a single object and
+  // grab `.VALUATION` off it directly; on an array that's undefined, so
+  // every downstream step (PROPERTIES, comps, narrative) silently came back
+  // empty and computeScore hit its insufficientData/reject guard. This
+  // regression test uses the real Condo1 fixture, not a synthetic
+  // multi-SERVICE stub, so it would have caught the original bug.
+  const condoXmlText = fs.readFileSync(path.join(__dirname, 'fixtures', 'uad36', 'Condo1_Appraisal_v1.4.xml'), 'utf8');
+  const condoResult = mapUadToInternalSchema(parseUadXml(condoXmlText));
+
+  test('real comps are found (not 0, the old bug\'s symptom)', () => {
+    assert.equal(condoResult.salesComparison.comps.length, 4);
+  });
+
+  test('real narrative sections are found (not 0)', () => {
+    assert.equal(condoResult.narrativeTexts.otherNarrativeSections.length, 19);
+  });
+
+  test('subject address and appraised value resolve correctly', () => {
+    assert.equal(condoResult.subject.address, '201 Underhill Dr');
+    assert.equal(condoResult.subject.city, 'Nowhere');
+    assert.equal(condoResult.subject.state, 'CA');
+    assert.equal(condoResult.subject.zip, '90021');
+    assert.equal(condoResult.salesComparison.appraisedValue, '778000');
+  });
+
+  test('appraiser resolves via PARTY role filtering, same as SF1', () => {
+    assert.equal(condoResult.appraiser.name, 'Bill Smith');
+    assert.equal(condoResult.appraiser.license, '319721784');
+  });
+
+  test('computeScore produces a real score, not the insufficientData/reject fallback', () => {
+    const sd = computeScore(condoResult);
+    assert.ok(!sd.flags.some((f) => f.fieldKey === 'insufficientData'));
+    assert.notEqual(sd.recommendation, 'reject');
+  });
+});

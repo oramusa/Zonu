@@ -160,13 +160,25 @@ function attr(x, attrName) {
 // container in this chain, so firstOf-style unwrapping (not ALWAYS_ARRAY) is
 // correct here, unlike PROPERTY/PARTY/etc. which genuinely repeat.
 
+// CRITICAL BUG, FOUND AND FIXED 2026-07-14: SERVICE isn't always a single
+// object. Real Condo1 sample data has TWO SERVICE entries (an
+// INSPECTION_SERVICE alongside the actual VALUATION service) — the same
+// "one file happens to have exactly one X" trap ALWAYS_ARRAY exists to
+// prevent elsewhere in this file, just missed here. `deal?.SERVICES?.SERVICE`
+// on an array has no `.VALUATION` property, so getValuationAnalysis silently
+// returned {} for Condo1, cascading to zero PROPERTIES, zero comps, zero
+// narrative, and computeScore's insufficientData/reject guard firing —
+// while SF1/Coop1/MH1 (each with exactly one SERVICE) worked fine,
+// masking this for a long time. Fixed by treating SERVICE as always a list
+// and selecting the entry that actually has VALUATION, not just the first.
 function getService(parsed) {
   const message = parsed.MESSAGE || {};
   const documentSet = message.DOCUMENT_SETS?.DOCUMENT_SET;
   const document = documentSet?.DOCUMENTS?.DOCUMENT;
   const dealSet = document?.DEAL_SETS?.DEAL_SET;
   const deal = dealSet?.DEALS?.DEAL;
-  return deal?.SERVICES?.SERVICE || {};
+  const services = arr(deal?.SERVICES?.SERVICE);
+  return services.find((s) => s.VALUATION) || services[0] || {};
 }
 
 function getValuationAnalysis(service) {

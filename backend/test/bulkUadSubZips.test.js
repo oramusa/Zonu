@@ -61,14 +61,14 @@ describe('findZipsRecursive / isValidZipPath — detection helpers', () => {
 });
 
 describe('end-to-end: each real sub-ZIP maps and scores independently', () => {
-  test('SF1, Coop1, MH1 sub-zips each produce a real, non-empty score; Condo1 hits its known pre-existing bug', async () => {
+  test('SF1, Coop1, MH1, and Condo1 sub-zips each produce a real, non-empty score', async () => {
     const dir = await extractFixture();
     try {
       const zipPaths = findZipsRecursive(dir);
       const byName = {};
       for (const p of zipPaths) byName[path.basename(p, '.zip')] = p;
 
-      for (const name of ['SF1', 'Coop1', 'MH1']) {
+      for (const name of ['SF1', 'Coop1', 'MH1', 'Condo1']) {
         const subExtractDir = fs.mkdtempSync(path.join(os.tmpdir(), 'uad_'));
         try {
           const buffer = fs.readFileSync(byName[name]);
@@ -81,15 +81,17 @@ describe('end-to-end: each real sub-ZIP maps and scores independently', () => {
         }
       }
 
-      // Condo1's real, separately-tracked bug (getService not handling a
-      // multi-SERVICE array) — locked in here so a future fix to that bug
-      // is a deliberate, visible change to this test, not a silent one.
+      // Condo1 used to hit a real, separately-tracked bug here (getService
+      // not handling a multi-SERVICE array, fixed 2026-07-14 — see
+      // uadMapping.js and uadMapping.test.js's dedicated regression tests)
+      // — now asserted as fixed, alongside the other three, rather than
+      // locked in as a known-broken case.
       const condoExtractDir = fs.mkdtempSync(path.join(os.tmpdir(), 'uad_'));
       try {
         const buffer = fs.readFileSync(byName.Condo1);
         const result = await ingestUadZip(buffer, condoExtractDir);
         assert.ok(result.normalized);
-        assert.equal(result.normalized.salesComparison.comps.length, 0, 'Condo1 still hits the known getService/multi-SERVICE bug (0 comps)');
+        assert.equal(result.normalized.salesComparison.comps.length, 4, 'Condo1 should now map its real 4 comps');
       } finally {
         fs.rmSync(condoExtractDir, { recursive: true, force: true });
       }
