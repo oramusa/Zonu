@@ -100,7 +100,10 @@ describe('mapUadToInternalSchema — narrative concatenation', () => {
     // EnergyEfficientAndGreenFeatures) — none of them literally "Neighborhood",
     // confirming UAD 3.6 has no single dedicated neighborhood-description
     // field the way the legacy 1004 form did.
-    assert.equal(result.narrativeTexts.otherNarrativeSections.length, 8);
+    const fromCommentaries = result.narrativeTexts.otherNarrativeSections.filter(
+      (s) => !['Structure Valuation', 'Sales Comparison', 'Valuation Reconciliation Summary'].includes(s.sectionTitle)
+    );
+    assert.equal(fromCommentaries.length, 8);
   });
 
   test('a real commentary block is captured with its actual text', () => {
@@ -111,6 +114,35 @@ describe('mapUadToInternalSchema — narrative concatenation', () => {
 
   test('allNarrativesCombined is populated for the Fair Housing scanner to read', () => {
     assert.ok(result.narrativeTexts.allNarrativesCombined.length > 500);
+  });
+});
+
+describe('mapUadToInternalSchema — narrative fields outside VALUATION_COMMENTARY (fixed 2026-07-14)', () => {
+  // Found investigating a real MH2 (manufactured home) sample: Cost
+  // Approach, Structure, Manufactured Home, Sales Comparison, and
+  // Reconciliation sections each have their own free-text comment field,
+  // structurally separate from VALUATION_COMMENTARY — a real gap for Fair
+  // Housing scanning, since buildBiasAnalysis can only see what
+  // allNarrativesCombined actually contains. SF1's sample (a standard
+  // single-family form, no manufactured-home or cost-approach content)
+  // still has the three fields that apply to any property type:
+  // StructureValuationCommentText, SalesComparisonCommentDescription, and
+  // ValuationReconciliationSummaryCommentDescription.
+  test('SF1 captures Structure/Sales Comparison/Reconciliation comment fields', () => {
+    const titles = result.narrativeTexts.otherNarrativeSections.map((s) => s.sectionTitle);
+    assert.ok(titles.includes('Structure Valuation'));
+    assert.ok(titles.includes('Sales Comparison'));
+    assert.ok(titles.includes('Valuation Reconciliation Summary'));
+  });
+
+  test('real MH2 sample: Manufactured Home / Cost Approach comment fields are captured, including the CHOICEHome/MH Advantage sentence', () => {
+    const mh2XmlPath = path.join(__dirname, 'fixtures', 'uad36', 'MH2_Appraisal_v1.4.xml');
+    const mh2Result = mapUadToInternalSchema(parseUadXml(fs.readFileSync(mh2XmlPath, 'utf8')));
+    const titles = mh2Result.narrativeTexts.otherNarrativeSections.map((s) => s.sectionTitle);
+    assert.ok(titles.includes('Manufactured Home Valuation'));
+    assert.ok(titles.includes('Cost Analysis'));
+    assert.ok(titles.includes('Site Estimated Value'));
+    assert.match(mh2Result.narrativeTexts.allNarrativesCombined, /CHOICEHome/);
   });
 });
 
@@ -241,7 +273,11 @@ describe('getService — multi-SERVICE array bug (Condo1, fixed 2026-07-14)', ()
   });
 
   test('real narrative sections are found (not 0)', () => {
-    assert.equal(condoResult.narrativeTexts.otherNarrativeSections.length, 19);
+    // 19 VALUATION_COMMENTARY blocks + 3 from the non-VALUATION_COMMENTARY
+    // comment fields (Structure Valuation, Sales Comparison, Valuation
+    // Reconciliation Summary) added 2026-07-14 — see the dedicated describe
+    // block above for that fix's own regression coverage.
+    assert.equal(condoResult.narrativeTexts.otherNarrativeSections.length, 22);
   });
 
   test('subject address and appraised value resolve correctly', () => {

@@ -250,12 +250,66 @@ function findCurrentSalePrice(property) {
 // language that the scanner needs to see.
 function extractNarrativeSections(valuationAnalysis) {
   const commentaries = arr(valuationAnalysis.VALUATION_REPORT?.VALUATION_COMMENTARIES?.VALUATION_COMMENTARY);
-  return commentaries
+  const fromCommentaries = commentaries
     .map((c) => ({
       sectionTitle: text(c.ValuationAnalysisCategoryType) || 'Commentary',
       text: text(c.ValuationCommentText),
     }))
     .filter((s) => s.text);
+
+  return fromCommentaries.concat(extractOtherCommentFields(valuationAnalysis));
+}
+
+// Found 2026-07-14 investigating a real MH2 (manufactured home) sample:
+// VALUATION_COMMENTARY isn't the only place UAD 3.6 puts real appraiser-
+// authored narrative. Cost Approach, Structure, Manufactured Home, Sales
+// Comparison, and Reconciliation sections each have their own free-text
+// comment field, structurally nested wherever that section lives (not
+// under VALUATION_COMMENTARIES) — e.g. a real sentence found in MH2:
+// "Subject meets requirements for CHOICEHome(R) and MH Advantage..." lives
+// in STRUCTURE_DETAIL/StructureValuationCommentText, which the scan above
+// never visits. That's a real gap for Fair Housing scanning specifically,
+// not just a display gap: buildBiasAnalysis can only find what
+// narrativeTexts.allNarrativesCombined actually contains.
+//
+// Rather than hand-tracing each field's exact parent path (fragile — a
+// future property-type sample could nest these one level differently, or
+// UAD 3.6 could add more such fields later), this walks the whole
+// valuationAnalysis tree looking for these specific tag names by name,
+// wherever they occur. Deliberately NOT a blanket "any tag ending in
+// CommentText/CommentDescription" scan — that would also sweep up
+// ImageCaptionCommentDescription (photo captions like "Bedroom 2", real
+// narrative risk here is essentially nil, and it would dilute the combined
+// narrative with low-value text) — scoped to the specific fields confirmed
+// to carry real appraiser commentary in the MH2 investigation.
+const EXTRA_COMMENT_FIELDS = {
+  StructureValuationCommentText: 'Structure Valuation',
+  SiteEstimatedValueCommentDescription: 'Site Estimated Value',
+  SalesComparisonCommentDescription: 'Sales Comparison',
+  ManufacturedHomeValuationCommentText: 'Manufactured Home Valuation',
+  CostAnalysisCommentDescription: 'Cost Analysis',
+  ValuationReconciliationSummaryCommentDescription: 'Valuation Reconciliation Summary',
+};
+
+function findAllByTagNames(node, tagNames, results) {
+  if (node == null || typeof node !== 'object') return results;
+  if (Array.isArray(node)) {
+    for (const item of node) findAllByTagNames(item, tagNames, results);
+    return results;
+  }
+  for (const key of Object.keys(node)) {
+    if (Object.prototype.hasOwnProperty.call(tagNames, key)) {
+      const value = text(node[key]);
+      if (value) results.push({ sectionTitle: tagNames[key], text: value });
+    } else {
+      findAllByTagNames(node[key], tagNames, results);
+    }
+  }
+  return results;
+}
+
+function extractOtherCommentFields(valuationAnalysis) {
+  return findAllByTagNames(valuationAnalysis, EXTRA_COMMENT_FIELDS, []);
 }
 
 // COMPARABLE is in ALWAYS_ARRAY (it's a repeating element in general MISMO,
