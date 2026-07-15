@@ -41,7 +41,8 @@ CREATE TABLE IF NOT EXISTS analyses (
   error_message   TEXT,
   shared          BOOLEAN DEFAULT false,
   created_at      TIMESTAMPTZ DEFAULT now(),
-  completed_at    TIMESTAMPTZ
+  completed_at    TIMESTAMPTZ,
+  favorite        BOOLEAN DEFAULT false  -- History tab's star/favorite toggle
 );
 
 CREATE INDEX IF NOT EXISTS idx_analyses_user   ON analyses(user_id);
@@ -105,3 +106,94 @@ CREATE TABLE IF NOT EXISTS bulk_job_items (
 CREATE INDEX IF NOT EXISTS idx_bulk_job_items_job    ON bulk_job_items(bulk_job_id);
 CREATE INDEX IF NOT EXISTS idx_bulk_job_items_batch  ON bulk_job_items(anthropic_batch_id);
 CREATE INDEX IF NOT EXISTS idx_bulk_job_items_status ON bulk_job_items(status);
+
+-- Billing/seats. One account per individual/team/enterprise subscription;
+-- account_members.user_id is UNIQUE (not just the composite PK) because a
+-- user can belong to at most one account at a time. billing_type
+-- distinguishes self-serve (Stripe) accounts from invoiced Enterprise
+-- accounts, which draw down prepaid credits for Bulk Upload instead
+-- (see debitCredits/ESTIMATED_CENTS_PER_FILE in db.js).
+CREATE TABLE IF NOT EXISTS accounts (
+  id                        SERIAL PRIMARY KEY,
+  plan                      VARCHAR(20) NOT NULL DEFAULT 'individual', -- individual | team | enterprise
+  owner_id                  UUID NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  seat_limit                INT NOT NULL DEFAULT 1,
+  status                    VARCHAR(20) NOT NULL DEFAULT 'active',
+  stripe_customer_id        VARCHAR(200),
+  stripe_subscription_id    VARCHAR(200),
+  created_at                TIMESTAMPTZ NOT NULL DEFAULT now(),
+  updated_at                TIMESTAMPTZ NOT NULL DEFAULT now(),
+  billing_type              VARCHAR(20) NOT NULL DEFAULT 'self_serve', -- self_serve | invoiced
+  stripe_payment_method_id  VARCHAR(200),
+  per_seat_overage_cents    INT,
+  custom_price_cents        INT,             -- invoiced accounts only: negotiated flat/custom pricing
+  contract_start_date       DATE,
+  contract_end_date         DATE,
+  billing_contact_email     VARCHAR(200),
+  payment_terms             VARCHAR(20),      -- e.g. 'net_30', 'net_60' — invoiced accounts only
+  contract_notes            TEXT
+);
+
+CREATE INDEX IF NOT EXISTS idx_accounts_owner ON accounts(owner_id);
+
+CREATE TABLE IF NOT EXISTS account_members (
+  account_id INT NOT NULL REFERENCES accounts(id) ON DELETE CASCADE,
+  user_id    UUID NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  role       VARCHAR(20) NOT NULL DEFAULT 'member', -- member | owner
+  added_at   TIMESTAMPTZ NOT NULL DEFAULT now(),
+  PRIMARY KEY (account_id, user_id)
+);
+
+-- A user can belong to at most one account — enforced here, not just
+-- implied by the app.
+CREATE UNIQUE INDEX IF NOT EXISTS idx_account_members_one_account_per_user ON account_members(user_id);
+
+-- Teams: a lighter-weight grouping than accounts (org chart / report
+-- visibility, not billing). Independent of the accounts/seats system above.
+CREATE TABLE IF NOT EXISTS teams (
+  id         SERIAL PRIMARY KEY,
+  name       VARCHAR(120) NOT NULL,
+  owner_id   UUID NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+
+CREATE INDEX IF NOT EXISTS idx_teams_owner ON teams(owner_id);
+
+CREATE TABLE IF NOT EXISTS team_members (
+  team_id  INT NOT NULL REFERENCES teams(id) ON DELETE CASCADE,
+  user_id  UUID NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  added_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+  PRIMARY KEY (team_id, user_id)
+);
+
+CREATE INDEX IF NOT EXISTS idx_team_members_user ON team_members(user_id);
+
+-- Peer-to-peer connections (Network tab) — separate from teams/accounts.
+-- user_a_id/user_b_id are kept in a canonical order (user_a_id < user_b_id,
+-- enforced below) so a pair can only ever have one row regardless of who
+-- initiated, and the UNIQUE constraint actually catches duplicates.
+CREATE TABLE IF NOT EXISTS connections (
+  id           SERIAL PRIMARY KEY,
+  user_a_id    UUID NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  user_b_id    UUID NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  status       VARCHAR(20) NOT NULL DEFAULT 'pending', -- pending | accepted
+  initiated_by UUID NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  created_at   TIMESTAMPTZ NOT NULL DEFAULT now(),
+  updated_at   TIMESTAMPTZ NOT NULL DEFAULT now(),
+  CONSTRAINT user_order CHECK (user_a_id < user_b_id),
+  CONSTRAINT unique_pair UNIQUE (user_a_id, user_b_id)
+);
+
+CREATE INDEX IF NOT EXISTS idx_connections_status  ON connections(status);
+CREATE INDEX IF NOT EXISTS idx_connections_user_a  ON connections(user_a_id);
+CREATE INDEX IF NOT EXISTS idx_connections_user_b  ON connections(user_b_id);
+
+-- "Talk to Sales" / Enterprise plan inquiries submitted from the app.
+CREATE TABLE IF NOT EXISTS enterprise_leads (
+  id         SERIAL PRIMARY KEY,
+  user_id    UUID NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  email      VARCHAR(200) NOT NULL,
+  contacted  BOOLEAN NOT NULL DEFAULT false,
+  notes      TEXT,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT now()
+);
