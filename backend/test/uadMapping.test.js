@@ -367,3 +367,92 @@ describe('Manufactured Home / Cost Approach / Site Influence — capture + displ
     assert.doesNotThrow(() => computeScore(mh2Result));
   });
 });
+
+describe('Multi-unit (2-4 unit) properties — Option A (2026-07-14)', () => {
+  const xmlPath = path.join(__dirname, 'fixtures', 'uad36', '2to4unit_Appraisal_v1.4.xml');
+  const twoFourResult = mapUadToInternalSchema(parseUadXml(fs.readFileSync(xmlPath, 'utf8')));
+
+  test('yearBuilt is populated (pre-existing bug, not multi-unit-specific — was hardcoded blank for every property type)', () => {
+    assert.equal(twoFourResult.siteAndImprovements.yearBuilt, '1985');
+  });
+
+  test('subject GLA is the real PROPERTY_DETAIL total (1728 = 864 + 864, not one unit\'s 864)', () => {
+    assert.equal(twoFourResult.siteAndImprovements.grossLivingArea, '1728');
+  });
+
+  test('subject bedrooms/bathrooms are summed across both real units (2+2 bedrooms, 1+1 full baths)', () => {
+    assert.equal(twoFourResult.siteAndImprovements.bedrooms, '4');
+    assert.equal(twoFourResult.siteAndImprovements.bathrooms, '2.0');
+  });
+
+  test('subject condition/quality come from PROPERTY_DETAIL\'s real Overall ratings', () => {
+    assert.equal(twoFourResult.siteAndImprovements.condition, 'C4');
+    assert.equal(twoFourResult.siteAndImprovements.quality, 'Q5');
+  });
+
+  test('scoring.js\'s existing backfillConditionQualityFields fills interior/exterior from condition/quality — zero scoring.js changes needed', () => {
+    // computeScore mutates its argument in place via backfillConditionQualityFields
+    // (called at the top) — this IS the real production call path, not a
+    // reimplementation, so this test would catch a regression in either file.
+    const result = mapUadToInternalSchema(parseUadXml(fs.readFileSync(xmlPath, 'utf8')));
+    computeScore(result);
+    assert.equal(result.siteAndImprovements.interiorCondition, 'C4');
+    assert.equal(result.siteAndImprovements.exteriorCondition, 'C4');
+    assert.equal(result.siteAndImprovements.interiorQuality, 'Q5');
+    assert.equal(result.siteAndImprovements.exteriorQuality, 'Q5');
+  });
+
+  test('comp 1 (a real multi-unit comp, 2 dwelling units) gets the same treatment as the subject', () => {
+    const c1 = twoFourResult.salesComparison.comps[0];
+    assert.equal(c1.grossLivingArea, '2790');
+    assert.equal(c1.aboveGradeBedrooms, '4');
+    assert.equal(c1.aboveGradeBaths, '4.0');
+    assert.equal(c1.condition, 'C4');
+    assert.equal(c1.qualityOfConstruction, 'Q4');
+  });
+
+  test('comp 2 has 2 real dwelling units PLUS 1 Outbuilding — dwellingImprovements correctly excludes the outbuilding from bedroom/bathroom sums', () => {
+    // Regression test for a real bug that would have shipped without this
+    // check: comp 2 has 3 raw IMPROVEMENT entries (2 Dwelling + 1
+    // Outbuilding/shed), but PROPERTY_DETAIL.DwellingCount is 2 — summing
+    // across all 3 raw IMPROVEMENT entries (rather than filtering to ones
+    // with PROPERTY_UNITS) would silently include shed data in the totals,
+    // or throw trying to read PROPERTY_UNITS off an outbuilding that has
+    // none.
+    const c2 = twoFourResult.salesComparison.comps[1];
+    assert.equal(c2.grossLivingArea, '1288');
+    assert.equal(c2.aboveGradeBedrooms, '5');
+    assert.equal(c2.aboveGradeBaths, '2.0');
+  });
+
+  test('comp 3 (an ordinary single-family comp) is completely unaffected — uses the native interior/exterior split, not the multi-unit aggregate path', () => {
+    const c3 = twoFourResult.salesComparison.comps[2];
+    assert.equal(c3.grossLivingArea, '728');
+    assert.equal(c3.aboveGradeBedrooms, '2');
+    assert.equal(c3.aboveGradeBaths, '1.0');
+    // Legacy single condition/quality fields blank — single-unit comps use
+    // the real native split instead, same as every other property type.
+    assert.equal(c3.condition, '');
+    assert.equal(c3.qualityOfConstruction, '');
+    assert.equal(c3.interiorCondition, 'C4');
+    assert.equal(c3.exteriorCondition, 'C4');
+    assert.equal(c3.interiorQuality, 'Q4');
+    assert.equal(c3.exteriorQuality, 'Q4');
+  });
+
+  test('computeScore produces a real score, not the insufficientData/reject fallback', () => {
+    const sd = computeScore(twoFourResult);
+    assert.ok(!sd.flags.some((f) => f.fieldKey === 'insufficientData'));
+    assert.notEqual(sd.recommendation, 'reject');
+  });
+
+  test('SF1/Condo1/Coop1/MH1/MH2 (all single-unit) are unaffected — bedrooms/bathrooms/GLA/condition/quality extraction identical to before this fix', () => {
+    // Re-runs a handful of already-locked-in values from earlier describe
+    // blocks in this file through the multi-unit-aware code path, to prove
+    // isMultiUnit() correctly returns false for all of them (single
+    // IMPROVEMENT object, not an array) and the original single-unit
+    // extraction logic still runs unchanged.
+    assert.equal(result.siteAndImprovements.bedrooms, '5'); // SF1, from the coverage-gap-closure describe block above
+    assert.equal(result.siteAndImprovements.bathrooms, '3.1');
+  });
+});

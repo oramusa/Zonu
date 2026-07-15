@@ -10,6 +10,17 @@
   co-op, and manufactured-home scenarios. Added 2026-07-13 while
   investigating property-type-specific gaps (Condo1 has a real mapping bug —
   see `uadMapping.js`'s `getService` comment; Coop1/MH1 map correctly).
+- `MH2_Appraisal_v1.4.xml` — a second manufactured-home scenario, added
+  2026-07-14 investigating Manufactured Home/Cost Approach/Site Influence
+  capture (see `extractManufacturedHome`/`extractCostApproach`/
+  `extractSiteInfluences` in `uadMapping.js`).
+- `2to4unit_Appraisal_v1.4.xml` — the 2- to 4-unit (multi-dwelling-unit)
+  scenario, added 2026-07-14. A real duplex — surfaced a genuine
+  IMPROVEMENTS.IMPROVEMENT-as-array structural difference (one entry per
+  dwelling unit, not the singular object every other sample has) — see
+  `dwellingImprovements`'s block comment in `uadMapping.js` for the full
+  decision (Option A: property-level PROPERTY_DETAIL aggregates for GLA/
+  condition/quality, summed bedroom/bathroom counts across units).
 - `bulk_uad_subzips.zip` — a "ZIP of UAD 3.6 ZIPs" built from the four XML
   files above (each re-zipped alone, matching a real UAD delivery ZIP's
   shape minus the PDF/images, which aren't needed for mapping). Used by

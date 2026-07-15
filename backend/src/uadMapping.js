@@ -353,6 +353,93 @@ function readConditionQuality(unitDetail, structureDetail) {
   };
 }
 
+// ── Multi-unit properties (2-4 unit) — Option A, decided 2026-07-14 ─────
+// Found investigating a real 2-4-unit sample: IMPROVEMENTS.IMPROVEMENT is a
+// genuine repeating list for a multi-unit property (one entry per dwelling
+// building/unit), not the single object every other sample so far
+// (SF1/Condo1/Coop1/MH1/MH2) has had. extractPropertyUnit/extractStructure
+// below access `.IMPROVEMENT.X` directly (singular-object assumption) —
+// same "one file happens to have exactly one X" trap as the Condo1
+// getService bug, just a different container. That was left AS-IS here
+// (still blank for multi-unit properties) rather than made array-safe,
+// because "just read IMPROVEMENT[0]" would be concretely wrong for GLA
+// specifically (reports half the real total) — see below for what's used
+// instead. heatingCooling/designStyle still route through the unguarded
+// single-object access and remain blank for multi-unit properties as of
+// this fix — a deliberate, reported-but-not-yet-decided gap, not an
+// oversight (see this decision's investigation notes for why: no
+// PROPERTY_DETAIL-level aggregate exists for either, unlike GLA/condition/
+// quality below).
+//
+// IMPROVEMENT can also include non-dwelling entries — a real comp in the
+// 2-4-unit sample has 2 dwelling units AND 1 Outbuilding (a shed) as
+// separate IMPROVEMENT entries. Filtering by "has PROPERTY_UNITS" (an
+// outbuilding has none) keeps sheds/garages out of unit counts and sums.
+function dwellingImprovements(property) {
+  return arr(property.IMPROVEMENTS?.IMPROVEMENT).filter((imp) => imp && imp.PROPERTY_UNITS);
+}
+
+function isMultiUnit(property) {
+  return dwellingImprovements(property).length > 1;
+}
+
+// Sums BedroomCount/Full+HalfBathroomCount across every real unit in every
+// dwelling improvement. There's no MISMO "total bedrooms" field the way
+// there is for area or condition/quality (checked — PROPERTY_DETAIL has no
+// such field) — summing is a deliberate design choice (unambiguously
+// correct for "how many bedrooms does this property have", unlike
+// condition/quality where picking or averaging wouldn't be), not a value
+// read directly off the XML like the other two below.
+function sumUnitCounts(property) {
+  let bedrooms = 0, full = 0, half = 0, any = false;
+  for (const imp of dwellingImprovements(property)) {
+    for (const unit of arr(imp.PROPERTY_UNITS?.PROPERTY_UNIT)) {
+      const d = unit.PROPERTY_UNIT_DETAIL || {};
+      const b = parseInt(text(d.BedroomCount), 10);
+      const f = parseInt(text(d.FullBathroomCount), 10);
+      const h = parseInt(text(d.HalfBathroomCount), 10);
+      if (!isNaN(b)) { bedrooms += b; any = true; }
+      if (!isNaN(f)) { full += f; any = true; }
+      if (!isNaN(h)) { half += h; any = true; }
+    }
+  }
+  if (!any) return { bedrooms: '', bathrooms: '' };
+  return { bedrooms: String(bedrooms), bathrooms: `${full}.${half}` };
+}
+
+// Property-level aggregate fields spanning all units — the real source for
+// GLA/condition/quality on a multi-unit property, not a per-unit value
+// promoted to stand in for the whole property. Verified against the real
+// 2-4-unit sample: TotalFinishedArea (1728) exactly equals the sum of both
+// units' own GLA (864 + 864) — a real, independently-computed total, not a
+// coincidence. condition/quality flow into the SAME legacy single-value
+// fields (`condition`/`quality`) the AI/PDF extraction path already
+// produces — scoring.js's existing backfillConditionQualityFields()
+// (called at the top of computeScore) fills interiorCondition/
+// exteriorCondition/interiorQuality/exteriorQuality from these
+// automatically, the same mechanism already relied on for that path. No
+// scoring.js changes needed.
+function multiUnitPropertyDetailAggregates(property) {
+  const pd = property.PROPERTY_DETAIL || {};
+  return {
+    grossLivingArea: text(pd.TotalFinishedAreaOfAllLivingUnitsIncludingADUAreaMeasure),
+    condition: text(pd.OverallConditionRatingCode),
+    quality: text(pd.OverallQualityRatingCode),
+  };
+}
+
+// yearBuilt fix — universal, NOT multi-unit-specific. Pre-existing bug
+// found while investigating the 2-4-unit sample: siteAndImprovements.
+// yearBuilt is a real, already-displayed schema field (Summary tab) that
+// mapUadToInternalSchema hardcoded to '' unconditionally, for every
+// property type — PropertyStructureBuiltYear was simply never read. Uses
+// the first real dwelling's built year (reasonable for both single- and
+// multi-unit properties; MISMO has no property-level "built year" aggregate
+// the way it does for area/condition/quality).
+function firstImprovementDetail(property) {
+  return dwellingImprovements(property)[0]?.IMPROVEMENT_DETAIL || {};
+}
+
 // ── Per-PROPERTY extraction (shared shape for subject and each comp) ────
 
 function extractPropertyUnit(property) {
@@ -630,6 +717,14 @@ export function mapUadToInternalSchema(parsedXml) {
   const subjRatings = readConditionQuality(subjUnit.detail, subjStructure);
   const subjSite = extractSite(subjectProperty || {});
   const subjAmenities = amenityDerivedFields(subjectProperty || {});
+  // Multi-unit (2-4 unit) handling — see the block comment above
+  // dwellingImprovements for the full decision. No-op (subjMultiUnit is
+  // false, subjCounts/subjAggregates unused) for every single-unit
+  // property, which is everything except a genuine 2-4 unit sample.
+  const subjMultiUnit = isMultiUnit(subjectProperty || {});
+  const subjCounts = subjMultiUnit ? sumUnitCounts(subjectProperty || {}) : null;
+  const subjAggregates = subjMultiUnit ? multiUnitPropertyDetailAggregates(subjectProperty || {}) : null;
+  const subjImprovementDetail = firstImprovementDetail(subjectProperty || {});
   // Formatted for display ("Fee Simple"/"Leasehold") — matches what
   // scoring.js's buildSubjectValues reads into the comp-comparable
   // 'feeSimple' field (subject.propertyRights). 'leasehold' has no subject-
@@ -666,12 +761,28 @@ export function mapUadToInternalSchema(parsedXml) {
     lotSize: siteSizeText(subjSite),
     zoning: '',
     utilities: '',
-    yearBuilt: '',
+    // Pre-existing bug (not multi-unit-specific) — see firstImprovementDetail's comment.
+    yearBuilt: text(subjImprovementDetail.PropertyStructureBuiltYear),
     actualAge: '',
     effectiveAge: '',
-    grossLivingArea: text(subjUnit.area.UnitStandardAboveGradeFinishedAreaMeasure),
-    bedrooms: bedroomsText(subjUnit.detail),
-    bathrooms: bathroomsText(subjUnit.detail),
+    // Multi-unit (2-4 unit): real property-level aggregates (Option A),
+    // not one unit's value promoted to the whole property. Single-unit
+    // properties (subjMultiUnit === false, i.e. everything except a real
+    // 2-4 unit sample) are completely unaffected — same extraction as
+    // before this fix.
+    grossLivingArea: subjMultiUnit ? subjAggregates.grossLivingArea : text(subjUnit.area.UnitStandardAboveGradeFinishedAreaMeasure),
+    bedrooms: subjMultiUnit ? subjCounts.bedrooms : bedroomsText(subjUnit.detail),
+    bathrooms: subjMultiUnit ? subjCounts.bathrooms : bathroomsText(subjUnit.detail),
+    // Legacy single-value condition/quality — blank for single-unit
+    // properties (the native interior/exterior split via ...subjRatings
+    // below is the real data there; scoring.js's backfillConditionQualityFields
+    // only needs this as a fallback when interior/exterior are blank, which
+    // is exactly the multi-unit case: subjRatings is already blank there
+    // since extractPropertyUnit/extractStructure aren't array-safe — see
+    // the block comment above dwellingImprovements for why that's staying
+    // as-is for now).
+    condition: subjMultiUnit ? subjAggregates.condition : '',
+    quality: subjMultiUnit ? subjAggregates.quality : '',
     basement: basementFinishedText(subjUnit.area),
     garage: '',
     roomCountTotal: '',
@@ -715,6 +826,15 @@ export function mapUadToInternalSchema(parsedXml) {
     const compSite = extractSite(property);
     const compAmenities = amenityDerivedFields(property);
     const compEstate = feeSimpleLeaseholdFields(property);
+    // Multi-unit (2-4 unit) comp — same fix as the subject (see the block
+    // comment above dwellingImprovements). Comps can be multi-unit
+    // independently of the subject; the real 2-4-unit sample has one comp
+    // with 2 dwelling units + 1 outbuilding, one with 3 raw IMPROVEMENT
+    // entries but only 2 real dwellings, and one ordinary single-family
+    // comp — dwellingImprovements' outbuilding filtering matters here.
+    const compMultiUnit = isMultiUnit(property);
+    const compCounts = compMultiUnit ? sumUnitCounts(property) : null;
+    const compAggregates = compMultiUnit ? multiUnitPropertyDetailAggregates(property) : null;
 
     return {
       compNumber: i + 1,
@@ -724,7 +844,7 @@ export function mapUadToInternalSchema(parsedXml) {
         ? `${text(detail.ProximityToSubjectDistanceLinearMeasure)} ${attr(detail.ProximityToSubjectDistanceLinearMeasure, 'LinearUnitOfMeasureType') || 'miles'}`
         : '',
       salePrice,
-      grossLivingArea: text(unit.area.UnitStandardAboveGradeFinishedAreaMeasure),
+      grossLivingArea: compMultiUnit ? compAggregates.grossLivingArea : text(unit.area.UnitStandardAboveGradeFinishedAreaMeasure),
       actualAge: '',
       dataSource: '',
       verificationSource: '',
@@ -740,8 +860,14 @@ export function mapUadToInternalSchema(parsedXml) {
       view: viewText(compSite),
       designStyle: designStyleText(property),
       roomCountTotal: '',
-      aboveGradeBedrooms: bedroomsText(unit.detail),
-      aboveGradeBaths: bathroomsText(unit.detail),
+      aboveGradeBedrooms: compMultiUnit ? compCounts.bedrooms : bedroomsText(unit.detail),
+      aboveGradeBaths: compMultiUnit ? compCounts.bathrooms : bathroomsText(unit.detail),
+      // Legacy single-value condition/quality — same backfill mechanism as
+      // the subject (scoring.js's backfillConditionQualityFields fills
+      // interior/exterior from these when blank, which is exactly the
+      // multi-unit case since `ratings` below is already blank there).
+      condition: compMultiUnit ? compAggregates.condition : '',
+      qualityOfConstruction: compMultiUnit ? compAggregates.quality : '',
       basementFinished: basementFinishedText(unit.area),
       // roomsBelowGrade deliberately left blank for comps — see the comment
       // on the coverage-gap-closure section above.
