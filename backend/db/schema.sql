@@ -68,3 +68,40 @@ CREATE TABLE IF NOT EXISTS analysis_recipients (
 
 CREATE INDEX IF NOT EXISTS idx_recipients_analysis ON analysis_recipients(analysis_id);
 CREATE INDEX IF NOT EXISTS idx_recipients_email    ON analysis_recipients(recipient_email);
+
+-- Bulk Upload (routes/bulk.js, bulkPoller.js): one bulk_jobs row per
+-- POST /bulk submission (a ZIP of PDFs or a set of raw PDFs sent to the
+-- Anthropic Batch API), with one bulk_job_items row per file so per-file
+-- status/errors are trackable independently of the parent job's aggregate
+-- counts. NOT used by the "ZIP of UAD 3.6 sub-ZIPs" path (routes/bulk.js's
+-- submitUadSubZips) — that path is synchronous (no Batch API, no polling)
+-- and returns its results directly in the HTTP response instead of
+-- persisting a job row; each sub-ZIP still gets a normal `analyses` row.
+CREATE TABLE IF NOT EXISTS bulk_jobs (
+  id              SERIAL PRIMARY KEY,
+  owner_id        UUID NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  status          VARCHAR(20) NOT NULL DEFAULT 'submitted', -- processing | completed
+  total_files     INT NOT NULL DEFAULT 0,
+  completed_files INT NOT NULL DEFAULT 0,
+  failed_files    INT NOT NULL DEFAULT 0,
+  created_at      TIMESTAMPTZ NOT NULL DEFAULT now(),
+  completed_at    TIMESTAMPTZ
+);
+
+CREATE INDEX IF NOT EXISTS idx_bulk_jobs_owner ON bulk_jobs(owner_id);
+
+CREATE TABLE IF NOT EXISTS bulk_job_items (
+  id                  SERIAL PRIMARY KEY,
+  bulk_job_id         INT NOT NULL REFERENCES bulk_jobs(id) ON DELETE CASCADE,
+  file_name           VARCHAR(500) NOT NULL,
+  anthropic_batch_id  VARCHAR(200) NOT NULL,          -- Anthropic Batch API batch id (many items can share one)
+  anthropic_custom_id VARCHAR(200) NOT NULL,          -- per-item custom_id, used by bulkPoller.js to match results back
+  analysis_id         UUID REFERENCES analyses(id) ON DELETE SET NULL, -- the real analyses row this item's result was saved to
+  status              VARCHAR(20) NOT NULL DEFAULT 'pending', -- pending | done | error
+  error_message       TEXT,
+  created_at          TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+
+CREATE INDEX IF NOT EXISTS idx_bulk_job_items_job    ON bulk_job_items(bulk_job_id);
+CREATE INDEX IF NOT EXISTS idx_bulk_job_items_batch  ON bulk_job_items(anthropic_batch_id);
+CREATE INDEX IF NOT EXISTS idx_bulk_job_items_status ON bulk_job_items(status);
