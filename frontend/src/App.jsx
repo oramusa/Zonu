@@ -892,11 +892,20 @@ function ResultView(props) {
       ) : null}
 
       <div style={{ display: "flex", gap: 4, marginBottom: 18, flexWrap: "wrap", borderBottom: "1px solid #D8DEE7" }}>
-        {tabs.map(function (t) {
+        {/* costApproach is appended here, not in the shared `tabs` prop
+            (still a single static list threaded through every ResultView
+            caller — Single Upload, Batch Mode, History, Bulk sub-zip
+            results) — most results (any AI/PDF-originated one, and most
+            UAD ones) have no Cost Approach section at all, so this tab
+            only appears for the specific result currently being viewed,
+            re-evaluated on every render since ResultView already re-runs
+            per result when paging through Previous/Next. */}
+        {tabs.concat(result.costApproach ? ["costApproach"] : []).map(function (t) {
           var label;
           if (t === "flags") label = "Flags (" + (result.flags || []).length + ")";
           else if (t === "comps") label = "Compare Homes";
           else if (t === "bias") label = "Fair Housing";
+          else if (t === "costApproach") label = "Cost Approach";
           else label = t.charAt(0).toUpperCase() + t.slice(1);
           var biasLevel = result.biasAnalysis ? result.biasAnalysis.riskLevel : null;
           var showBiasDot = t === "bias" && biasLevel && biasLevel !== "none";
@@ -937,8 +946,50 @@ function ResultView(props) {
             </div>
             <h3 style={{ margin: "0 0 16px", color: "#0F1B2E" }}>Site & Improvements</h3>
             <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 10 }}>
-              {Object.entries(result.siteAndImprovements || {}).map(function (entry) { return kv(entry[0], entry[1]); })}
+              {Object.entries(result.siteAndImprovements || {})
+                // manufacturedHome/siteInfluences are nested object/array
+                // values, not flat scalars — this generic kv() loop can't
+                // render them (would show "[object Object]"); they get
+                // their own subsections below instead.
+                .filter(function (entry) { return entry[0] !== "manufacturedHome" && entry[0] !== "siteInfluences"; })
+                .map(function (entry) { return kv(entry[0], entry[1]); })}
             </div>
+            {result.siteAndImprovements && result.siteAndImprovements.manufacturedHome ? (function () {
+              var mh = result.siteAndImprovements.manufacturedHome;
+              return (
+                <div>
+                  <h3 style={{ margin: "20px 0 16px", color: "#0F1B2E" }}>Manufactured Home</h3>
+                  <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 10 }}>
+                    {kv("Manufacturer", mh.manufacturer)}
+                    {kv("Width Type", mh.widthType)}
+                    {kv("HUD Certified", mh.hudCertified)}
+                    {kv("HUD Data Plate Attached", mh.hudDataPlateAttached)}
+                    {kv("HUD Certification Label ID(s)", mh.hudCertificationLabelIds.join(", "))}
+                    {kv("Serial Number", mh.serialNumber)}
+                    {kv("Installed Date", mh.installedDate)}
+                    {kv("Skirting", mh.skirting)}
+                    {kv("Financing Programs", mh.financingPrograms.join(", "))}
+                  </div>
+                </div>
+              );
+            })() : null}
+            {result.siteAndImprovements && result.siteAndImprovements.siteInfluences && result.siteAndImprovements.siteInfluences.length > 0 ? (
+              <div>
+                <h3 style={{ margin: "20px 0 16px", color: "#0F1B2E" }}>Site Influences</h3>
+                {result.siteAndImprovements.siteInfluences.map(function (si, i) {
+                  var impactColor = si.impact === "Beneficial" ? "#166534" : si.impact === "Adverse" ? "#991b1b" : "#5b6b80";
+                  var impactBg = si.impact === "Beneficial" ? "#f0fdf4" : si.impact === "Adverse" ? "#fef2f2" : "#EEF2F7";
+                  return (
+                    <div key={i} style={{ display: "flex", gap: 12, alignItems: "flex-start", padding: "10px 14px", background: "#EEF2F7", borderRadius: 6, marginBottom: 8 }}>
+                      <div style={{ flexShrink: 0, fontWeight: 700, fontSize: 12, minWidth: 100 }}>{si.type}</div>
+                      <div style={{ flexShrink: 0, fontSize: 12, color: "#5b6b80", minWidth: 80 }}>{si.proximity}</div>
+                      <div style={{ flexShrink: 0, background: impactBg, color: impactColor, borderRadius: 4, padding: "2px 8px", fontSize: 11, fontWeight: 700 }}>{si.impact}</div>
+                      {si.description ? <div style={{ fontSize: 12.5, color: "#5b6b80" }}>{si.description}</div> : null}
+                    </div>
+                  );
+                })}
+              </div>
+            ) : null}
           </div>
         ) : null}
         {activeTab === "market" ? (
@@ -1021,6 +1072,24 @@ function ResultView(props) {
             </div>
           );
         })() : null}
+        {activeTab === "costApproach" && result.costApproach ? (
+          <div>
+            <h3 style={{ margin: "0 0 4px", color: "#0F1B2E" }}>Cost Approach</h3>
+            <p style={{ color: "#94a3b8", fontSize: 12, margin: "0 0 16px" }}>
+              An alternate valuation method (depreciated replacement cost + site value), reported alongside Sales Comparison. Informational only — does not affect the Risk Score.
+            </p>
+            <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 10, marginBottom: 18 }}>
+              {kv("Cost Analysis Type", result.costApproach.costAnalysisType)}
+              {kv("Cost Method", result.costApproach.costMethodType)}
+              {kv("Site Valuation Method", result.costApproach.siteValuationMethodType)}
+              {kv("Depreciation Method", result.costApproach.depreciationMethodType)}
+              {kv("Depreciated Cost (Dwelling)", result.costApproach.depreciatedCostDwellingsTotal)}
+              {kv("Site Estimated Value", result.costApproach.siteEstimatedValue)}
+              {kv("Site Other Improvements (As-Is)", result.costApproach.siteOtherImprovementsAsIs)}
+              {kv("Value Indicated by Cost Approach", result.costApproach.valueIndicatedByCostApproach)}
+            </div>
+          </div>
+        ) : null}
       </div>
 
       {onReset ? (

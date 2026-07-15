@@ -402,6 +402,100 @@ function extractSite(property) {
   return property.SITE || {};
 }
 
+// ── Manufactured Home / Cost Approach / Site Influence (capture + display
+// only, added 2026-07-14 after the MH2 investigation — deliberately NOT
+// added to scoring.js's FIELD_GROUPS, so none of this participates in
+// red/yellow flagging or the risk score; see that investigation's report
+// for why these three were categorized as pure feature gaps rather than
+// extraction bugs). Subject-level only — comps also carry MANUFACTURED_HOME
+// data (confirmed in the real MH2 sample) but there's no display surface
+// for it yet (Compare Homes only shows FIELD_GROUPS fields), so capturing
+// it now would just be inert; add it if/when there's a place to show it.
+
+// MISMO booleans parse as the literal strings 'true'/'false', not JS
+// booleans — kv() (the frontend's key/value renderer) treats any falsy
+// value as "nothing to show" and hides the row entirely, which would
+// silently swallow a real "No" answer (e.g. "HUD Data Plate NOT attached"
+// is meaningful information, not the same as "unknown/blank"). Stringify
+// to 'Yes'/'No' here so a real false survives to display.
+function yesNo(x) {
+  const t = text(x);
+  if (t === 'true') return 'Yes';
+  if (t === 'false') return 'No';
+  return '';
+}
+
+const MH_FINANCING_PROGRAM_LABELS = {
+  FannieMaeMHAdvantage: 'MH Advantage',
+  FreddieMacCHOICEHome: 'CHOICEHome',
+  Other: 'Other',
+};
+
+// Returns undefined (not {}) when the property has no MANUFACTURED_HOME
+// block at all — the frontend's presence check (`siteAndImprovements
+// .manufacturedHome ?`) relies on this to render nothing for a normal
+// site-built subject, rather than an empty section.
+function extractManufacturedHome(property) {
+  const mh = property.IMPROVEMENTS?.IMPROVEMENT?.MANUFACTURED_HOME;
+  if (!mh) return undefined;
+  const detail = mh.MANUFACTURED_HOME_DETAIL || {};
+  const sections = arr(mh.MANUFACTURED_HOME_SECTIONS?.MANUFACTURED_HOME_SECTION);
+  const programs = arr(mh.MANUFACTURED_HOME_FINANCING_PROGRAMS?.MANUFACTURED_HOME_FINANCING_PROGRAM);
+  return {
+    manufacturer: text(detail.ManufacturedHomeManufacturerName),
+    widthType: text(detail.ManufacturedHomeWidthType),
+    hudCertified: yesNo(detail.ManufacturedHomeHUDCertificateLabelIndicator),
+    hudDataPlateAttached: yesNo(detail.ManufacturedHomeHUDDataPlateAttachedIndicator),
+    hudCertificationLabelIds: sections
+      .map((s) => text(s.ManufacturedHomeHUDCertificationLabelIdentifier))
+      .filter(Boolean),
+    serialNumber: text(detail.ManufacturedHomeSerialNumberIdentifier),
+    installedDate: text(detail.ManufacturedHomeInstalledDate),
+    skirting: yesNo(detail.SkirtingExistsIndicator),
+    financingPrograms: programs
+      .map((p) => {
+        const type = text(p.ManufacturedHomeFinancingProgramEligibilityType);
+        return MH_FINANCING_PROGRAM_LABELS[type] || type;
+      })
+      .filter(Boolean),
+  };
+}
+
+// Returns undefined when there's no COST_APPROACH_DETAIL at all (most
+// appraisals only use the Sales Comparison approach) — same "absent, not
+// empty" convention as extractManufacturedHome, for the same reason.
+function extractCostApproach(valuationAnalysis) {
+  const detail = valuationAnalysis.VALUATION_REPORT?.APPROACH_TO_VALUE?.COST_APPROACH?.COST_APPROACH_DETAIL;
+  if (!detail) return undefined;
+  return {
+    costAnalysisType: text(detail.CostAnalysisType),
+    costMethodType: text(detail.CostMethodType),
+    siteValuationMethodType: text(detail.SiteValuationMethodType),
+    depreciationMethodType: text(detail.DepreciationMethodType),
+    depreciatedCostDwellingsTotal: text(detail.DepreciatedCostDwellingsTotalAmount),
+    siteEstimatedValue: text(detail.SiteEstimatedValueAmount),
+    siteOtherImprovementsAsIs: text(detail.SiteOtherImprovementsAsIsAmount),
+    valueIndicatedByCostApproach: text(detail.ValueIndicatedByCostApproachAmount),
+  };
+}
+
+// Empty array (not undefined) when there are none — the frontend checks
+// .length, matching how comps/otherNarrativeSections already work.
+function extractSiteInfluences(site) {
+  const influences = arr(site.SITE_INFLUENCES?.SITE_INFLUENCE);
+  return influences
+    .map((i) => {
+      const d = i.SITE_INFLUENCE_DETAIL || {};
+      return {
+        type: text(d.SiteInfluenceType),
+        proximity: text(d.SiteInfluenceProximityType),
+        impact: text(d.ValueMarketabilityImpactType),
+        description: text(d.SiteInfluenceDescription),
+      };
+    })
+    .filter((i) => i.type || i.description);
+}
+
 function siteSizeText(site) {
   const val = text(site.SITE_SIZE_LAYOUT?.LotSizeAreaMeasure);
   if (!val) return '';
@@ -600,6 +694,10 @@ export function mapUadToInternalSchema(parsedXml) {
     view: viewText(subjSite),
     designStyle: designStyleText(subjectProperty || {}),
     ...subjRatings, // interiorCondition/exteriorCondition/interiorQuality/exteriorQuality
+    // Capture + display only (see the block comment above extractManufacturedHome)
+    // — deliberately absent from scoring.js's FIELD_GROUPS.
+    manufacturedHome: extractManufacturedHome(subjectProperty || {}),
+    siteInfluences: extractSiteInfluences(subjSite),
   };
 
   // ── Comps ──
@@ -694,6 +792,11 @@ export function mapUadToInternalSchema(parsedXml) {
       effectiveDate: text(reconciliationSummary.AppraisalReportEffectiveDate),
       supervisoryAppraiser: supervisoryMatch ? partyName(supervisoryMatch.party) : '',
     },
+    // Capture + display only, subject-level (see the block comment above
+    // extractManufacturedHome) — undefined when the appraisal has no Cost
+    // Approach section at all (most don't; only Sales Comparison), so the
+    // frontend's presence check renders no "Cost Approach" tab for those.
+    costApproach: extractCostApproach(valuationAnalysis),
     flags: [],
     narrativeTexts: {
       neighborhoodDescription: '',

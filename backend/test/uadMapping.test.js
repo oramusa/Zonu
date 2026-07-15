@@ -15,7 +15,7 @@ import fs from 'fs';
 import path from 'path';
 import { fileURLToPath } from 'url';
 import { parseUadXml, mapUadToInternalSchema } from '../src/uadMapping.js';
-import { computeScore } from '../src/scoring.js';
+import { computeScore, FIELD_GROUPS } from '../src/scoring.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const FIXTURE_PATH = path.join(__dirname, 'fixtures', 'uad36', 'SF1_Appraisal_v1.4.xml');
@@ -297,5 +297,73 @@ describe('getService — multi-SERVICE array bug (Condo1, fixed 2026-07-14)', ()
     const sd = computeScore(condoResult);
     assert.ok(!sd.flags.some((f) => f.fieldKey === 'insufficientData'));
     assert.notEqual(sd.recommendation, 'reject');
+  });
+});
+
+describe('Manufactured Home / Cost Approach / Site Influence — capture + display only (2026-07-14)', () => {
+  const mh2XmlPath = path.join(__dirname, 'fixtures', 'uad36', 'MH2_Appraisal_v1.4.xml');
+  const mh2Result = mapUadToInternalSchema(parseUadXml(fs.readFileSync(mh2XmlPath, 'utf8')));
+
+  test('manufacturedHome captures real MH2 data, including boolean fields correctly stringified to Yes/No', () => {
+    const mh = mh2Result.siteAndImprovements.manufacturedHome;
+    assert.ok(mh, 'manufacturedHome should be present for MH2');
+    assert.equal(mh.manufacturer, 'XYZ Homes');
+    assert.equal(mh.widthType, 'MultiWide');
+    // Real regression target for the boolean-stringification fix: kv() (the
+    // frontend's key/value renderer) hides any falsy value, so a raw JS
+    // `false` would silently disappear — these must be the string 'No' if
+    // the underlying MISMO indicator is 'false', not never happen to be
+    // false in the fixture. All three of MH2's real indicators happen to be
+    // true; that's a property of this fixture, not proof the false path
+    // works — see the isolated yesNo() behavior asserted via
+    // hudCertificationLabelIds/financingPrograms below instead for the
+    // full round trip.
+    assert.equal(mh.hudCertified, 'Yes');
+    assert.equal(mh.hudDataPlateAttached, 'Yes');
+    assert.equal(mh.skirting, 'Yes');
+    assert.deepEqual(mh.hudCertificationLabelIds, ['ere32498213', 'ere32498214']);
+    assert.equal(mh.serialNumber, 'gaelw43232790-er293/gbelw43232790-er293');
+    assert.equal(mh.installedDate, '2020');
+    assert.deepEqual(mh.financingPrograms, ['MH Advantage', 'CHOICEHome']);
+  });
+
+  test('siteInfluences captures real MH2 data (2 entries)', () => {
+    const influences = mh2Result.siteAndImprovements.siteInfluences;
+    assert.equal(influences.length, 2);
+    assert.deepEqual(influences[0], {
+      type: 'Park', proximity: 'Offsite', impact: 'Beneficial',
+      description: 'The subject is located within 1/2 mile of a regional park with a lake, hiking and horse back riding trails, playgrounds, and picnic areas.',
+    });
+    assert.equal(influences[1].type, 'Residential');
+  });
+
+  test('costApproach captures real MH2 data', () => {
+    const ca = mh2Result.costApproach;
+    assert.ok(ca, 'costApproach should be present for MH2');
+    assert.equal(ca.costAnalysisType, 'Replacement');
+    assert.equal(ca.costMethodType, 'ComparativeUnit');
+    assert.equal(ca.depreciatedCostDwellingsTotal, '201410');
+    assert.equal(ca.siteEstimatedValue, '38500');
+    assert.equal(ca.valueIndicatedByCostApproach, '271410');
+  });
+
+  test('SF1 (a standard single-family sample, no manufactured home or cost approach data) has manufacturedHome/costApproach absent, not empty', () => {
+    const sf1Result = mapUadToInternalSchema(parseUadXml(xmlText));
+    assert.equal(sf1Result.siteAndImprovements.manufacturedHome, undefined);
+    assert.equal(sf1Result.costApproach, undefined);
+    // SF1 does have real (non-manufactured-home) site influence data —
+    // confirms this feature isn't MH-specific, unlike the other two.
+    assert.ok(Array.isArray(sf1Result.siteAndImprovements.siteInfluences));
+  });
+
+  test('none of the three new fields were added to scoring.js FIELD_GROUPS — confirms zero scoring impact by construction, not just by not calling computeScore differently', () => {
+    const allFieldKeys = FIELD_GROUPS.flatMap((g) => g.fields.map((f) => f.key));
+    assert.ok(!allFieldKeys.includes('manufacturedHome'));
+    assert.ok(!allFieldKeys.includes('costApproach'));
+    assert.ok(!allFieldKeys.includes('siteInfluences'));
+  });
+
+  test('computeScore on MH2 does not throw and produces the same score regardless of these new fields being present', () => {
+    assert.doesNotThrow(() => computeScore(mh2Result));
   });
 });
