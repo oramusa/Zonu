@@ -364,12 +364,21 @@ function readConditionQuality(unitDetail, structureDetail) {
 // (still blank for multi-unit properties) rather than made array-safe,
 // because "just read IMPROVEMENT[0]" would be concretely wrong for GLA
 // specifically (reports half the real total) — see below for what's used
-// instead. heatingCooling/designStyle still route through the unguarded
-// single-object access and remain blank for multi-unit properties as of
-// this fix — a deliberate, reported-but-not-yet-decided gap, not an
-// oversight (see this decision's investigation notes for why: no
-// PROPERTY_DETAIL-level aggregate exists for either, unlike GLA/condition/
-// quality below).
+// instead.
+//
+// heatingCooling/designStyle DECISION (2026-07-14): still route through
+// the unguarded single-object access and stay blank for multi-unit
+// properties — permanently, not a placeholder pending a later fix.
+// Checked both individually: neither has a PROPERTY_DETAIL-level aggregate
+// the way GLA/condition/quality do (confirmed — no "overall architectural
+// style" or "overall heating system" field exists anywhere in the real
+// sample). The only alternative would be falling back to the first
+// building's value, which is a real guess a multi-unit property can
+// silently get wrong (e.g. a fourplex with different heating per unit) —
+// same class of risk as roomsBelowGrade's exclusion elsewhere in this
+// file, and rejected for the same reason: a plausible-looking wrong answer
+// is worse than a visibly blank one. Revisit only if a real property-level
+// source is found, not by adding a fallback guess.
 //
 // IMPROVEMENT can also include non-dwelling entries — a real comp in the
 // 2-4-unit sample has 2 dwelling units AND 1 Outbuilding (a shed) as
@@ -599,6 +608,15 @@ function viewText(site) {
   return [range, type].filter(Boolean).join(' ');
 }
 
+// DECISION (2026-07-14, see dwellingImprovements' block comment for the
+// full reasoning): deliberately NOT array-safe for multi-unit (2-4 unit)
+// properties — `.IMPROVEMENT.STRUCTURE` silently returns blank on a
+// multi-building property rather than guessing at one building's style.
+// No PROPERTY_DETAIL-level "overall architectural style" aggregate exists
+// to fall back to, and reading IMPROVEMENT[0] would be a real, silently-
+// wrong guess for a property whose buildings differ — same reasoning as
+// roomsBelowGrade's exclusion elsewhere in this file. Permanent, not
+// pending a fix.
 function designStyleText(property) {
   return text(property.IMPROVEMENTS?.IMPROVEMENT?.STRUCTURE?.ARCHITECTURAL_DESIGN?.ArchitecturalDesignCategoryType);
 }
@@ -607,6 +625,13 @@ function designStyleText(property) {
 // zone heating COULD have more than one, but every instance in our sample
 // has exactly one, parsing to a bare object, not an array) — arr()[0]
 // handles either shape without needing to add them to ALWAYS_ARRAY.
+//
+// DECISION (2026-07-14): same as designStyleText above — deliberately NOT
+// array-safe for multi-unit properties. No PROPERTY_DETAIL-level "overall
+// heating system" aggregate exists; a multi-unit property's buildings can
+// legitimately have different heating systems, so reading IMPROVEMENT[0]
+// would be a real guess, not a verified value. Left blank rather than
+// silently wrong. Permanent, not pending a fix.
 function heatingCoolingText(property) {
   const system = property.IMPROVEMENTS?.IMPROVEMENT?.SYSTEM || {};
   const heating = arr(system.HEATING_SYSTEMS?.HEATING_SYSTEM)[0];

@@ -446,6 +446,21 @@ describe('Multi-unit (2-4 unit) properties — Option A (2026-07-14)', () => {
     assert.notEqual(sd.recommendation, 'reject');
   });
 
+  test('heatingCooling/designStyle stay deliberately blank for multi-unit properties (decided 2026-07-14, not an oversight)', () => {
+    // No PROPERTY_DETAIL-level aggregate exists for either (unlike GLA/
+    // condition/quality above), and a multi-unit property's buildings can
+    // legitimately differ — falling back to the first building's value
+    // would be a real, silently-wrong guess, same risk class as
+    // roomsBelowGrade's exclusion. This locks in "stays blank" as the
+    // intended behavior so a future change here is a deliberate, visible
+    // diff to this test, not a silent regression either direction.
+    assert.equal(twoFourResult.siteAndImprovements.heatingCooling, '');
+    assert.equal(twoFourResult.siteAndImprovements.designStyle, '');
+    const c1 = twoFourResult.salesComparison.comps[0];
+    assert.equal(c1.heatingCooling, '');
+    assert.equal(c1.designStyle, '');
+  });
+
   test('SF1/Condo1/Coop1/MH1/MH2 (all single-unit) are unaffected — bedrooms/bathrooms/GLA/condition/quality extraction identical to before this fix', () => {
     // Re-runs a handful of already-locked-in values from earlier describe
     // blocks in this file through the multi-unit-aware code path, to prove
