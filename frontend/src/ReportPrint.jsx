@@ -52,14 +52,13 @@ export default function ReportPrint() {
         var parsed = data.result_json;
         parsed.qualityScore = data.quality_score;
         parsed.recommendation = data.recommendation;
-        // Backend attaches its own _scoreDetail shape (scoring.js's
-        // computeScore — has .recommendation, not .rec), but
-        // plainLanguageSummary() expects the frontend's local per-field
-        // comp-diff shape (.rec, .red, .yellow) that analyzeOne() normally
-        // computes right after fetch in the live app. Match that here too,
-        // or plainLanguageSummary silently falls through to its worst-case
-        // text branch regardless of the actual result.
-        parsed._scoreDetail = computeScore(parsed);
+        // result_json already has the backend's real _scoreDetail attached
+        // (see App.jsx's "FALLBACK-ONLY SCORING LOGIC" comment) — only
+        // compute locally if it's genuinely missing, same as every other
+        // ingestion path now does. This used to unconditionally overwrite
+        // it here, which meant PDF exports could show a different
+        // recommendation than the live app / the actual saved record.
+        parsed._scoreDetail = parsed._scoreDetail || computeScore(parsed);
         setResult(parsed);
       } catch (e) {
         setError("Could not reach the server.");

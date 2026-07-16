@@ -7,29 +7,36 @@ import BatchResultsPanel from "./BatchResultsPanel";
 import { colors, fonts, radius, pageBg, card, label as themeLabel, input as themeInput, btnPrimary, btnGhost, eyebrow, headingMono } from "./theme";
 
 // ============================================================================
-// ⚠️  DUPLICATE SCORING LOGIC — MUST BE KEPT IN SYNC WITH backend/src/scoring.js
+// ⚠️  FALLBACK-ONLY SCORING LOGIC — backend/src/scoring.js is the ONLY
+// authoritative source now. FIXED 2026-07-15.
 // ============================================================================
 // FIELD_GROUPS, buildSubjectValues, computeCompScore, and diffLevel below
-// are an INDEPENDENT, simplified reimplementation of the backend's scoring
-// engine — not shared code, not imported from anywhere. They only drive the
-// Compare Homes table's red/yellow highlighting and the local
-// plainLanguageSummary() text; the actual stored/authoritative risk score
-// always comes from the backend (scoring.js's computeScore, persisted to
-// analyses.result_json). This split has already caused two real,
-// independently-discovered bugs from the two copies drifting apart:
-//   1. bulkPoller.js originally never rebuilt biasAnalysis from the
-//      deterministic scanner (see buildBiasAnalysis's own history).
-//   2. This file's diffLevel/computeCompScore had the SAME blank-subject-
-//      guard bug backend/src/scoring.js had (fixed 2026-07-09 in both
-//      places) — netAdjustmentPct/grossAdjustmentPct were silently never
-//      evaluated against the Fannie Mae 15%/25% thresholds here either,
-//      because this copy didn't even HAVE those thresholds until this fix.
-// A future refactor to stop maintaining two copies of this logic should be
-// seriously considered — e.g. extracting it to a shared package both
-// frontend and backend import, or having the frontend simply fetch/display
-// the backend's already-computed per-comp scores instead of recomputing
-// them locally. Not done here (deliberately out of scope for this fix) —
-// but the next time a scoring bug is found in one copy, check the other.
+// used to be the PRIMARY logic driving Compare Homes' highlighting and the
+// headline text — an independent reimplementation that drifted from the
+// backend's real scoring.js twice (missing thresholds, missing the interior/
+// exterior condition/quality split, no Fair Housing integration at all in
+// its own score, and a completely different — unweighted — aggregation
+// formula from backend's weighted one). The frontend was ALSO discarding
+// the backend's real, already-computed _scoreDetail (persisted in
+// result_json by queue.js/routes/uad.js/bulkPoller.js before saveResult)
+// and overwriting it with this local recomputation immediately after every
+// fetch — meaning the headline could show "approve" while the backend's
+// actual saved recommendation was "review" (Fair Housing floor logic that
+// only exists in scoring.js). That overwrite is gone: CompareTable and
+// plainLanguageSummary() now read result._scoreDetail as the backend sent
+// it (including the new subjectValues field, added so the frontend doesn't
+// need its own buildSubjectValues() just to know what to show in the
+// Subject column).
+//
+// This code is kept as a FALLBACK ONLY, for the edge case of a result
+// missing _scoreDetail entirely (e.g. a row saved before this pattern
+// existed) — every fresh result from any ingestion path already has the
+// real backend _scoreDetail, so this should rarely if ever run. It is NOT
+// kept in sync with scoring.js's real thresholds/weights/Fair Housing logic
+// and should not be treated as correct if it ever does run — if you find
+// yourself debugging a wrong score and the fallback is why, the actual fix
+// is to make sure _scoreDetail reaches the frontend, not to update this
+// copy.
 // ============================================================================
 var FIELD_GROUPS = [
   { group: "Transaction Info", fields: [
@@ -47,8 +54,16 @@ var FIELD_GROUPS = [
     { key: "site", label: "Site" },
     { key: "view", label: "View" },
     { key: "designStyle", label: "Design (Style)" },
-    { key: "qualityOfConstruction", label: "Quality of Construction" },
-    { key: "condition", label: "Condition" }
+    // Matches backend/src/scoring.js's FIELD_GROUPS exactly (as of
+    // 2026-07-15 — see the "FALLBACK-ONLY SCORING LOGIC" comment above).
+    // UAD 3.6 splits the legacy single quality/condition rating into
+    // separate interior/exterior ratings; the legacy single fields are no
+    // longer a real row here, matching backend, so per-field flag lookups
+    // by key actually find a match.
+    { key: "interiorQuality", label: "Interior Quality" },
+    { key: "exteriorQuality", label: "Exterior Quality" },
+    { key: "interiorCondition", label: "Interior Condition" },
+    { key: "exteriorCondition", label: "Exterior Condition" }
   ] },
   { group: "Above Grade", fields: [
     { key: "roomCountTotal", label: "Room Count (Total)" },
@@ -91,8 +106,10 @@ var FIELD_TOOLTIPS = {
   site: "The lot/land size.",
   view: "What can be seen from the property (e.g. street, water, mountains).",
   designStyle: "The architectural style and structure type of the home.",
-  qualityOfConstruction: "How well-built the home is, rated on a quality scale.",
-  condition: "The home's physical condition (e.g. updated, needs repair).",
+  interiorQuality: "How well-built the home's interior is, rated on a quality scale.",
+  exteriorQuality: "How well-built the home's exterior is, rated on a quality scale.",
+  interiorCondition: "The home's interior physical condition (e.g. updated, needs repair).",
+  exteriorCondition: "The home's exterior physical condition (e.g. updated, needs repair).",
   roomCountTotal: "Total number of rooms above ground level.",
   aboveGradeBedrooms: "Number of bedrooms above ground level.",
   aboveGradeBaths: "Number of bathrooms above ground level.",
@@ -440,9 +457,13 @@ export function computeScore(result) {
 export function plainLanguageSummary(result) {
   var sd = result._scoreDetail;
   if (!sd) return "Analysis complete.";
-  if (sd.rec === "approve" && (sd.red + sd.yellow) === 0) return "This appraisal looks solid, no issues found.";
-  if (sd.rec === "approve") return "This appraisal looks mostly solid, with just a few small things noted.";
-  if (sd.rec === "review") {
+  // Backend's real shape uses .recommendation; the local fallback (see the
+  // "FALLBACK-ONLY SCORING LOGIC" comment above FIELD_GROUPS) uses .rec —
+  // read either, preferring the backend's real field name.
+  var rec = sd.recommendation || sd.rec;
+  if (rec === "approve" && (sd.red + sd.yellow) === 0) return "This appraisal looks solid, no issues found.";
+  if (rec === "approve") return "This appraisal looks mostly solid, with just a few small things noted.";
+  if (rec === "review") {
     if (sd.red > 0) return "This appraisal looks okay overall, but " + sd.red + " thing" + (sd.red === 1 ? "" : "s") + " worth double-checking before moving forward.";
     return "This appraisal looks mostly fine, but a handful of details differ from what's expected, worth a quick look.";
   }
@@ -546,7 +567,12 @@ export function CompareTable(props) {
   var result = props.result;
   var printMode = !!props.printMode; // static PDF: always-expanded, no fullscreen, no scroll-clipping
   var comps = (result.salesComparison && result.salesComparison.comps) || [];
-  var sv = buildSubjectValues(result);
+  // Real backend scoreDetail (subjectValues/compScores/flags) — see the
+  // "FALLBACK-ONLY SCORING LOGIC" comment above FIELD_GROUPS. Falls back to
+  // a local recompute only if a result somehow lacks _scoreDetail entirely.
+  var scoreDetail = result._scoreDetail || computeScore(result);
+  var sv = scoreDetail.subjectValues || buildSubjectValues(result);
+  var compScoresList = scoreDetail.compScores || [];
   var av = (result.salesComparison && result.salesComparison.appraisedValue) || "";
   var gl = (result.siteAndImprovements && result.siteAndImprovements.grossLivingArea) || "";
   var allFields = getAllFields();
@@ -675,7 +701,7 @@ export function CompareTable(props) {
                   <div style={{ fontSize: 10.5, opacity: 0.9 }}>{((result.subject && result.subject.address) || "").split(",")[0]}</div>
                 </th>
                 {comps.map(function (c, i) {
-                  var compResult = computeCompScore(c, sv, allFields);
+                  var compResult = compScoresList[i] || computeCompScore(c, sv, allFields);
                   return (
                     <th key={i} style={{ background: "#1e3a56", color: "#fff", padding: big ? "6px 14px" : "11px 14px", textAlign: "center", minWidth: 110, fontWeight: 600 }}>
                       <div style={{ display: big ? "flex" : "block", alignItems: "center", justifyContent: "center", gap: 8, flexWrap: "wrap" }}>
@@ -717,9 +743,25 @@ export function CompareTable(props) {
                           <td style={{ padding: "9px 14px", textAlign: "center", fontWeight: 700, color: "#0D9488", background: "rgba(13,148,136,0.08)", borderRight: "1px solid #D8DEE7" }}>{s}</td>
                           {comps.map(function (c, ci) {
                             var v = c[f.key] || "—";
-                            var l = diffLevel(v, s, f.key);
-                            var maj = l === "major";
-                            var minr = l === "minor";
+                            // Real backend-computed severity for this exact
+                            // (comp, field) pair — scoring.js's real
+                            // thresholds/weights/ordinal-step logic, not the
+                            // generic fallback diffLevel() below. A comp
+                            // with a flags array but no entry for this
+                            // fieldKey means backend evaluated it and found
+                            // no mismatch — correctly renders as unhighlighted,
+                            // not as "unknown".
+                            var compFlags = compScoresList[ci] && compScoresList[ci].flags;
+                            var maj, minr;
+                            if (compFlags) {
+                              var matchedFlag = compFlags.find(function (fl) { return fl.fieldKey === f.key; });
+                              maj = !!matchedFlag && matchedFlag.severity === "red";
+                              minr = !!matchedFlag && matchedFlag.severity === "yellow";
+                            } else {
+                              var l = diffLevel(v, s, f.key);
+                              maj = l === "major";
+                              minr = l === "minor";
+                            }
                             var bg = "transparent";
                             if (maj) bg = "#fef2f2";
                             else if (minr) bg = "#fffbeb";
@@ -1242,7 +1284,10 @@ export default function App() {
     var result2 = row.result_json || {};
     result2.qualityScore = row.quality_score;
     result2.recommendation = row.recommendation;
-    result2._scoreDetail = computeScore(result2);
+    // Prefer the backend's real, saved _scoreDetail (present on every fresh
+    // result) — only fall back to the local recompute if it's genuinely
+    // absent. See the "FALLBACK-ONLY SCORING LOGIC" comment above FIELD_GROUPS.
+    result2._scoreDetail = result2._scoreDetail || computeScore(result2);
     return {
       id: row.id,
       name: row.file_name,
@@ -1393,7 +1438,9 @@ export default function App() {
           var parsed = pollData.result_json;
           parsed.qualityScore = pollData.quality_score;
           parsed.recommendation = pollData.recommendation;
-          parsed._scoreDetail = computeScore(parsed);
+          // Prefer the backend's real, saved _scoreDetail — see the
+          // "FALLBACK-ONLY SCORING LOGIC" comment above FIELD_GROUPS.
+          parsed._scoreDetail = parsed._scoreDetail || computeScore(parsed);
           parsed._backendId = analysisId;
           return parsed;
         }
@@ -1548,9 +1595,8 @@ export default function App() {
   // POST /bulk's uad-subzips response already ran computeScore server-side
   // and saved each result — each item is a { fileName, status, analysisId,
   // error } summary, not the full result. Fetch each done item's full
-  // result_json (same GET /analyze/:id every other path uses) and recompute
-  // _scoreDetail client-side, matching how pollAnalysis enriches every other
-  // result before display.
+  // result_json (same GET /analyze/:id every other path uses) — it already
+  // has the real backend _scoreDetail attached, same as every other path.
   var enrichAndStoreUadSubZipResults = useCallback(function (results) {
     return (async function () {
       var entries = await Promise.all(results.map(function (item, i) {
@@ -1566,7 +1612,9 @@ export default function App() {
             var parsed = data.result_json;
             parsed.qualityScore = data.quality_score;
             parsed.recommendation = data.recommendation;
-            parsed._scoreDetail = computeScore(parsed);
+            // Prefer the backend's real, saved _scoreDetail — see the
+            // "FALLBACK-ONLY SCORING LOGIC" comment above FIELD_GROUPS.
+            parsed._scoreDetail = parsed._scoreDetail || computeScore(parsed);
             parsed._backendId = item.analysisId;
             return { id: item.analysisId, name: item.fileName, status: "done", result: parsed, error: null };
           } catch (e) {

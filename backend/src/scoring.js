@@ -1075,6 +1075,13 @@ export function computeScore(result, options = {}) {
     },
     flags: allFlags,
     fairHousingFlags: fhFlags,
+    // Exposed so the frontend's Compare Homes table can render the exact
+    // subject-side values this scoring run actually used, instead of
+    // maintaining its own independent buildSubjectValues() copy just for
+    // display — see App.jsx's "DUPLICATE SCORING LOGIC" comment for the
+    // 2026-07-15 decision to have the frontend consume this instead of
+    // recomputing it.
+    subjectValues,
     scoreExplanation: buildScoreExplanation(finalScore, avgCompScore, fhPenalty, allFlags, fhFlags, noUsableData),
     methodology: {
       version: 'v3',
