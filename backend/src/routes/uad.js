@@ -35,6 +35,7 @@ import { isValidZipBuffer } from '../pdfValidation.js';
 import { ingestUadZip } from '../uadIngestion.js';
 import { computeScore, buildBiasAnalysis } from '../scoring.js';
 import { createAnalysisRow, markProcessing, saveResult, markError } from '../db.js';
+import { asyncHandler } from '../middleware/asyncHandler.js';
 
 // Disk storage, not memory — matches routes/bulk.js's reasoning: a 60MB+
 // ZIP shouldn't be buffered in RAM per concurrent upload the way
@@ -44,7 +45,7 @@ const upload = multer({ dest: os.tmpdir(), limits: { fileSize: config.maxUadZipS
 export const uadRouter = Router();
 uadRouter.use(requireAuth);
 
-uadRouter.post('/uad', upload.single('file'), async (req, res) => {
+uadRouter.post('/uad', upload.single('file'), asyncHandler(async (req, res, next) => {
   if (!req.file) return res.status(400).json({ error: 'No file uploaded.' });
 
   // Check the actual file signature before spending any work on it —
@@ -121,11 +122,11 @@ uadRouter.post('/uad', upload.single('file'), async (req, res) => {
     if (analysisId) {
       await markError(analysisId, err.message || 'Could not process UAD ZIP.');
     }
-    res.status(500).json({ error: err.message || 'Could not process UAD ZIP.' });
+    next(err);
   } finally {
     // Same cleanup pattern as bulk.js: fire-and-forget removal of the
     // uploaded temp file and the extraction directory.
     fs.rm(req.file.path, { force: true }, () => {});
     fs.rm(extractDir, { recursive: true, force: true }, () => {});
   }
-});
+}));

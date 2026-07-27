@@ -29,7 +29,55 @@ function parsePrintRoute() {
   return { id: id, token: token };
 }
 
+// Real bug found 2026-07-27: a render crash inside ReportPrintContent below
+// (manufacturedHome/siteInfluences passed as raw objects to kv(), which
+// throws "Objects are not valid as a React child") unmounted the whole page
+// to a near-empty <div id="root"> with ZERO visible error anywhere in the
+// pipeline — Puppeteer's page.goto/page.pdf both reported success against
+// that empty page, producing a ~1114-byte "successful" export that was
+// actually blank. No error boundary existed anywhere in this app (checked
+// before writing this one). This one exists specifically to turn a future
+// render crash into a visibly broken page instead of a silently blank one —
+// deliberately does NOT try to recover/retry: a crash here means the
+// underlying data has a real problem, and papering over it with a retry
+// would just hide that again.
+class ReportErrorBoundary extends React.Component {
+  constructor(props) {
+    super(props);
+    this.state = { hasError: false };
+  }
+  static getDerivedStateFromError() {
+    return { hasError: true };
+  }
+  componentDidCatch(error, info) {
+    // Puppeteer has no visible console during a real export — this at least
+    // makes the failure discoverable via the frontend dev server's own
+    // terminal, or a real browser's devtools if this page is ever opened
+    // directly (which is exactly how the original bug was diagnosed).
+    console.error('ReportPrint failed to render:', error, info);
+  }
+  render() {
+    if (this.state.hasError) {
+      return (
+        <div style={{ padding: 40, fontFamily: "sans-serif", color: "#991b1b", textAlign: "center" }}>
+          <div style={{ fontSize: 18, fontWeight: 700, marginBottom: 10 }}>This report could not be rendered.</div>
+          <div style={{ fontSize: 14 }}>Please contact support.</div>
+        </div>
+      );
+    }
+    return this.props.children;
+  }
+}
+
 export default function ReportPrint() {
+  return (
+    <ReportErrorBoundary>
+      <ReportPrintContent />
+    </ReportErrorBoundary>
+  );
+}
+
+function ReportPrintContent() {
   var routeState = useState(parsePrintRoute);
   var route = routeState[0];
 
@@ -172,8 +220,63 @@ export default function ReportPrint() {
         </div>
         <h3 style={sectionTitle}>Site & Improvements</h3>
         <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 10 }}>
-          {Object.entries(result.siteAndImprovements || {}).map(function (entry) { return kv(entry[0], entry[1]); })}
+          {Object.entries(result.siteAndImprovements || {})
+            // Real bug found 2026-07-27, verified live via a real UAD MH2
+            // export: manufacturedHome/siteInfluences are nested object/
+            // array values (added in the Category A MH2 feature work), not
+            // flat scalars — kv() renders {v} directly with no type check,
+            // so passing either straight through threw a real, uncaught
+            // React error ("Objects are not valid as a React child") with
+            // no error boundary anywhere in this tree. React unmounted the
+            // whole page to a near-empty <div id="root">, and Puppeteer
+            // dutifully PDF'd that empty page — a genuinely blank ~1KB PDF
+            // for every UAD-path export with either field present, not a
+            // Puppeteer/navigation bug (confirmed: page.goto/page.pdf both
+            // "succeeded" against the broken empty page). App.jsx's live
+            // Property tab already had this exact filter + dedicated
+            // subsections below (ported from there, not reinvented) —
+            // ReportPrint.jsx just never got updated to match when that
+            // feature shipped, despite this file's whole design goal being
+            // to stay in sync with the live app.
+            .filter(function (entry) { return entry[0] !== "manufacturedHome" && entry[0] !== "siteInfluences"; })
+            .map(function (entry) { return kv(entry[0], entry[1]); })}
         </div>
+        {result.siteAndImprovements && result.siteAndImprovements.manufacturedHome ? (function () {
+          var mh = result.siteAndImprovements.manufacturedHome;
+          return (
+            <div>
+              <h3 style={{ ...sectionTitle, marginTop: 20 }}>Manufactured Home</h3>
+              <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 10 }}>
+                {kv("Manufacturer", mh.manufacturer)}
+                {kv("Width Type", mh.widthType)}
+                {kv("HUD Certified", mh.hudCertified)}
+                {kv("HUD Data Plate Attached", mh.hudDataPlateAttached)}
+                {kv("HUD Certification Label ID(s)", mh.hudCertificationLabelIds.join(", "))}
+                {kv("Serial Number", mh.serialNumber)}
+                {kv("Installed Date", mh.installedDate)}
+                {kv("Skirting", mh.skirting)}
+                {kv("Financing Programs", mh.financingPrograms.join(", "))}
+              </div>
+            </div>
+          );
+        })() : null}
+        {result.siteAndImprovements && result.siteAndImprovements.siteInfluences && result.siteAndImprovements.siteInfluences.length > 0 ? (
+          <div>
+            <h3 style={{ ...sectionTitle, marginTop: 20 }}>Site Influences</h3>
+            {result.siteAndImprovements.siteInfluences.map(function (si, i) {
+              var impactColor = si.impact === "Beneficial" ? "#166534" : si.impact === "Adverse" ? "#991b1b" : "#5b6b80";
+              var impactBg = si.impact === "Beneficial" ? "#f0fdf4" : si.impact === "Adverse" ? "#fef2f2" : "#EEF2F7";
+              return (
+                <div key={i} style={{ display: "flex", gap: 12, alignItems: "flex-start", padding: "10px 14px", background: "#EEF2F7", borderRadius: 6, marginBottom: 8 }}>
+                  <div style={{ flexShrink: 0, fontWeight: 700, fontSize: 12, minWidth: 100 }}>{si.type}</div>
+                  <div style={{ flexShrink: 0, fontSize: 12, color: "#5b6b80", minWidth: 80 }}>{si.proximity}</div>
+                  <div style={{ flexShrink: 0, background: impactBg, color: impactColor, borderRadius: 4, padding: "2px 8px", fontSize: 11, fontWeight: 700 }}>{si.impact}</div>
+                  {si.description ? <div style={{ fontSize: 12.5, color: "#5b6b80" }}>{si.description}</div> : null}
+                </div>
+              );
+            })}
+          </div>
+        ) : null}
       </div>
 
       <div style={section}>

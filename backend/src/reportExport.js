@@ -28,18 +28,65 @@ import { config } from './config.js';
 const PAGE_GOTO_TIMEOUT_MS = 20 * 1000;  // report pages are small, static, same-origin — 20s is generous
 const PDF_GENERATION_TIMEOUT_MS = 20 * 1000;
 
+// Thrown by renderAnalysisPdf when the generated PDF is suspiciously small
+// to be a real report — typed specifically (same convention as
+// InsufficientUploadCapacityError in db.js) so this is a distinguishable
+// failure mode, not a generic Error, if a caller ever wants to branch on it.
+export class EmptyPdfError extends Error {
+  constructor(message) {
+    super(message);
+    this.name = 'EmptyPdfError';
+  }
+}
+
+// Minimum plausible size for a real, fully-rendered report PDF. Anchored to
+// real numbers from the 2026-07-27 blank-PDF bug: a genuinely blank/crashed
+// render (React error boundary's own fallback text, or — before that existed
+// — a fully unmounted <div id="root">) produced exactly 1,114 bytes; a real
+// multi-page report with actual content produced 662,627 bytes. 5KB sits
+// ~4.5x above the observed blank size (comfortable margin against any
+// near-empty render) while still ~129x below a real report (no risk of
+// false-positiving on a legitimately sparse one-page report, which would
+// still carry real embedded font/styling data well into five figures of
+// bytes as a PDF).
+const MIN_PLAUSIBLE_PDF_BYTES = 5 * 1024;
+
 let browserPromise = null;
 
-function getBrowser() {
-  if (!browserPromise) {
-    browserPromise = puppeteer.launch({
-      headless: true,
-      args: ['--no-sandbox', '--disable-setuid-sandbox'], // standard flags for running Chrome in a server/container environment
-    });
-    // If launch itself fails, clear the cached promise so the next call
-    // retries instead of permanently caching a rejected launch.
-    browserPromise.catch(() => { browserPromise = null; });
+// Test-only seam — lets backend/test/reportExport.test.js substitute a fake
+// browser (no real Chrome launch) so renderAnalysisPdf/closeBrowser are unit-
+// testable. Not used by any production code path (server.js/history.js never
+// call this). Pass null/omit to reset to the unlaunched state.
+export function __setBrowserForTesting(browser) {
+  browserPromise = browser ? Promise.resolve(browser) : null;
+}
+
+// Real bug found 2026-07-27: the only self-healing here used to be for
+// launch() itself REJECTING (the .catch() below). If the browser launched
+// successfully and its underlying Chrome process later crashed/disconnected
+// (OOM, killed externally, etc. — confirmed live via a real
+// "ConnectionClosedError: Connection closed" from browser.newPage()),
+// browserPromise stayed a RESOLVED promise pointing at a now-dead Browser
+// object. Every subsequent PDF export call reused that same dead reference
+// and failed identically, forever, until the whole Node process was
+// restarted — a single Chrome crash permanently broke report export for
+// the rest of that server run. Now checks the cached browser's own
+// `.connected` flag (real Puppeteer API, not invented) before reusing it,
+// discarding and relaunching if it's gone stale — the same "don't trust a
+// cached reference without a liveness check" fix as elsewhere in this app.
+async function getBrowser() {
+  if (browserPromise) {
+    const existing = await browserPromise.catch(() => null);
+    if (existing && existing.connected) return existing;
+    browserPromise = null;
   }
+  browserPromise = puppeteer.launch({
+    headless: true,
+    args: ['--no-sandbox', '--disable-setuid-sandbox'], // standard flags for running Chrome in a server/container environment
+  });
+  // If launch itself fails, clear the cached promise so the next call
+  // retries instead of permanently caching a rejected launch.
+  browserPromise.catch(() => { browserPromise = null; });
   return browserPromise;
 }
 
@@ -63,7 +110,23 @@ export async function renderAnalysisPdf(analysisId, printToken) {
     // res.send() only special-cases real Buffers as binary; a plain
     // Uint8Array falls through to JSON serialization (producing a body like
     // {"0":37,"1":80,...} instead of actual PDF bytes). Wrap explicitly.
-    return Buffer.from(pdfBytes);
+    const buffer = Buffer.from(pdfBytes);
+
+    // Defense-in-depth alongside ReportPrint.jsx's error boundary — that
+    // boundary only catches errors that actually THROW during render, not
+    // every way a page could render "successfully" but practically empty
+    // (e.g. a future silent-fetch-failure state, or a section that renders
+    // blank for every field with no exception at all). Deliberately not a
+    // retry: a too-small PDF means something real is wrong upstream, and
+    // the goal is failing visibly here too, not masking a recurring problem
+    // behind a silent second attempt.
+    if (buffer.length < MIN_PLAUSIBLE_PDF_BYTES) {
+      throw new EmptyPdfError(
+        `Generated PDF appears empty or malformed (${buffer.length} bytes, expected at least ${MIN_PLAUSIBLE_PDF_BYTES}) — the report may have failed to render correctly.`
+      );
+    }
+
+    return buffer;
   } finally {
     await page.close();
   }

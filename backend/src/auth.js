@@ -7,7 +7,7 @@ import bcrypt from 'bcrypt';
 import jwt from 'jsonwebtoken';
 import crypto from 'crypto';
 import { config } from './config.js';
-import { findUserById } from './db.js';
+import { findUserById, isTokenRevoked } from './db.js';
 
 export async function hashPassword(plain) {
   return bcrypt.hash(plain, config.bcryptRounds);
@@ -34,7 +34,7 @@ export function hashResetToken(token) {
 
 export function signToken(user) {
   return jwt.sign(
-    { sub: user.id, email: user.email, role: user.role },
+    { sub: user.id, email: user.email, role: user.role, jti: crypto.randomUUID() },
     config.jwtSecret,
     { expiresIn: config.jwtExpiresIn }
   );
@@ -71,12 +71,29 @@ export async function requireAuth(req, res, next) {
     if (!token) return res.status(401).json({ error: 'Missing or invalid Authorization header' });
 
     const payload = verifyToken(token);
+    if (payload.jti && (await isTokenRevoked(payload.jti))) {
+      return res.status(401).json({ error: 'This session has been revoked. Please log in again.' });
+    }
     const user = await findUserById(payload.sub);
     if (!user) return res.status(401).json({ error: 'User no longer exists' });
 
     req.user = user; // { id, email, org_name, role, created_at }
+    req.tokenPayload = payload; // raw JWT claims (jti, exp, sub) — for logout/revocation
     next();
   } catch (err) {
+    // Real bug found 2026-07-16: this used to swallow EVERY error into the
+    // same generic "Invalid or expired token" message with zero logging —
+    // including genuine infra failures (isTokenRevoked/findUserById DB
+    // errors), not just routine expired/malformed-JWT cases. That silently
+    // masked a live incident (the revoked_tokens table was missing from
+    // this DB entirely) as an ordinary auth failure — every authenticated
+    // request in the app failed with no trace of why. jsonwebtoken's own
+    // errors (JsonWebTokenError/TokenExpiredError/NotBeforeError, all named
+    // consistently by that library) are expected/routine and stay quiet;
+    // anything else is unexpected and gets logged loudly.
+    if (err.name !== 'JsonWebTokenError' && err.name !== 'TokenExpiredError' && err.name !== 'NotBeforeError') {
+      console.error('requireAuth: unexpected error (not a routine invalid/expired token):', err);
+    }
     return res.status(401).json({ error: 'Invalid or expired token' });
   }
 }

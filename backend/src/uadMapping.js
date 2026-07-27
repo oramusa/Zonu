@@ -451,13 +451,39 @@ function firstImprovementDetail(property) {
 
 // ── Per-PROPERTY extraction (shared shape for subject and each comp) ────
 
+// Real bug found investigating MH1 (2026-07-16): a property.IMPROVEMENTS.IMPROVEMENT
+// with MORE THAN ONE sibling entry parses as an array (fast-xml-parser), not
+// the bare object every function below used to assume — property.IMPROVEMENTS
+// ?.IMPROVEMENT?.PROPERTY_UNITS (etc.) silently returns undefined on an array.
+// SF1/Condo1/Coop1/MH2's subjects all happen to have exactly ONE top-level
+// IMPROVEMENT (masking this everywhere it was tested), but MH1's subject has
+// THREE: the real Dwelling (a manufactured home) plus a detached Garage and
+// Barn, each its own sibling IMPROVEMENT with ImprovementType=Outbuilding —
+// real, common real-world structure, not an exotic sample. Result: MH1's
+// entire subject GLA/bedrooms/bathrooms/condition/quality/design/heating came
+// back blank, and manufacturedHome came back undefined, despite all of that
+// data being fully present and correctly structured in the real dwelling's
+// own IMPROVEMENT node.
+//
+// dwellingImprovements() already filters IMPROVEMENT entries down to real
+// dwellings (via PROPERTY_UNITS presence — confirmed absent on every
+// Outbuilding entry checked, MH1 included) for the multi-unit case; reusing
+// it here fixes this for single-dwelling-plus-outbuildings properties too,
+// not just multi-unit ones. Verified: MH1's real dwelling DOES have
+// PROPERTY_UNITS (with real BedroomCount/GLA/condition data) — it's not a
+// manufactured-home-specific structural difference, purely the array-vs-
+// object indexing bug.
+function singleRealDwelling(property) {
+  return dwellingImprovements(property)[0] || {};
+}
+
 function extractPropertyUnit(property) {
-  const unit = arr(property.IMPROVEMENTS?.IMPROVEMENT?.PROPERTY_UNITS?.PROPERTY_UNIT)[0] || {};
+  const unit = arr(singleRealDwelling(property).PROPERTY_UNITS?.PROPERTY_UNIT)[0] || {};
   return { area: unit.PROPERTY_UNIT_AREA || {}, detail: unit.PROPERTY_UNIT_DETAIL || {} };
 }
 
 function extractStructure(property) {
-  return property.IMPROVEMENTS?.IMPROVEMENT?.STRUCTURE?.STRUCTURE_DETAIL || {};
+  return singleRealDwelling(property).STRUCTURE?.STRUCTURE_DETAIL || {};
 }
 
 // ── Coverage-gap closure (2026-07-09) — 13 of the 14 fields identified in
@@ -532,7 +558,12 @@ const MH_FINANCING_PROGRAM_LABELS = {
 // .manufacturedHome ?`) relies on this to render nothing for a normal
 // site-built subject, rather than an empty section.
 function extractManufacturedHome(property) {
-  const mh = property.IMPROVEMENTS?.IMPROVEMENT?.MANUFACTURED_HOME;
+  // singleRealDwelling(), not raw property.IMPROVEMENTS?.IMPROVEMENT — see
+  // that helper's comment. Real bug found via MH1: this returned undefined
+  // for a genuine manufactured home whenever a Garage/Barn/other Outbuilding
+  // sat alongside it as a sibling IMPROVEMENT, making IMPROVEMENT parse as
+  // an array instead of the bare object this used to assume.
+  const mh = singleRealDwelling(property).MANUFACTURED_HOME;
   if (!mh) return undefined;
   const detail = mh.MANUFACTURED_HOME_DETAIL || {};
   const sections = arr(mh.MANUFACTURED_HOME_SECTIONS?.MANUFACTURED_HOME_SECTION);
@@ -608,17 +639,35 @@ function viewText(site) {
   return [range, type].filter(Boolean).join(' ');
 }
 
+// Only when exactly one real dwelling exists — i.e. genuinely unambiguous.
+// null for 0 (no real dwelling found) or 2+ (multi-unit) real dwellings.
+function unambiguousDwelling(property) {
+  const dwellings = dwellingImprovements(property);
+  return dwellings.length === 1 ? dwellings[0] : null;
+}
+
 // DECISION (2026-07-14, see dwellingImprovements' block comment for the
 // full reasoning): deliberately NOT array-safe for multi-unit (2-4 unit)
-// properties — `.IMPROVEMENT.STRUCTURE` silently returns blank on a
-// multi-building property rather than guessing at one building's style.
-// No PROPERTY_DETAIL-level "overall architectural style" aggregate exists
-// to fall back to, and reading IMPROVEMENT[0] would be a real, silently-
-// wrong guess for a property whose buildings differ — same reasoning as
-// roomsBelowGrade's exclusion elsewhere in this file. Permanent, not
-// pending a fix.
+// properties — silently returns blank on a multi-building property rather
+// than guessing at one building's style. No PROPERTY_DETAIL-level "overall
+// architectural style" aggregate exists to fall back to, and reading
+// IMPROVEMENT[0] would be a real, silently-wrong guess for a property whose
+// buildings differ — same reasoning as roomsBelowGrade's exclusion
+// elsewhere in this file. Permanent, not pending a fix.
+//
+// FIX (2026-07-16, found via MH1): this used to read raw property.IMPROVEMENTS
+// ?.IMPROVEMENT?.STRUCTURE directly, which also went blank for a genuinely
+// single-dwelling property whenever a Garage/Barn/other Outbuilding sat
+// alongside it as a sibling IMPROVEMENT (making IMPROVEMENT parse as an
+// array) — an unrelated bug that happened to share the same blank symptom
+// as the deliberate multi-unit case above. unambiguousDwelling() (via
+// dwellingImprovements' PROPERTY_UNITS-presence filter, which already
+// correctly excludes Outbuildings) fixes the real bug while still returning
+// null — and therefore blank — for the genuinely ambiguous multi-unit case,
+// preserving the decision above exactly.
 function designStyleText(property) {
-  return text(property.IMPROVEMENTS?.IMPROVEMENT?.STRUCTURE?.ARCHITECTURAL_DESIGN?.ArchitecturalDesignCategoryType);
+  const dwelling = unambiguousDwelling(property);
+  return dwelling ? text(dwelling.STRUCTURE?.ARCHITECTURAL_DESIGN?.ArchitecturalDesignCategoryType) : '';
 }
 
 // HEATING_SYSTEM/COOLING_SYSTEM aren't in ALWAYS_ARRAY (real appraisals with
@@ -632,8 +681,12 @@ function designStyleText(property) {
 // legitimately have different heating systems, so reading IMPROVEMENT[0]
 // would be a real guess, not a verified value. Left blank rather than
 // silently wrong. Permanent, not pending a fix.
+//
+// FIX (2026-07-16): same singleton-vs-ambiguous distinction as
+// designStyleText above — see that comment.
 function heatingCoolingText(property) {
-  const system = property.IMPROVEMENTS?.IMPROVEMENT?.SYSTEM || {};
+  const dwelling = unambiguousDwelling(property);
+  const system = dwelling?.SYSTEM || {};
   const heating = arr(system.HEATING_SYSTEMS?.HEATING_SYSTEM)[0];
   const cooling = arr(system.COOLING_SYSTEMS?.COOLING_SYSTEM)[0];
   const parts = [];

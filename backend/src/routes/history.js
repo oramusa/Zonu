@@ -5,6 +5,7 @@ import {
 } from '../db.js';
 import { requireAuth, signPrintToken } from '../auth.js';
 import { renderAnalysisPdf } from '../reportExport.js';
+import { asyncHandler } from '../middleware/asyncHandler.js';
 
 export const historyRouter = Router();
 historyRouter.use(requireAuth);
@@ -23,49 +24,139 @@ function withTimeout(promise, ms, message) {
   return Promise.race([promise, timeout]).finally(() => clearTimeout(timer));
 }
 
-historyRouter.get('/history', async (req, res) => {
+historyRouter.get('/history', asyncHandler(async (req, res) => {
   const userId = req.user.id;
   const search = req.query.search || null;
   const rows = await listUserHistory(userId, { search });
   res.json(rows);
-});
+}));
 
-historyRouter.get('/history/shared', async (req, res) => {
+historyRouter.get('/history/shared', asyncHandler(async (req, res) => {
   const search = req.query.search || null;
   const rows = await listSharedHistory({ search });
   res.json(rows);
-});
+}));
+
+// CSV field escaping per RFC 4180: wrap in quotes (doubling any internal
+// quotes) whenever a value contains a comma, quote, or newline — otherwise
+// leave it bare. null/undefined become an empty cell, not the string "null".
+export function csvCell(value) {
+  if (value === null || value === undefined) return '';
+  const s = String(value);
+  if (/[",\n\r]/.test(s)) return '"' + s.replace(/"/g, '""') + '"';
+  return s;
+}
+export function csvRow(values) {
+  return values.map(csvCell).join(',') + '\r\n';
+}
+
+// GET /api/history/export-csv?search=... — summary-level CSV of the
+// requesting user's own analyses (same ownership scope as GET /history;
+// no plan gating — available to every account type). NOT the full/detailed
+// structured export (every field, full Fair Housing findings) matching the
+// PDF's complete content — that's explicitly out of scope here, a separate
+// future feature.
+//
+// Reuses listUserHistory (same query GET /history already uses, including
+// its optional `search` filter) rather than a bespoke query, so the CSV's
+// rows and totals are guaranteed to come from the exact same dataset — no
+// risk of the totals section drifting from what's actually exported.
+// listUserHistory returns every status (pending/processing/done/error),
+// not just completed analyses — a row without a finished result_json still
+// gets an export row (blank Risk Score/Recommendation/etc. cells) rather
+// than being silently dropped, since a user's own history includes those
+// too. Fair Housing/recommendation totals only bucket rows that actually
+// have a value, but the exported row count always matches the full dataset.
+historyRouter.get('/history/export-csv', asyncHandler(async (req, res) => {
+  const userId = req.user.id;
+  const search = req.query.search || null;
+  const rows = await listUserHistory(userId, { search });
+
+  let csv = csvRow([
+    'File Name', 'Subject Address', 'Appraised Value', 'Risk Score',
+    'Recommendation', 'Red Flags', 'Yellow Flags', 'Fair Housing Risk Level', 'Date Analyzed',
+  ]);
+
+  const recommendationCounts = { approve: 0, review: 0, reject: 0 };
+  const biasRiskCounts = { none: 0, low: 0, medium: 0, high: 0 };
+  let totalRed = 0, totalYellow = 0;
+  let scoreSum = 0, scoreCount = 0;
+
+  for (const row of rows) {
+    const rj = row.result_json || {};
+    const address = rj.subject && rj.subject.address;
+    const appraisedValue = rj.salesComparison && rj.salesComparison.appraisedValue;
+    const red = rj._scoreDetail && rj._scoreDetail.red;
+    const yellow = rj._scoreDetail && rj._scoreDetail.yellow;
+    const dateAnalyzed = row.completed_at || row.created_at;
+
+    csv += csvRow([
+      row.file_name, address, appraisedValue, row.quality_score,
+      row.recommendation, red, yellow, row.bias_risk_level,
+      dateAnalyzed ? new Date(dateAnalyzed).toISOString() : '',
+    ]);
+
+    if (row.recommendation && recommendationCounts.hasOwnProperty(row.recommendation)) {
+      recommendationCounts[row.recommendation]++;
+    }
+    if (row.bias_risk_level && biasRiskCounts.hasOwnProperty(row.bias_risk_level)) {
+      biasRiskCounts[row.bias_risk_level]++;
+    }
+    if (typeof red === 'number') totalRed += red;
+    if (typeof yellow === 'number') totalYellow += yellow;
+    if (typeof row.quality_score === 'number') { scoreSum += row.quality_score; scoreCount++; }
+  }
+
+  const avgScore = scoreCount > 0 ? (scoreSum / scoreCount).toFixed(1) : '';
+
+  // Blank row + a single-cell "TOTALS" header make this section visually
+  // distinct from the data rows once opened in a spreadsheet — verified by
+  // opening the actual generated file (see history.test.js) rather than
+  // assuming a raw CSV structure renders sensibly.
+  csv += csvRow([]);
+  csv += csvRow(['TOTALS']);
+  csv += csvRow(['Total Analyses', rows.length]);
+  csv += csvRow(['Count by Recommendation', `Approved: ${recommendationCounts.approve}, Review: ${recommendationCounts.review}, Reject: ${recommendationCounts.reject}`]);
+  csv += csvRow(['Total Red Flags', totalRed]);
+  csv += csvRow(['Total Yellow Flags', totalYellow]);
+  csv += csvRow(['Count by Fair Housing Risk Level', `None: ${biasRiskCounts.none}, Low: ${biasRiskCounts.low}, Medium: ${biasRiskCounts.medium}, High: ${biasRiskCounts.high}`]);
+  csv += csvRow(['Average Risk Score', avgScore]);
+
+  res.set('Content-Type', 'text/csv');
+  res.set('Content-Disposition', 'attachment; filename="appraisal-history-export.csv"');
+  res.send(csv);
+}));
 
 // GET /api/history/bias-review?level=high  -> compliance view, scoped to the requesting user's own analyses.
 // (Extend with an admin/org-wide check before allowing level queries across other users' data.)
-historyRouter.get('/history/bias-review', async (req, res) => {
+historyRouter.get('/history/bias-review', asyncHandler(async (req, res) => {
   const level = req.query.level || 'high';
   if (!['low', 'medium', 'high'].includes(level)) {
     return res.status(400).json({ error: 'level must be one of: low, medium, high' });
   }
   const rows = await listByBiasRiskLevel(level, { userId: req.user.id });
   res.json(rows);
-});
+}));
 
-historyRouter.post('/history/:id/share', async (req, res) => {
+historyRouter.post('/history/:id/share', asyncHandler(async (req, res) => {
   const userId = req.user.id;
   const { shared } = req.body;
   await setShared(req.params.id, userId, !!shared);
   res.json({ ok: true });
-});
+}));
 
-historyRouter.post('/history/:id/favorite', async (req, res) => {
+historyRouter.post('/history/:id/favorite', asyncHandler(async (req, res) => {
   const userId = req.user.id;
   const { favorite } = req.body;
   await setFavorite(req.params.id, userId, !!favorite);
   res.json({ ok: true });
-});
+}));
 
-historyRouter.delete('/history/:id', async (req, res) => {
+historyRouter.delete('/history/:id', asyncHandler(async (req, res) => {
   const userId = req.user.id;
   await deleteAnalysis(req.params.id, userId);
   res.json({ ok: true });
-});
+}));
 
 // --- Recipient-based sharing ---
 // GET /api/history/:id/recipients — list everyone with access (owner only)
@@ -101,19 +192,30 @@ historyRouter.delete('/history/:id/recipients/:email', async (req, res) => {
 });
 
 // GET /api/history/shared-with-me — reports OTHER people have shared with my email
-historyRouter.get('/history/shared-with-me', async (req, res) => {
+historyRouter.get('/history/shared-with-me', asyncHandler(async (req, res) => {
   const rows = await listReceivedShares(req.user.email);
   res.json(rows);
-});
+}));
+
+// Pure guard, no DB access of its own — takes the already-fetched row and
+// requesting user id, decides whether export may proceed. Extracted so this
+// ownership/status logic is unit-testable without a live DB connection (this
+// backend's whole test suite runs with zero DB dependency — see
+// backend/test/reportRoutes.test.js).
+export function checkExportAllowed(row, requestingUserId) {
+  if (!row) return { allowed: false, status: 404, error: 'Not found' };
+  if (row.user_id !== requestingUserId) return { allowed: false, status: 403, error: 'Not your analysis' };
+  if (row.status !== 'done') return { allowed: false, status: 400, error: 'This analysis has not finished processing yet.' };
+  return { allowed: true };
+}
 
 // POST /api/history/:id/export — generate a PDF of this report via Puppeteer.
 // Ownership check follows the same pattern as GET /api/analyze/:id.
-historyRouter.post('/history/:id/export', async (req, res) => {
+historyRouter.post('/history/:id/export', async (req, res, next) => {
   try {
     const row = await getAnalysis(req.params.id);
-    if (!row) return res.status(404).json({ error: 'Not found' });
-    if (row.user_id !== req.user.id) return res.status(403).json({ error: 'Not your analysis' });
-    if (row.status !== 'done') return res.status(400).json({ error: 'This analysis has not finished processing yet.' });
+    const check = checkExportAllowed(row, req.user.id);
+    if (!check.allowed) return res.status(check.status).json({ error: check.error });
 
     const printToken = signPrintToken(row.id);
     const pdfBuffer = await withTimeout(
@@ -126,6 +228,6 @@ historyRouter.post('/history/:id/export', async (req, res) => {
     res.set('Content-Disposition', `attachment; filename="appraisal-report-${row.id}.pdf"`);
     res.send(pdfBuffer);
   } catch (err) {
-    res.status(500).json({ error: err.message || 'Could not generate report.' });
+    next(err);
   }
 });

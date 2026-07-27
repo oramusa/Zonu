@@ -1,19 +1,21 @@
 import { Router } from 'express';
 import { hashPassword, verifyPassword, signToken, requireAuth, generateResetToken, hashResetToken } from '../auth.js';
 import { validatePasswordStrength } from '../passwordPolicy.js';
+import { authLimiter, passwordResetLimiter } from '../middleware/rateLimit.js';
+import { asyncHandler } from '../middleware/asyncHandler.js';
 import { config } from '../config.js';
 import {
   createUser, findUserByEmail, findUserById, createIndividualAccountForUser,
   upgradeToTeamPlan, recordEnterpriseLead,
   createPasswordReset, findValidPasswordReset, markPasswordResetUsed,
-  invalidateOtherPasswordResets, updateUserPassword,
+  invalidateOtherPasswordResets, updateUserPassword, revokeToken,
 } from '../db.js';
 
 export const authRouter = Router();
 
 const isValidEmail = (e) => /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(e);
 
-authRouter.post('/auth/signup', async (req, res) => {
+authRouter.post('/auth/signup', authLimiter, async (req, res, next) => {
   try {
     const { email, password, orgName, plan } = req.body;
     if (!email || !isValidEmail(email)) return res.status(400).json({ error: 'Valid email is required' });
@@ -51,11 +53,11 @@ authRouter.post('/auth/signup', async (req, res) => {
       requestedEnterprise,
     });
   } catch (err) {
-    res.status(500).json({ error: err.message });
+    next(err);
   }
 });
 
-authRouter.post('/auth/login', async (req, res) => {
+authRouter.post('/auth/login', authLimiter, async (req, res, next) => {
   try {
     const { email, password } = req.body;
     if (!email || !password) return res.status(400).json({ error: 'Email and password are required' });
@@ -69,12 +71,29 @@ authRouter.post('/auth/login', async (req, res) => {
     const token = signToken(user);
     res.json({ token, user: { id: user.id, email: user.email, orgName: user.org_name, role: user.role } });
   } catch (err) {
-    res.status(500).json({ error: err.message });
+    next(err);
   }
 });
 
-authRouter.get('/auth/me', requireAuth, async (req, res) => {
+authRouter.get('/auth/me', requireAuth, asyncHandler(async (req, res) => {
   res.json({ user: { id: req.user.id, email: req.user.email, orgName: req.user.org_name, role: req.user.role } });
+}));
+
+// POST /api/auth/logout — revokes the presented token's jti so it's rejected
+// by requireAuth immediately, rather than staying valid until its natural
+// 7-day expiry. Tokens issued before the jti claim existed have none to
+// revoke — logout for those is client-side-only (discarding the token),
+// same as before this endpoint existed.
+authRouter.post('/auth/logout', requireAuth, async (req, res, next) => {
+  try {
+    const { jti, exp } = req.tokenPayload || {};
+    if (jti && exp) {
+      await revokeToken(jti, req.user.id, new Date(exp * 1000));
+    }
+    res.json({ message: 'Logged out successfully' });
+  } catch (err) {
+    next(err);
+  }
 });
 
 const RESET_TOKEN_TTL_MS = 60 * 60 * 1000; // 1 hour
@@ -84,7 +103,7 @@ const GENERIC_FORGOT_MESSAGE = 'If an account exists for that email, a password 
 // Always returns the same generic message whether or not the email exists —
 // otherwise this endpoint becomes a way to enumerate registered accounts by
 // email address just from the response differing.
-authRouter.post('/auth/forgot-password', async (req, res) => {
+authRouter.post('/auth/forgot-password', passwordResetLimiter, async (req, res, next) => {
   try {
     const { email } = req.body;
     if (!email || !isValidEmail(email)) return res.status(400).json({ error: 'Valid email is required' });
@@ -116,12 +135,12 @@ authRouter.post('/auth/forgot-password', async (req, res) => {
     // whether the email exists either.
     res.json({ message: GENERIC_FORGOT_MESSAGE });
   } catch (err) {
-    res.status(500).json({ error: err.message });
+    next(err);
   }
 });
 
 // POST /api/auth/reset-password { token, newPassword }
-authRouter.post('/auth/reset-password', async (req, res) => {
+authRouter.post('/auth/reset-password', passwordResetLimiter, async (req, res, next) => {
   try {
     const { token, newPassword } = req.body;
     if (!token) return res.status(400).json({ error: 'Reset token is required' });
@@ -144,6 +163,6 @@ authRouter.post('/auth/reset-password', async (req, res) => {
 
     res.json({ message: 'Password has been reset. You can now log in with your new password.' });
   } catch (err) {
-    res.status(500).json({ error: err.message });
+    next(err);
   }
 });

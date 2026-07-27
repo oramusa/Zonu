@@ -9,14 +9,14 @@ export const accountRouter = Router();
 accountRouter.use(requireAuth);
 
 // GET /api/account -> { ...account fields, members: [...] }
-accountRouter.get('/account', async (req, res) => {
+accountRouter.get('/account', async (req, res, next) => {
   try {
     const account = await getAccountForUser(req.user.id);
     if (!account) return res.status(404).json({ error: 'No account found.' });
     const members = await listAccountMembers(account.id);
     res.json(Object.assign({}, account, { members }));
   } catch (err) {
-    res.status(500).json({ error: err.message || 'Could not load account.' });
+    next(err);
   }
 });
 

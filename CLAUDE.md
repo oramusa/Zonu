@@ -4,6 +4,101 @@
 
 ---
 
+## 🚨 LAUNCH-BLOCKING — NOT DONE (tracked 2026-07-15)
+
+**Field-mapping validation against a real, varied sample set of 1004 PDF
+forms** — catch edge cases in the AI/PDF-extraction path
+(`aiAnalysis.js`) before a paying customer hits them.
+
+**Status: NOT done.** Do not confuse this with the extensive UAD 3.6
+testing completed this session (see "MH2/2-4-unit property-type testing"
+sections below) — that validated the deterministic XML path
+(`uadMapping.js`) across 12 real Fannie Mae samples. **This is a
+separate, still-open item for the PDF path specifically.**
+
+Why this matters and is genuinely different from the UAD 3.6 testing
+already done:
+- The AI/PDF path is probabilistic (Claude reading a scanned/generated
+  PDF), fundamentally different failure modes than UAD 3.6's deterministic
+  XML parsing (e.g. misreading a field, unusual PDF layouts, scan
+  quality issues) — UAD 3.6 testing does not surface these
+- Most real-world submissions today are still PDFs (UAD 3.6 adoption is
+  still ramping toward the Nov 2, 2026 mandate) — the PDF path is likely
+  still the primary real-world usage path at launch
+- Currently blocked from testing this at all: Anthropic API credits are
+  exhausted (see billing note elsewhere in this doc) — need credits
+  restored at console.anthropic.com before this can be run
+
+**Next step when unblocked:** run a varied set of real 1004 PDFs (not
+just the synthetic fixtures used for other testing) through `/api/analyze`,
+check extraction accuracy across different scan qualities/layouts/
+property types, same rigor as the UAD 3.6 property-type testing.
+
+---
+
+## ✅ RESOLVED — Frontend/Backend Scoring Duplication (2026-07-15)
+
+**This was launch-blocking and is now fixed.** The long-flagged
+duplication between `scoring.js` (backend) and `App.jsx` (frontend) was
+worse than "code smell" — it caused a genuine correctness bug where the
+**frontend headline could show "approve" while the backend's real, saved
+recommendation was "review."**
+
+**Root cause:** the frontend had its own independent copy of
+`buildSubjectValues`/`computeCompScore`/`diffLevel`/`FIELD_GROUPS`, which
+had diverged significantly from the backend's real logic:
+- Missing the 4 interior/exterior condition/quality fields entirely
+- Flat 10% threshold instead of backend's real per-field/ordinal/
+  categorical thresholds
+- Unweighted red/yellow proportion formula instead of backend's weighted-
+  points system
+- **Zero Fair Housing integration in the frontend's local score** — so a
+  report with genuine coded language, floored to "review" by the backend,
+  could still show "approve" in the frontend's own headline computation
+
+**The real absurdity:** the backend's correct, fully-computed
+`_scoreDetail` (weighted scores, real flags, FH penalty applied) was
+*already* being sent to and received by the frontend inside `result_json`
+— the frontend was just **overwriting it with its own wrong recomputation**
+immediately after fetching, at 4 call sites (3 in `App.jsx`, 1 in
+`ReportPrint.jsx`).
+
+**Fix — Option (a): frontend now consumes backend's real data instead of
+recomputing.** Not new infrastructure — deleted the overwrite, wired
+existing correct data through:
+- Backend: `computeScore()` now also returns `subjectValues` (additive,
+  non-breaking) so frontend doesn't need its own `buildSubjectValues()`
+  copy for display
+- Frontend: all 4 overwrite sites now prefer backend's real value,
+  falling back to local recompute only if genuinely absent.
+  `plainLanguageSummary()` reads backend's real `.recommendation`.
+  `CompareTable` reads backend's real `compScores`/`flags` for header
+  score and per-cell coloring. `FIELD_GROUPS` now matches backend's
+  canonical field list exactly (including the interior/exterior split),
+  so Compare Homes can finally display fields it structurally couldn't
+  show correctly before.
+
+**Verified heavily, not just implemented:**
+- Real UAD sample end-to-end: Risk Score 27, "Looks Good," Flags (18)
+  with real 5-high/13-medium breakdown, real weighted per-comp scores
+- **Reproduced the exact original bug on purpose to confirm the fix**: a
+  synthetic result via the real `computeScore()` (simulating `queue.js`'s
+  actual pipeline), engineered with a clean comp set but genuine coded
+  Fair Housing language flooring the score to 40/review — confirmed live
+  the headline now correctly shows review-band text, not "looks solid"
+- Compare Homes confirmed showing real Interior/Exterior Quality/
+  Condition rows with correct values
+- Full backend suite 148/148, frontend production build clean
+
+**Not yet verified:** the real PDF/AI ingestion path end-to-end — still
+blocked on Anthropic credit exhaustion. The fix is ingestion-path-agnostic
+(`queue.js` attaches `_scoreDetail` identically to `routes/uad.js`), but
+needs a real run once credits are restored — don't assume it works on the
+PDF path just because it's confirmed on UAD, given how many "should work
+the same" assumptions this session has found to be wrong in practice.
+
+---
+
 ## Stack Context
 
 - Frontend: React/Vite
@@ -764,6 +859,372 @@ single-family, 2 manufactured housing, 2 condo, 1 co-op, 2 multi-unit) —
 worth running the remaining untested ones (Condo2, MH2, both 2-4-unit
 scenarios) through the same scrutiny, given how much this round of testing
 found.
+
+### Part 6: Bulk Upload extended to accept ZIP-of-UAD-ZIPs — DONE (2026-07-14)
+
+Bulk Upload's "Upload ZIP" card now also accepts a ZIP containing multiple
+UAD 3.6 sub-ZIPs (not just its original ZIP-of-PDFs format), auto-detected
+server-side after extraction (not a user-facing choice — the ambiguity is
+only knowable after opening the file, unlike the earlier PDF/UAD zone
+confusion which was a pre-upload UI ambiguity).
+
+- `findZipsRecursive`/`isValidZipPath` added alongside existing PDF
+  detection in `routes/bulk.js`
+- Mixed PDF+sub-ZIP contents in one outer ZIP → `400`, no partial
+  processing (explicit error, not silent priority-guessing)
+- Sub-ZIP count capped at 100 per outer ZIP → `400` with clear message
+  pointing to smaller batches if exceeded
+- Sub-ZIP path runs synchronously (capped-concurrency, 4 at a time),
+  reusing the same `ingestUadZip → computeScore → buildBiasAnalysis →
+  saveResult` sequence as single UAD upload — no BullMQ, same reasoning as
+  before (each sub-ZIP is sub-second/CPU-bound, not a slow external
+  dependency like the Anthropic Batch API)
+- `renderBatchResultsPanel` lifted into a standalone `BatchResultsPanel.jsx`
+  component (its third consumer, after PDF Batch Mode and multi-UAD-ZIP —
+  worth doing properly at this point rather than a third inline copy)
+- Real fixtures added: `Condo1_Appraisal_v1.4.xml`,
+  `Coop1_Appraisal_v1.4.xml`, `MH1_Appraisal_v1.4.xml`, and
+  `bulk_uad_subzips.zip` (all four real samples zipped together)
+
+**Critical bug found while testing the 100-cap: `unzipper`'s
+`.Extract({path}).promise()` silently truncates extraction at exactly 16
+entries for any ZIP with more than 16 files** — no error, deterministic,
+confirmed via direct repro. **This was already live in production on the
+single-UAD-upload path too** — real delivery ZIPs commonly have 20-40+
+photos in their images folder, so this had been silently truncating real
+uploads the whole time, not something newly introduced. Fixed with a new
+`zipExtract.js` (reliable `unzipper.Open` + manual per-entry extraction,
+verified up to 101 files), swapped into both `routes/bulk.js` and
+`uadIngestion.js`. `zipExtract.test.js` added (6 tests) locking this in.
+
+**Condo1 `getService` fix — the fix proposed earlier in this document
+(Part 3) had been approved-in-spirit but never actually applied** (session
+moved to a different bug before circling back, correctly not applied
+without explicit go-ahead). Confirmed via direct code inspection
+(`getService` still had the original single-object assumption), then
+applied: `arr(deal?.SERVICES?.SERVICE).find(s => s.VALUATION) ||
+services[0] || {}`. **Verified: Condo1 now maps 4 comps (was 0), 19
+narrative sections (was 0), score 2/approve (was 100/reject).** Regression
+tests added; the bulk-ZIP-of-ZIPs end-to-end test (which had explicitly
+locked in the bug as "expected" behavior) updated to assert correct
+behavior instead.
+
+### ⚠️ Git safety scare — found and resolved (2026-07-14)
+
+**While investigating the Condo1 fix status, discovered that this entire
+multi-day UAD 3.6/report-export/bulk-upload effort had never been
+committed to git** — `uadMapping.js` and everything else was sitting
+modified/untracked on `main` the whole time. If the local working
+directory had been lost, all of today's and recent sessions' work —
+field mapping, the critical adjustment-threshold compliance fix, report
+export, bulk upload extensions — could have been gone.
+
+**Resolved:** committed everything in 6 logical commits (backend features
+→ bulk/critical-fix → tests/fixtures → frontend → docs → the `getService`
+fix). Verified clean working tree, 129/129 tests passing against the
+committed state.
+
+**Lesson for future sessions: verify `git status`/commits periodically
+during long working sessions, not just at the very end** — don't assume
+work is safely saved just because Claude Code is actively editing files.
+
+### Bonus bug found during the git check: case-sensitivity landmine — FIXED
+
+`frontend/src/bulkUploadTab.jsx` was tracked in git under that lowercase
+filename, but `App.jsx` imports it as `"./BulkUploadTab"` (capital B/T).
+**macOS's case-insensitive filesystem masked this completely all
+session** — worked perfectly in local dev, but would have **broken
+immediately on any case-sensitive filesystem**: Linux, Docker, and most
+CI/CD and production hosting environments. This is exactly the kind of
+bug that works fine until the first real deployment, then fails in a
+confusing way.
+
+**Fixed:** `git mv bulkUploadTab.jsx BulkUploadTab.jsx` (recognized as a
+proper rename), committed separately with explanation. Verified: correct
+on-disk filename, Vite dev server clean, `npm run build` (production
+build) succeeds, live browser test clean, full suite 129/129 passing.
+
+**Status as of 2026-07-14: all of today's UAD 3.6 work — ingestion,
+multi-select, Bulk Upload's dual-path extension, the critical `unzipper`
+truncation fix, the Condo1 fix, and the case-sensitivity fix — is
+implemented, tested, verified live, and safely committed on `main`.**
+
+---
+
+## Batch Mode vs. Bulk Upload — investigated, NOT redundant (2026-07-14)
+
+Question raised: is Batch Mode redundant given Bulk Upload exists?
+**Answer, based on real code investigation, not assumption: no — keep
+both.** They serve genuinely different, non-overlapping use cases:
+
+- **Batch Mode**: purely client-side sequential loop calling the same
+  `analyzeOne()`/`/analyze` real-time path as Single Upload, once per
+  file. Full API price. No server-side job record — browser tab must stay
+  open for the grouped progress view (though already-enqueued files do
+  keep processing server-side and land in History even if the tab closes,
+  just without the grouped view). PDF-only, no ZIP/UAD awareness. Real use
+  case: **"I have 5 files and want results back in the next couple
+  minutes while I wait."**
+- **Bulk Upload**: server-side (`bulk_jobs` row created immediately,
+  processed via Anthropic's Batch API, `bulkPoller.js` updates
+  independently of any open tab). **Genuinely cheaper — Batch API bills at
+  50% of real-time rate** (`ESTIMATED_CENTS_PER_FILE = 20` vs. full
+  price), not just a UX difference. No latency guarantee — "can take up
+  to about an hour, even for small batches." Handles raw PDFs, ZIP-of-PDFs,
+  and (as of Part 6 above) ZIP-of-UAD-sub-ZIPs — broader content-type
+  support than Batch Mode. Survives tab close/reload by design. Real use
+  case: **"I have 200 files and don't need them for an hour."**
+
+Checked for any unique Batch Mode code (endpoint, error handling, UI) —
+none found; it shares `BatchResultsPanel` with everything else now. The
+only thing unique to Batch Mode is the behavioral model itself (real-time
+price, no server job record, must stay open) — a real tradeoff, not
+leftover/dead code. **Removing it would eliminate the only "small batch,
+fast turnaround" option** — Bulk Upload's Batch API path cannot return in
+under a minute per file by design.
+
+No usage data exists to know how often either path is actually used in
+practice (no analytics/telemetry anywhere in the codebase; current DB
+rows are almost entirely this session's own test data, not real users) —
+worth revisiting this decision once real usage data exists, but the
+current call is to keep both based on the genuine behavioral distinction.
+
+---
+
+## `schema.sql` drift — found and fully resolved (2026-07-14)
+
+**Found while investigating the Batch Mode question:** `backend/db/schema.sql`
+was missing `bulk_jobs`/`bulk_job_items` entirely — a fresh database setup
+from that file alone would be missing tables Bulk Upload depends on,
+breaking that feature immediately for anyone (new machine, collaborator,
+disaster recovery) who tried to set up the app from scratch.
+
+**Fixed and verified rigorously:** built a genuinely fresh Postgres
+database from `schema.sql` alone, diffed `\d` output against the live dev
+DB — confirmed byte-for-byte identical for the two tables.
+
+**Expanded scope once the drift pattern was confirmed:** the same check
+revealed **6 more missing tables** (`accounts`, `account_members`, `teams`,
+`team_members`, `connections`, `enterprise_leads`) — Teams, Network/
+Connections, and the Enterprise lead form would all have been broken on a
+fresh setup too. Fixed the same way. **Caught two more real drift issues
+along the way, via the same rigorous full-table diff (not limited to the
+8 tables originally in scope):**
+- `analyses.favorite` column was missing from `schema.sql` entirely —
+  added live via an untracked `ALTER TABLE` at some point, never
+  backported into the schema file
+- `accounts`' column order didn't exactly match live (cosmetic, not a
+  real difference, fixed for an exact match anyway)
+
+**Final verification:** fresh database built from `schema.sql` alone
+(zero errors, 33 objects created), `\d` output diffed for **all 12 live
+tables** (not just the 8 touched) against that fresh build — every one
+now matches exactly. Test databases cleaned up. Committed.
+
+**`backend/db/schema.sql` is now a true, verified record of the live
+schema** — a fresh `psql $DATABASE_URL -f db/schema.sql` setup will
+actually produce a fully working database for every feature in the app,
+for the first time. This closes a real, previously-invisible
+disaster-recovery/onboarding gap.
+
+---
+
+## MH2 property-type testing — real findings (2026-07-14)
+
+Continuing the pattern of "test a new property type → find something
+real": user uploaded MH2 (manufactured housing scenario 2) and provided
+the real human-readable PDF for reference (public Fannie Mae synthetic
+sample data — safe to review, not customer PII).
+
+**Core pipeline confirmed working correctly on MH2**: subject/comps/
+appraiser/flags/scoring all populate correctly (score 27/approve, 18
+flags, 4 comps, real addresses/values) — no extraction bugs found in
+fields the schema already supports.
+
+**Three genuine feature gaps identified (NOT bugs — no schema field
+exists at all, so there's nothing for the mapper to have extracted into):**
+1. **Manufactured Home details** — manufacturer name, HUD Data Plate/
+   Certification Label, MH Advantage/CHOICEHome certification program,
+   serial number, install date, skirting. Real substantial data in the
+   XML, zero schema representation anywhere.
+2. **Cost Approach** — depreciated cost breakdown, site value, cost
+   method/type. `salesComparison` is currently the only valuation-approach
+   object in the schema; no `costApproach` object exists.
+3. **Site Influence** — proximity/impact ratings (e.g. "Park, Offsite,
+   Beneficial"). Real structured repeating data, zero schema
+   representation.
+
+These three remain **documented, scoped-but-not-built feature gaps
+awaiting a product decision** — building any of them is new schema +
+mapping + scoring-integration work, not a quick fix. Worth deciding
+deliberately whether Cost Approach data is even relevant to AppraisalIQ's
+risk-scoring use case (Sales Comparison Approach may be the only thing
+that matters for Fair Housing/adjustment-threshold/comp-quality checks)
+before building any of this.
+
+**Category B — a real narrative-scanning compliance gap, found and FIXED
+(higher priority than the three feature gaps above):**
+
+MH2's real XML has narrative/commentary text living in **6 additional
+fields outside `VALUATION_COMMENTARY`** (the only container the Fair
+Housing/narrative scanner previously read): `StructureValuationCommentText`,
+`SiteEstimatedValueCommentDescription`, `SalesComparisonCommentDescription`,
+`ManufacturedHomeValuationCommentText`, `CostAnalysisCommentDescription`,
+`ValuationReconciliationSummaryCommentDescription`. Confirmed: a real,
+substantive sentence ("Subject meets requirements for CHOICEHome® and MH
+Advantage...") was never reaching `narrativeTexts.allNarrativesCombined`,
+meaning it was **never scanned for Fair Housing language at all**. MH2
+came back `riskLevel: "none"` — likely accurate, but based on incomplete
+narrative coverage, not a genuine "nothing coded here" finding the way
+earlier Coop1/MH1 verification worked. **This affects the trustworthiness
+of an already-shipped compliance feature, not just missing display data**
+— why it jumped ahead of the three feature gaps above.
+
+**Fixed:** narrative extraction now scans these 6 fields alongside
+`VALUATION_COMMENTARY`, via a tag-name-scoped recursive search over the
+whole `valuationAnalysis` tree (robust to nesting-depth differences across
+property types, no per-field path-tracing needed). **Deliberately scoped
+to exactly these 6 named fields, not a blanket comment-tag sweep** — a
+broader scan would have accidentally pulled in `ImageCaptionCommentDescription`
+(photo captions, not real narrative).
+
+Verified two ways (direct function call + real HTTP round-trip through
+`POST /api/uad`): `otherNarrativeSections` went from 7→13 sections,
+`allNarrativesCombined` now contains the CHOICEHome sentence. MH2 fixture
+added to `backend/test/fixtures/uad36/`. Regression test locks in the
+CHOICEHome capture plus the 3 universal comment fields on SF1. Two stale
+count assertions updated only after manually inspecting the actual new
+content to confirm they were legitimate increases, not regressions (SF1
+narrative-block count 8→11, Condo1 19→22). Full suite: 131/131 passing.
+
+**Feature gaps (Category A) built — DONE (2026-07-14).** Per explicit
+scope decision: **capture/display only, zero scoring impact.**
+
+- **Manufactured Home** — new `siteAndImprovements.manufacturedHome`
+  object (manufacturer, widthType, HUD certification/data-plate booleans,
+  certification label IDs array, serial number, installed date, skirting,
+  financing programs array). Real xPaths confirmed against both MH2's
+  actual XML and the G-1 cross-reference guide (exact agreement).
+  Subject-level only — comp-level MH data deliberately NOT captured (all 4
+  MH2 comps have it too, cheap to add, but no display plan existed for it;
+  skipped to keep scope tight rather than ship inert unused data).
+- **Cost Approach** — new top-level `result.costApproach` object (cost
+  analysis/method types, depreciated cost total, site value, value
+  indicated by cost approach). Subject-level only by nature (whole-appraisal
+  valuation method, no per-comp equivalent).
+- **Site Influences** — new `siteAndImprovements.siteInfluences` array
+  (type/proximity/impact/description per entry).
+- **Boolean-stringification bug avoided, not introduced:** `hudCertified`/
+  `hudDataPlateAttached`/`skirting` go through a new `yesNo()` helper
+  before reaching `kv()` — `kv()`'s falsy-check would have silently hidden
+  a raw `false` value entirely (a real "No" reading as "field missing").
+- **Zero scoring impact — verified, not assumed:** dedicated test confirms
+  none of the three new field names appear anywhere in `scoring.js`'s
+  `FIELD_GROUPS` (scoring only ever iterates that fixed, explicit key
+  list — no generic object-key iteration anywhere that could accidentally
+  pick these up).
+- **Frontend:** Manufactured Home + Site Influences render as new
+  subsections in the existing Property tab (conditional, only when present
+  — AI/PDF results simply lack the key, so nothing renders). Cost Approach
+  is a new conditional tab, only appears when `result.costApproach` exists.
+
+Verified live both directions: real MH2 sample shows all three sections
+populated correctly; a synthetic AI/PDF-shaped fixture confirms the
+Property tab renders cleanly with no empty sections and no Cost Approach
+tab. 5 new regression tests, full suite 137/137 passing, frontend
+production build clean. Committed.
+
+**Status: all three MH2-discovered feature gaps closed. Both the
+narrative-scanning compliance gap (Category B) and the field-mapping/
+display gaps (Category A) are resolved as of 2026-07-14.**
+
+---
+
+## 2-4 unit property testing — real findings (2026-07-14)
+
+Continuing the property-type testing pattern. User uploaded the 2-4-unit
+sample and reported many Compare Homes fields blank (Proximity, List
+Price, Listing Status, Transfer Terms, Contract Date, Days on Market,
+Attached/Detached, Property Rights Appraised, Site Influence, Year Built,
+GLA, Construction Method, Heating).
+
+**Root-cause bug found, explaining 8 of the reported fields at once —
+FIXED.** This 2-4-unit sample is a real duplex: `IMPROVEMENT[0]`/`[1]` are
+two genuinely different dwelling units (2BR/1BA each, C4/Q5). The mapper's
+existing `IMPROVEMENT`-array handling didn't account for multi-unit
+properties, leaving GLA/bedrooms/bathrooms/condition/quality/heating/
+design blank.
+
+**Key discovery: UAD 3.6 already has purpose-built property-level
+aggregate fields for exactly this scenario** — not left as an unsolved
+problem for us to guess at:
+- `PROPERTY_DETAIL/TotalFinishedAreaOfAllLivingUnitsIncludingADUAreaMeasure`
+  (verified: 1728 sf = Unit 1's 864 + Unit 2's 864 — a real independently-
+  computed aggregate, not a coincidence)
+- `PROPERTY_DETAIL/OverallConditionRatingCode` / `OverallQualityRatingCode`
+  (real appraiser-supplied whole-property ratings)
+- No aggregate exists for bedroom/bathroom counts — summed across all real
+  dwelling units instead (unambiguous, correct call) — **caught and
+  avoided a real bug where a comp's shed/outbuilding would have polluted
+  the sum** if not filtered to actual dwelling units only.
+
+**Decision: Option A (use real aggregates + summing) over Option B (pick
+one unit's values, mirroring the `getService`/`firstComparable` precedent)
+or Option C (new per-unit schema shape).** Option B was concretely wrong
+for GLA (would report 864 instead of 1728, understating the property by
+half) and only coincidentally correct for condition/quality in this one
+sample — a case where units don't match would silently misreport one
+unit's rating as the whole property's. Option C is real, valuable future
+work (per-unit breakdown) but bigger scope than fixing blank fields — not
+done now, doesn't foreclose it later. **Same underlying principle as the
+`roomsBelowGrade` exclusion and `noUsableData` guard: a wrong-looking-
+plausible value is worse than a visible blank.**
+
+No schema structural change — "the subject" stays exactly one set of
+`siteAndImprovements` values; the values themselves become real
+property-wide truths instead of (incorrectly) per-unit numbers. Existing
+`backfillConditionQualityFields` mechanism fills interior/exterior
+automatically — zero `scoring.js` changes needed.
+
+**Also fixed: `yearBuilt` hardcoded blank** — a separate, pre-existing,
+universal bug (not 2-4-unit-specific), just surfaced by this investigation.
+
+**Deferred fields — `heatingCooling`/`designStyle`, decided as
+DELIBERATELY LEFT BLANK for multi-unit properties.** Checked individually:
+neither has a `PROPERTY_DETAIL`-level aggregate the way GLA/condition/
+quality do (both buildings happen to match in this sample — "Ranch" /
+"None" heating — but that's specific to this data, not general). Two
+options considered: (1) fall back to first unit's value — same guessing
+risk already ruled out for GLA/Option B, rejected; (2) leave blank until a
+real signal exists for representing "the property's" heating/design when
+units can legitimately differ — **chosen**. Documented as a deliberate
+decision in code comments, not an oversight.
+
+**Two items investigated and resolved as NOT bugs:**
+- **Property Rights Appraised** — re-checked directly, `subject.propertyRights`
+  and all comps' `feeSimple` return "Fee Simple" correctly for this sample;
+  `buildSubjectValues` reads the real field, not hardcoded blank. Could not
+  reproduce as blank anywhere in the pipeline — possibly a different file
+  (`2to4unit_v2`) or a different field with a similar name. Deprioritized,
+  not chased further.
+- **Comp-side Proximity** — real, different root cause than assumed:
+  `comp.proximity` (distance to subject, e.g. "1.1 Miles") IS captured
+  correctly in `result_json` for every comp, every property type — but
+  **has no display surface anywhere in the app at all**, UAD or AI/PDF.
+  Not an extraction bug — genuinely useful data that was simply never
+  wired into Compare Homes' `FIELD_GROUPS`/display. Standalone, non-
+  UAD-specific gap, worth adding as its own follow-up (not urgent, not
+  blocking anything).
+
+**Remaining, NOT yet built — 6 genuine feature gaps** (same category as
+MH2's Manufactured Home/Cost Approach/Site Influence): List Price,
+Listing Status, Transfer Terms, Contract Date, Days on Market,
+Attachment Type/Construction Method. Real data confirmed present in the
+XML, zero schema representation. Documented, not implemented — awaiting
+the same kind of scope decision as MH2's gaps.
+
+Verified: direct call, real HTTP round-trip, live browser screenshots, all
+single-unit samples confirmed unaffected. 147/147 tests passing.
 
 **PDF-path regression check (2026-07-09):** confirmed no regression from
 the UAD upload changes. Real-browser test with a synthetic PDF fixture

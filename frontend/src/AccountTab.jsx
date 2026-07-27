@@ -20,12 +20,16 @@ export default function AccountTab(props) {
   var loadingState = useState(true); var loading = loadingState[0], setLoading = loadingState[1];
   var errorState = useState(null); var error = errorState[0], setError = errorState[1];
 
-  var upgradeSeatsState = useState(5); var upgradeSeats = upgradeSeatsState[0], setUpgradeSeats = upgradeSeatsState[1];
-  var upgradeErrorState = useState(null); var upgradeError = upgradeErrorState[0], setUpgradeError = upgradeErrorState[1];
-  var upgradingState = useState(false); var upgrading = upgradingState[0], setUpgrading = upgradingState[1];
-
   var addEmailState = useState(""); var addEmail = addEmailState[0], setAddEmail = addEmailState[1];
   var addErrorState = useState(null); var addError = addErrorState[0], setAddError = addErrorState[1];
+
+  var subscribingState = useState(false); var subscribing = subscribingState[0], setSubscribing = subscribingState[1];
+  var subscribeErrorState = useState(null); var subscribeError = subscribeErrorState[0], setSubscribeError = subscribeErrorState[1];
+  var buyingCreditsState = useState(false); var buyingCredits = buyingCreditsState[0], setBuyingCredits = buyingCreditsState[1];
+  var buyCreditsErrorState = useState(null); var buyCreditsError = buyCreditsErrorState[0], setBuyCreditsError = buyCreditsErrorState[1];
+  var customCreditAmountState = useState(""); var customCreditAmount = customCreditAmountState[0], setCustomCreditAmount = customCreditAmountState[1];
+  var openingPortalState = useState(false); var openingPortal = openingPortalState[0], setOpeningPortal = openingPortalState[1];
+  var portalErrorState = useState(null); var portalError = portalErrorState[0], setPortalError = portalErrorState[1];
 
   var loadAccount = useCallback(function () {
     return (async function () {
@@ -46,22 +50,61 @@ export default function AccountTab(props) {
 
   useEffect(function () { loadAccount(); }, [loadAccount]);
 
-  function upgradeToTeam() {
-    setUpgradeError(null);
-    setUpgrading(true);
+  function startSubscription() {
+    setSubscribeError(null);
+    setSubscribing(true);
     (async function () {
       try {
-        var resp = await apiFetch("/account/upgrade", {
+        var resp = await apiFetch("/billing/checkout/subscription", { method: "POST" });
+        var data = await resp.json();
+        if (!resp.ok) throw new Error(data.error || "Could not start checkout.");
+        window.location.href = data.url;
+      } catch (e) {
+        setSubscribeError(e.message || "Could not start checkout.");
+        setSubscribing(false);
+      }
+    })();
+  }
+
+  function buyCreditPack(amountCents) {
+    setBuyCreditsError(null);
+    setBuyingCredits(true);
+    (async function () {
+      try {
+        var resp = await apiFetch("/billing/checkout/credit-pack", {
           method: "POST",
-          body: JSON.stringify({ seatLimit: Number(upgradeSeats) || 5 })
+          body: JSON.stringify({ amountCents: amountCents })
         });
         var data = await resp.json();
-        if (!resp.ok) throw new Error(data.error || "Could not upgrade account.");
-        loadAccount();
+        if (!resp.ok) {
+          // Distinct code from the backend's amount-validation error — branch
+          // on it specifically rather than showing the generic message, per
+          // the actual error shape the backend returns for this case.
+          if (data.error === "amount_exceeds_self_serve_maximum") {
+            throw new Error("Need more? Contact us about volume pricing.");
+          }
+          throw new Error(data.error || "Could not start checkout.");
+        }
+        window.location.href = data.url;
       } catch (e) {
-        setUpgradeError(e.message || "Could not upgrade account.");
-      } finally {
-        setUpgrading(false);
+        setBuyCreditsError(e.message || "Could not start checkout.");
+        setBuyingCredits(false);
+      }
+    })();
+  }
+
+  function openBillingPortal() {
+    setPortalError(null);
+    setOpeningPortal(true);
+    (async function () {
+      try {
+        var resp = await apiFetch("/billing/portal", { method: "POST" });
+        var data = await resp.json();
+        if (!resp.ok) throw new Error(data.error || "Could not open billing portal.");
+        window.location.href = data.url;
+      } catch (e) {
+        setPortalError(e.message || "Could not open billing portal.");
+        setOpeningPortal(false);
       }
     })();
   }
@@ -132,6 +175,7 @@ export default function AccountTab(props) {
   var seatLimit = account.seat_limit;
   var overSeatLimit = memberCount > seatLimit;
   var badgeParts = planBadgeColor(account.plan);
+  var customCreditAmountIsValid = customCreditAmount !== "" && !isNaN(Number(customCreditAmount)) && Number(customCreditAmount) >= 5;
 
   function formatCents(cents) {
     if (cents == null) return null;
@@ -158,6 +202,79 @@ export default function AccountTab(props) {
           </div>
         </div>
       </div>
+
+      {isOwner && account.plan === "individual" ? (
+        <div style={card}>
+          <div style={sectionTitle}>Individual Plan</div>
+          {account.subscription_status === "active" ? (
+            <div>
+              <div style={{ fontSize: 13.5, color: "#0F1B2E", marginBottom: 6 }}>
+                {account.monthly_uploads_used} of {account.monthly_uploads_included} included uploads used this cycle
+              </div>
+              {account.billing_cycle_reset_at ? (
+                <div style={{ fontSize: 12, color: "#94a3b8", marginBottom: 12 }}>
+                  Resets {new Date(account.billing_cycle_reset_at).toLocaleDateString()}
+                </div>
+              ) : null}
+              <div style={{ fontSize: 13, color: "#5b6b80", marginBottom: 10 }}>
+                Extra credits balance: {formatCents(account.credits_balance_cents || 0)}
+              </div>
+              <div style={{ display: "flex", gap: 8, flexWrap: "wrap", marginBottom: 10 }}>
+                {[5, 10, 25, 50].map(function (amt) {
+                  return (
+                    <button key={amt} onClick={function () { buyCreditPack(amt * 100); }} disabled={buyingCredits} style={{ padding: "9px 16px", borderRadius: radius, border: "1px solid #D8DEE7", background: "#fff", color: "#0F1B2E", fontWeight: 700, fontSize: 13, cursor: buyingCredits ? "default" : "pointer", opacity: buyingCredits ? 0.6 : 1 }}>
+                      ${amt}
+                    </button>
+                  );
+                })}
+              </div>
+              <div style={{ display: "flex", gap: 8, alignItems: "center" }}>
+                <span style={{ fontSize: 13, color: "#5b6b80" }}>$</span>
+                <input
+                  type="number"
+                  min="5"
+                  step="1"
+                  value={customCreditAmount}
+                  onChange={function (e) { setCustomCreditAmount(e.target.value); }}
+                  placeholder="Custom amount"
+                  style={{ width: 110, padding: "8px 10px", borderRadius: radius, border: "1px solid #D8DEE7", fontSize: 13.5, color: "#0F1B2E", background: "#fff", boxSizing: "border-box" }}
+                />
+                {customCreditAmountIsValid ? (
+                  <button onClick={function () { buyCreditPack(Math.round(Number(customCreditAmount) * 100)); }} disabled={buyingCredits} style={{ padding: "9px 16px", borderRadius: radius, border: "none", background: "#0F1B2E", color: "#fff", fontWeight: 700, fontSize: 13, cursor: buyingCredits ? "default" : "pointer", opacity: buyingCredits ? 0.6 : 1 }}>
+                    {buyingCredits ? "Redirecting…" : "Buy"}
+                  </button>
+                ) : (
+                  <button disabled style={{ padding: "9px 16px", borderRadius: radius, border: "none", background: "#0F1B2E", color: "#fff", fontWeight: 700, fontSize: 13, cursor: "default", opacity: 0.6 }}>
+                    Buy
+                  </button>
+                )}
+              </div>
+              <div style={{ fontSize: 11.5, color: "#94a3b8", marginTop: 6 }}>Minimum $5</div>
+              {buyCreditsError ? <div style={{ color: "#DC2626", fontSize: 12, marginTop: 8 }}>{buyCreditsError}</div> : null}
+            </div>
+          ) : account.subscription_status === "past_due" ? (
+            <div>
+              <div style={{ background: "#fef3c7", border: "1px solid #fde68a", borderRadius: radius, padding: 10, fontSize: 12.5, color: "#92400e", marginBottom: 12 }}>
+                Your last payment failed. Update your payment method to restore included uploads.
+              </div>
+              <button onClick={openBillingPortal} disabled={openingPortal} style={{ padding: "9px 16px", borderRadius: radius, border: "none", background: "#0F1B2E", color: "#fff", fontWeight: 700, fontSize: 13, cursor: openingPortal ? "default" : "pointer", opacity: openingPortal ? 0.6 : 1 }}>
+                {openingPortal ? "Redirecting…" : "Update Payment Method"}
+              </button>
+              {portalError ? <div style={{ color: "#DC2626", fontSize: 12, marginTop: 8 }}>{portalError}</div> : null}
+            </div>
+          ) : (
+            <div>
+              <p style={{ color: "#64748b", fontSize: 12.5, lineHeight: 1.5, margin: "0 0 14px" }}>
+                $19/month includes 5 appraisal uploads. Additional uploads are available as credit packs.
+              </p>
+              <button onClick={startSubscription} disabled={subscribing} style={{ padding: "9px 16px", borderRadius: radius, border: "none", background: "#0F1B2E", color: "#fff", fontWeight: 700, fontSize: 13, cursor: subscribing ? "default" : "pointer", opacity: subscribing ? 0.6 : 1 }}>
+                {subscribing ? "Redirecting…" : "Subscribe — $19/month"}
+              </button>
+              {subscribeError ? <div style={{ color: "#DC2626", fontSize: 12, marginTop: 8 }}>{subscribeError}</div> : null}
+            </div>
+          )}
+        </div>
+      ) : null}
 
       {isInvoiced ? (
         <div style={card}>
@@ -214,29 +331,6 @@ export default function AccountTab(props) {
           <div style={{ marginTop: 12, fontSize: 12, color: "#94a3b8" }}>
             This account is billed by invoice under a negotiated contract, not by card on file. Contact your account manager for any changes.
           </div>
-        </div>
-      ) : null}
-
-      {isOwner && account.plan === "individual" ? (
-        <div style={card}>
-          <div style={sectionTitle}>Upgrade to Team</div>
-          <p style={{ color: "#64748b", fontSize: 12.5, lineHeight: 1.5, margin: "0 0 14px" }}>
-            Team plans support multiple seats, so you can add teammates to your account and manage them together.
-          </p>
-          <div style={{ display: "flex", gap: 8, alignItems: "center" }}>
-            <label style={{ fontSize: 12.5, color: "#5b6b80", fontWeight: 600 }}>Included seats:</label>
-            <input
-              type="number"
-              min="2"
-              value={upgradeSeats}
-              onChange={function (e) { setUpgradeSeats(e.target.value); }}
-              style={{ width: 80, padding: "8px 10px", borderRadius: radius, border: "1px solid #D8DEE7", fontSize: 13.5, color: "#0F1B2E", background: "#fff", boxSizing: "border-box" }}
-            />
-            <button onClick={upgradeToTeam} disabled={upgrading} style={{ padding: "9px 16px", borderRadius: radius, border: "none", background: "#0F1B2E", color: "#fff", fontWeight: 700, fontSize: 13, cursor: upgrading ? "default" : "pointer", opacity: upgrading ? 0.6 : 1 }}>
-              {upgrading ? "Upgrading…" : "Upgrade"}
-            </button>
-          </div>
-          {upgradeError ? <div style={{ color: "#DC2626", fontSize: 12, marginTop: 8 }}>{upgradeError}</div> : null}
         </div>
       ) : null}
 

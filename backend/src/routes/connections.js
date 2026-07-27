@@ -10,7 +10,7 @@ export const connectionsRouter = Router();
 connectionsRouter.use(requireAuth);
 
 // GET /api/connections -> { team: [...], contacts: [...] }
-connectionsRouter.get('/connections', async (req, res) => {
+connectionsRouter.get('/connections', async (req, res, next) => {
   try {
     // Read org_name fresh from the DB rather than the JWT payload, so a user
     // who just joined/changed their org sees their team immediately without
@@ -20,7 +20,7 @@ connectionsRouter.get('/connections', async (req, res) => {
     const contacts = await listAcceptedContacts(req.user.id);
     res.json({ team, contacts, orgName: me ? me.org_name : null });
   } catch (err) {
-    res.status(500).json({ error: err.message || 'Could not load connections.' });
+    next(err);
   }
 });
 
@@ -36,13 +36,13 @@ connectionsRouter.patch('/connections/org', async (req, res) => {
 });
 
 // GET /api/connections/pending -> { incoming: [...], outgoing: [...] }
-connectionsRouter.get('/connections/pending', async (req, res) => {
+connectionsRouter.get('/connections/pending', async (req, res, next) => {
   try {
     const incoming = await listPendingIncoming(req.user.id);
     const outgoing = await listPendingOutgoing(req.user.id);
     res.json({ incoming, outgoing });
   } catch (err) {
-    res.status(500).json({ error: err.message || 'Could not load pending requests.' });
+    next(err);
   }
 });
 

@@ -1,17 +1,20 @@
 import { Router } from 'express';
 import multer from 'multer';
 import { config } from '../config.js';
-import { createAnalysisRow, getAnalysis } from '../db.js';
+import { createAnalysisRow, getAnalysis, getAccountForUser, checkAndConsumeUpload, InsufficientUploadCapacityError } from '../db.js';
 import { analysisQueue } from '../queue.js';
 import { requireAuth } from '../auth.js';
 import { isValidPdfBuffer } from '../pdfValidation.js';
+import { aiLimiter } from '../middleware/rateLimit.js';
+import { asyncHandler } from '../middleware/asyncHandler.js';
 
 const upload = multer({ limits: { fileSize: config.maxFileSizeMb * 1024 * 1024 } });
 export const analyzeRouter = Router();
-analyzeRouter.use(requireAuth); // every route below requires a logged-in user
+// requireAuth is applied per-route below (not router-wide), and runs BEFORE
+// aiLimiter on the POST route — aiLimiter's keyGenerator (rateLimit.js)
+// keys by req.user.id, which only exists once requireAuth has populated it.
 
-// POST /api/analyze — enqueue a single PDF for analysis. Returns immediately with an id.
-analyzeRouter.post('/analyze', upload.single('file'), async (req, res) => {
+async function analyzeHandler(req, res, next) {
   try {
     if (!req.file) return res.status(400).json({ error: 'No file uploaded' });
     if (req.file.mimetype !== 'application/pdf') return res.status(400).json({ error: 'File must be a PDF' });
@@ -23,6 +26,29 @@ analyzeRouter.post('/analyze', upload.single('file'), async (req, res) => {
     }
 
     const userId = req.user.id;
+
+    // Usage-based enforcement for Individual $19/mo accounts — same gate as
+    // bulk.js's per-file loop, but this path is naturally 1 upload : 1
+    // check, no loop/refund complexity needed. Checked before creating the
+    // analyses row / enqueueing, matching bulk.js's "check before
+    // submitting to Anthropic" ordering. Team/Enterprise accounts are
+    // untouched (this billing model is Individual-plan-specific).
+    const account = await getAccountForUser(userId);
+    if (account && account.plan === 'individual') {
+      try {
+        await checkAndConsumeUpload(account.id, { reason: 'Single PDF upload' });
+      } catch (err) {
+        if (err instanceof InsufficientUploadCapacityError) {
+          return res.status(402).json({
+            error: 'insufficient_upload_capacity',
+            message: err.message,
+            creditPackUrl: '/api/billing/checkout/credit-pack',
+          });
+        }
+        throw err;
+      }
+    }
+
     const analysisId = await createAnalysisRow({ userId, fileName: req.file.originalname });
     const base64Pdf = req.file.buffer.toString('base64');
 
@@ -33,14 +59,22 @@ analyzeRouter.post('/analyze', upload.single('file'), async (req, res) => {
 
     res.json({ id: analysisId, status: 'pending' });
   } catch (err) {
-    res.status(500).json({ error: err.message });
+    next(err);
   }
-});
+}
 
-// GET /api/analyze/:id — poll for status/result
-analyzeRouter.get('/analyze/:id', async (req, res) => {
+const getAnalysisHandler = asyncHandler(async (req, res) => {
   const row = await getAnalysis(req.params.id);
   if (!row) return res.status(404).json({ error: 'Not found' });
   if (row.user_id !== req.user.id) return res.status(403).json({ error: 'Not your analysis' });
   res.json(row);
 });
+
+// POST /api/analyze — enqueue a single PDF for analysis. Returns immediately with an id.
+// aiLimiter only, not the GET poll route below — that's hit every 3s per
+// in-flight analysis by the frontend's poll loop and would blow through
+// any reasonable request budget if limited the same way.
+analyzeRouter.post('/analyze', requireAuth, aiLimiter, upload.single('file'), analyzeHandler);
+
+// GET /api/analyze/:id — poll for status/result
+analyzeRouter.get('/analyze/:id', requireAuth, getAnalysisHandler);

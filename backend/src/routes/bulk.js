@@ -17,12 +17,15 @@ import os from 'os';
 import { requireAuth } from '../auth.js';
 import { submitBatch, chunkIntoBatches } from '../aiAnalysis.js';
 import { isValidPdfBuffer, isValidZipBuffer } from '../pdfValidation.js';
+import { aiLimiter } from '../middleware/rateLimit.js';
 import { extractZipFile } from '../zipExtract.js';
 import { ingestUadZip } from '../uadIngestion.js';
+import { asyncHandler } from '../middleware/asyncHandler.js';
 import { computeScore, buildBiasAnalysis } from '../scoring.js';
 import {
   createAnalysisRow, createBulkJob, addBulkJobItem, pool,
   getAccountForUser, debitCredits, ESTIMATED_CENTS_PER_FILE,
+  checkAndConsumeUpload, addCredits, InsufficientUploadCapacityError, OVERAGE_CREDIT_COST_CENTS,
   markProcessing, saveResult, markError,
 } from '../db.js';
 
@@ -82,7 +85,9 @@ const upload = multer({ dest: os.tmpdir(), limits: { fileSize: 2 * 1024 * 1024 *
 const uploadFields = upload.fields([{ name: 'file', maxCount: 1 }, { name: 'files', maxCount: 500 }]);
 
 export const bulkRouter = Router();
-bulkRouter.use(requireAuth);
+// requireAuth is applied per-route below (not router-wide), same reasoning
+// as analyzeRouter — it runs BEFORE aiLimiter on POST /bulk, since
+// aiLimiter's keyGenerator (rateLimit.js) keys by req.user.id.
 
 // Shared by both intake shapes (unzipped .zip contents, or raw uploaded
 // PDFs) once we have a flat list of { path, fileName } pairs on disk —
@@ -99,8 +104,7 @@ async function submitBulkFiles(userId, res, fileEntries, skippedCount) {
   // This is the cash-flow protection: a bank on Net-60/90 invoice terms
   // pays for credits upfront, and bulk processing draws down from that
   // balance, so you never advance AI cost you haven't already been paid
-  // for. Self-serve accounts are untouched here — that's a separate,
-  // not-yet-built Stripe overage system.
+  // for. Self-serve accounts are untouched here.
   const account = await getAccountForUser(userId);
   if (account && account.billing_type === 'invoiced') {
     const estimatedCostCents = fileEntries.length * ESTIMATED_CENTS_PER_FILE;
@@ -109,6 +113,55 @@ async function submitBulkFiles(userId, res, fileEntries, skippedCount) {
     } catch (creditErr) {
       await pool.query(`DELETE FROM bulk_jobs WHERE id = $1`, [bulkJobId]); // clean up the job row, nothing was submitted
       return res.status(402).json({ error: creditErr.message });
+    }
+  }
+
+  // Usage-based enforcement for Individual $19/mo accounts — separate gate
+  // from the invoiced-Enterprise one above (different plan, different
+  // billing model entirely: 5 included uploads/mo + $6/credit overage, not
+  // a prepaid lump-sum balance). checkAndConsumeUpload is a per-UPLOAD gate
+  // (one row-locked transaction per call — see db.js), but a bulk job is N
+  // files, so this loops it once per file rather than one call for the
+  // whole job. If capacity runs out partway through, already-consumed
+  // uploads in THIS job are refunded and the whole job is rejected before
+  // anything is submitted — matching the invoiced path's all-or-nothing
+  // behavior above, just implemented via compensation instead of one atomic
+  // check, since checkAndConsumeUpload's row lock only covers a single call.
+  if (account && account.plan === 'individual') {
+    const consumed = [];
+    let capacityErr = null;
+    for (let i = 0; i < fileEntries.length; i++) {
+      try {
+        const result = await checkAndConsumeUpload(account.id, {
+          reason: `Bulk job #${bulkJobId} — file ${i + 1}/${fileEntries.length}`,
+          bulkJobId,
+        });
+        consumed.push(result);
+      } catch (err) {
+        if (err instanceof InsufficientUploadCapacityError) {
+          capacityErr = err;
+          break;
+        }
+        throw err;
+      }
+    }
+    if (capacityErr) {
+      for (const c of consumed) {
+        if (c.source === 'included') {
+          await pool.query(
+            `UPDATE accounts SET monthly_uploads_used = monthly_uploads_used - 1, updated_at = now() WHERE id = $1`,
+            [account.id]
+          );
+        } else {
+          await addCredits(account.id, OVERAGE_CREDIT_COST_CENTS, `Refund: bulk job #${bulkJobId} rejected mid-batch (insufficient capacity)`);
+        }
+      }
+      await pool.query(`DELETE FROM bulk_jobs WHERE id = $1`, [bulkJobId]); // clean up the job row, nothing was submitted
+      return res.status(402).json({
+        error: 'insufficient_upload_capacity',
+        message: capacityErr.message,
+        creditPackUrl: '/api/billing/checkout/credit-pack',
+      });
     }
   }
 
@@ -218,12 +271,35 @@ async function submitUadSubZips(userId, res, zipEntries) {
   res.json({ mode: 'uad-subzips', results });
 }
 
-bulkRouter.post('/bulk', uploadFields, async (req, res) => {
+// aiLimiter applies here even though the ZIP-of-UAD-sub-ZIPs branch inside
+// this handler doesn't call the Anthropic API at all — this route branches
+// on file content AFTER multer/upload parsing, so there's no cheap way to
+// apply the limiter only to the PDF/Batch-API path. In practice this is a
+// non-issue: UAD sub-ZIP batches are already capped at 100 sub-ZIPs per
+// upload, so hitting a 50/hour cap on this endpoint would be unusual for
+// legitimate use either way.
+bulkRouter.post('/bulk', requireAuth, aiLimiter, uploadFields, async (req, res, next) => {
   const zipFile = req.files && req.files.file && req.files.file[0];
   const rawFiles = (req.files && req.files.files) || [];
 
   if (!zipFile && rawFiles.length === 0) {
     return res.status(400).json({ error: 'No file uploaded.' });
+  }
+
+  // Hard block for Individual accounts (2026-07-24) — Bulk Upload's Batch
+  // API pipeline doesn't match the Individual plan's usage model (5
+  // included uploads/mo + $6/credit overage, metered per file via
+  // checkAndConsumeUpload below). Previously nothing rejected this outright
+  // — an Individual account with enough included uploads/credits could
+  // successfully run a real bulk job via direct API access, bypassing the
+  // UI's Bulk Upload tab being hidden for that plan (App.jsx). Checked
+  // before any ZIP extraction/file-processing work, fail-fast, and applies
+  // to BOTH the PDF/Batch-API path and the UAD-sub-ZIPs path below (the
+  // whole /bulk endpoint, matching the whole tab being hidden — not just
+  // the AI-calling sub-path).
+  const requestingAccount = await getAccountForUser(req.user.id);
+  if (requestingAccount && requestingAccount.plan === 'individual') {
+    return res.status(403).json({ error: 'Bulk Upload is not available on the Individual plan. Use Single Upload or Batch Mode instead.' });
   }
 
   const cleanupPaths = [];
@@ -293,24 +369,23 @@ bulkRouter.post('/bulk', uploadFields, async (req, res) => {
 
     await submitBulkFiles(userId, res, fileEntries, skippedCount);
   } catch (err) {
-    console.error('Bulk upload error:', err);
-    res.status(500).json({ error: err.message || 'Could not process bulk upload.' });
+    next(err);
   } finally {
     for (const p of cleanupPaths) fs.rm(p, { force: true }, () => {});
     if (extractDir) fs.rm(extractDir, { recursive: true, force: true }, () => {});
   }
 });
 
-bulkRouter.get('/bulk', async (req, res) => {
+bulkRouter.get('/bulk', requireAuth, asyncHandler(async (req, res) => {
   const { rows } = await pool.query(
     `SELECT id, status, total_files, completed_files, failed_files, created_at, completed_at
      FROM bulk_jobs WHERE owner_id = $1 ORDER BY created_at DESC`,
     [req.user.id]
   );
   res.json(rows);
-});
+}));
 
-bulkRouter.get('/bulk/:id', async (req, res) => {
+bulkRouter.get('/bulk/:id', requireAuth, asyncHandler(async (req, res) => {
   const { rows: jobRows } = await pool.query(
     `SELECT id, status, total_files, completed_files, failed_files, created_at, completed_at
      FROM bulk_jobs WHERE id = $1 AND owner_id = $2`,
@@ -323,4 +398,4 @@ bulkRouter.get('/bulk/:id', async (req, res) => {
     [req.params.id]
   );
   res.json({ job: jobRows[0], items });
-});
+}));

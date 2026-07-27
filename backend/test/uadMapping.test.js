@@ -471,3 +471,187 @@ describe('Multi-unit (2-4 unit) properties — Option A (2026-07-14)', () => {
     assert.equal(result.siteAndImprovements.bathrooms, '3.1');
   });
 });
+
+describe('Coop1 — cooperative-specific structural difference: no PropertyEstateType (2026-07-16)', () => {
+  // Coop1 previously only appeared in comments (e.g. the getService describe
+  // block above), never as its own loaded/asserted fixture. Real, verifiable
+  // co-op-specific finding, not a bug: real property has zero PropertyEstateType
+  // anywhere in the file (confirmed via direct grep against the fixture) —
+  // co-op ownership is shares in a corporation + a proprietary lease
+  // (CooperativeProprietaryLeaseExpirationDate, PropertyCooperativeSharesCount,
+  // PROJECT_DETAIL/ProjectLegalStructureType=Cooperative are the real fields
+  // instead), not a fee-simple/leasehold real-property interest — so there is
+  // genuinely no value for feeSimpleLeaseholdFields()/propertyRights to read,
+  // unlike every other property type tested in this file. This locks in that
+  // "blank" is the correct, real mapping outcome, not a missed field.
+  const coopXmlPath = path.join(__dirname, 'fixtures', 'uad36', 'Coop1_Appraisal_v1.4.xml');
+  const coopResult = mapUadToInternalSchema(parseUadXml(fs.readFileSync(coopXmlPath, 'utf8')));
+
+  test('subject address and appraised value resolve correctly', () => {
+    assert.equal(coopResult.subject.address, '700 1st Ave, NW');
+    assert.equal(coopResult.subject.city, 'Washington');
+    assert.equal(coopResult.subject.state, 'DC');
+    assert.equal(coopResult.subject.zip, '20001');
+    assert.equal(coopResult.salesComparison.appraisedValue, '548999');
+  });
+
+  test('subject propertyRights is genuinely blank — no PropertyEstateType exists anywhere in a real co-op XML', () => {
+    assert.equal(coopResult.subject.propertyRights, '');
+  });
+
+  test('comps carry the same real blank feeSimple/leasehold — same PropertyEstateType absence applies to comps, not just the subject', () => {
+    for (const comp of coopResult.salesComparison.comps) {
+      assert.equal(comp.feeSimple, '');
+      assert.equal(comp.leasehold, '');
+    }
+  });
+
+  test('real GLA/bedrooms/bathrooms/condition/quality still resolve correctly — the estate-type gap is isolated, not a symptom of broader extraction failure', () => {
+    assert.equal(coopResult.siteAndImprovements.grossLivingArea, '1209');
+    assert.equal(coopResult.siteAndImprovements.bedrooms, '1');
+    assert.equal(coopResult.siteAndImprovements.bathrooms, '1.0');
+    assert.equal(coopResult.salesComparison.comps[0].interiorCondition, 'C3');
+    assert.equal(coopResult.salesComparison.comps[0].interiorQuality, 'Q3');
+  });
+
+  test('appraiser resolves via PARTY role filtering, same as SF1/Condo1', () => {
+    assert.equal(coopResult.appraiser.name, 'Annie Appraiser');
+    assert.equal(coopResult.appraiser.license, '294210393');
+    assert.equal(coopResult.appraiser.company, 'XYZ Appraisers');
+  });
+
+  test('real narrative sections are found (not 0)', () => {
+    assert.equal(coopResult.narrativeTexts.otherNarrativeSections.length, 26);
+  });
+
+  test('computeScore produces a real score despite the blank estate-type fields — feeSimple/propertyRights blank does not trip insufficientData', () => {
+    const sd = computeScore(coopResult);
+    assert.ok(!sd.flags.some((f) => f.fieldKey === 'insufficientData'));
+    assert.notEqual(sd.recommendation, 'reject');
+  });
+});
+
+describe('MH1 — real bug: IMPROVEMENT-array indexing broke an entire single-dwelling subject (fixed 2026-07-16)', () => {
+  // MH1 previously only appeared in comments (e.g. "unlike SF1/Coop1/MH1,
+  // which each have exactly one [SERVICE]"), never as its own loaded/asserted
+  // fixture. Investigating it surfaced a real bug, not a near-duplicate of
+  // MH2's already-tested Manufactured Home fields:
+  //
+  // MH1's subject has THREE top-level IMPROVEMENT entries — the real
+  // Dwelling (a manufactured home) plus a detached Garage and Barn, each its
+  // own sibling IMPROVEMENT with ImprovementType=Outbuilding. Every other
+  // fixture's subject (SF1/Condo1/Coop1/MH2/2to4unit's per-unit dwellings)
+  // has either exactly one top-level IMPROVEMENT, or — for 2to4unit — 2+
+  // real dwellings correctly handled by the multi-unit path. MH1 is the
+  // first fixture where extra NON-dwelling siblings (Garage/Barn) push
+  // IMPROVEMENT into array form for an otherwise perfectly ordinary
+  // single-dwelling property.
+  //
+  // extractPropertyUnit/extractStructure/extractManufacturedHome/
+  // designStyleText/heatingCoolingText all used to read raw
+  // property.IMPROVEMENTS?.IMPROVEMENT?.XXX directly, assuming a bare
+  // object — on an array, that silently returns undefined. Real impact
+  // before the fix: MH1's ENTIRE subject GLA/bedrooms/bathrooms/condition/
+  // quality/designStyle/heatingCooling came back blank, and
+  // manufacturedHome came back undefined outright — despite every one of
+  // those values being fully present and correctly structured in the real
+  // Dwelling IMPROVEMENT's own subtree (confirmed by direct inspection of
+  // the fixture before writing the fix).
+  //
+  // Fixed by routing all five functions through singleRealDwelling()/
+  // unambiguousDwelling() (see uadMapping.js), which reuse
+  // dwellingImprovements()'s existing PROPERTY_UNITS-presence filter — the
+  // same filter already relied on for the 2-4-unit multi-dwelling case — to
+  // correctly select the one real Dwelling out of MH1's three siblings,
+  // while still returning blank (not a guess) for the genuinely ambiguous
+  // multi-unit case per the pre-existing 2026-07-14 decision.
+  //
+  // Confirmed materially different from MH2, not a near-duplicate: MH1 has
+  // NO ManufacturedHomeFinancingProgramEligibility* data anywhere in the
+  // file (confirmed via grep) — i.e. this manufactured home is not
+  // MH-Advantage/CHOICEHome certified, unlike MH2 — so financingPrograms
+  // must resolve to a real empty array, not MH2's real
+  // ['MH Advantage', 'CHOICEHome']. MH1 also has no CostAnalysisComment/
+  // ManufacturedHomeValuationComment CHOICEHome-style narrative sentence
+  // the way MH2 does, and (per the Coop1/getService comment above) has
+  // exactly one SERVICE entry, unlike Condo1.
+  const mh1XmlPath = path.join(__dirname, 'fixtures', 'uad36', 'MH1_Appraisal_v1.4.xml');
+  const mh1Result = mapUadToInternalSchema(parseUadXml(fs.readFileSync(mh1XmlPath, 'utf8')));
+
+  test('subject GLA/bedrooms/bathrooms/condition/quality are populated, not blank (the real bug\'s symptom)', () => {
+    assert.equal(mh1Result.siteAndImprovements.grossLivingArea, '1568');
+    assert.equal(mh1Result.siteAndImprovements.bedrooms, '3');
+    assert.equal(mh1Result.siteAndImprovements.bathrooms, '2.0');
+    assert.equal(mh1Result.siteAndImprovements.interiorCondition, 'C1');
+    assert.equal(mh1Result.siteAndImprovements.interiorQuality, 'Q4');
+    assert.equal(mh1Result.siteAndImprovements.exteriorCondition, 'C1');
+    assert.equal(mh1Result.siteAndImprovements.exteriorQuality, 'Q4');
+  });
+
+  test('subject designStyle/heatingCooling are populated — the Garage/Barn siblings no longer suppress the real Dwelling\'s own STRUCTURE/SYSTEM data', () => {
+    assert.equal(mh1Result.siteAndImprovements.designStyle, 'Ranch');
+    assert.equal(mh1Result.siteAndImprovements.heatingCooling, 'ForcedWarmAir/Centralized');
+  });
+
+  test('manufacturedHome is populated (was undefined before the fix), and is materially different real data from MH2 — no financing program certification', () => {
+    const mh = mh1Result.siteAndImprovements.manufacturedHome;
+    assert.ok(mh, 'manufacturedHome should be present for MH1');
+    assert.equal(mh.manufacturer, 'Really Nice Homes');
+    assert.equal(mh.widthType, 'MultiWide');
+    assert.equal(mh.hudCertified, 'Yes');
+    assert.equal(mh.hudDataPlateAttached, 'Yes');
+    assert.equal(mh.skirting, 'Yes');
+    assert.deepEqual(mh.hudCertificationLabelIds, ['ore369497', 'ore369498']);
+    assert.equal(mh.installedDate, '2019');
+    // The real material difference from MH2: this manufactured home has no
+    // MH Advantage/CHOICEHome certification data in the XML at all — a real
+    // empty array, not a missed field (MH2's equivalent is a real, non-empty
+    // ['MH Advantage', 'CHOICEHome']).
+    assert.deepEqual(mh.financingPrograms, []);
+  });
+
+  test('comps resolve correctly too — same Dwelling-plus-Outbuilding sibling structure as the subject, on every comp', () => {
+    const comps = mh1Result.salesComparison.comps;
+    assert.equal(comps.length, 3);
+    assert.deepEqual(comps.map((c) => c.grossLivingArea), ['2250', '1248', '1800']);
+    assert.deepEqual(comps.map((c) => c.aboveGradeBedrooms), ['3', '3', '3']);
+    assert.deepEqual(comps.map((c) => c.interiorCondition), ['C4', 'C4', 'C4']);
+    // Comps genuinely have no ArchitecturalDesignCategoryType or cooling
+    // system recorded in this real fixture (confirmed by direct inspection,
+    // not assumed) — real, accurate blanks/partial data, not a regression
+    // of this fix. heatingCooling has no "/Centralized" suffix because
+    // comps' SYSTEM blocks here only ever contain HEATING_SYSTEMS.
+    assert.deepEqual(comps.map((c) => c.designStyle), ['', '', '']);
+    assert.deepEqual(comps.map((c) => c.heatingCooling), ['ForcedWarmAir', 'ForcedWarmAir', 'ForcedWarmAir']);
+  });
+
+  test('costApproach and siteInfluences are also populated — confirms the fix is general (all five affected functions), not designStyle/heatingCooling-specific', () => {
+    assert.ok(mh1Result.costApproach, 'costApproach should be present for MH1');
+    assert.equal(mh1Result.costApproach.valueIndicatedByCostApproach, '459495');
+    assert.ok(Array.isArray(mh1Result.siteAndImprovements.siteInfluences));
+    assert.equal(mh1Result.siteAndImprovements.siteInfluences.length, 2);
+  });
+
+  test('appraiser resolves via PARTY role filtering', () => {
+    assert.equal(mh1Result.appraiser.name, 'Annie Appraiser');
+    assert.equal(mh1Result.appraiser.license, '9898989898-000034');
+    assert.equal(mh1Result.appraiser.company, 'Overall Appraisal Services');
+  });
+
+  test('computeScore produces a real score, not the insufficientData/reject fallback', () => {
+    const sd = computeScore(mh1Result);
+    assert.ok(!sd.flags.some((f) => f.fieldKey === 'insufficientData'));
+    assert.notEqual(sd.recommendation, 'reject');
+  });
+
+  test('SF1/Condo1/Coop1/MH2/2to4unit are unaffected by this fix — single- and multi-dwelling extraction identical to before', () => {
+    // Re-verifies values already locked in by earlier describe blocks in
+    // this file, through the now-modified singleRealDwelling/
+    // unambiguousDwelling code path, confirming the fix is additive (fixes
+    // the Dwelling-plus-Outbuilding case) and does not alter behavior for
+    // every other already-tested shape (single IMPROVEMENT object, or a
+    // genuine 2+ real dwelling multi-unit property).
+    assert.equal(result.siteAndImprovements.designStyle, 'Colonial'); // SF1's real subject value — a single-IMPROVEMENT-object subject, confirms unambiguousDwelling() didn't change its behavior
+    assert.equal(result.siteAndImprovements.heatingCooling, 'ForcedWarmAir/Centralized');
+  });
+});

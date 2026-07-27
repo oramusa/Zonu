@@ -25,6 +25,20 @@ export async function findUserById(id) {
   return rows[0] || null;
 }
 
+// ── Token revocation ─────────────────────────────────────────
+export async function revokeToken(jti, userId, expiresAt) {
+  await pool.query(
+    `INSERT INTO revoked_tokens (jti, user_id, expires_at) VALUES ($1, $2, $3)
+     ON CONFLICT (jti) DO NOTHING`,
+    [jti, userId, expiresAt]
+  );
+}
+
+export async function isTokenRevoked(jti) {
+  const { rows } = await pool.query(`SELECT 1 FROM revoked_tokens WHERE jti = $1`, [jti]);
+  return rows.length > 0;
+}
+
 // ── Password reset ──────────────────────────────────────────
 export async function createPasswordReset(userId, tokenHash, expiresAt) {
   await pool.query(
@@ -544,8 +558,20 @@ export async function createIndividualAccountForUser(userId) {
 }
 
 export async function getAccountForUser(userId) {
+  // Real bug found 2026-07-16 verifying the AccountTab.jsx billing UI
+  // live: credits_balance_cents/monthly_uploads_included/
+  // monthly_uploads_used/billing_cycle_reset_at/subscription_status were
+  // never added to this SELECT when those columns were added to accounts —
+  // GET /api/account silently returned undefined for all of them regardless
+  // of real DB state, so both the pre-existing "Prepaid Credits Balance"
+  // card (invoiced accounts) and the new Individual-plan subscription/
+  // credits cards would always render as if the balance were $0 and no
+  // subscription existed. stripe_customer_id/stripe_subscription_id are
+  // deliberately NOT selected — internal Stripe identifiers with no
+  // legitimate reason to reach the frontend.
   const { rows } = await pool.query(
     `SELECT a.id, a.plan, a.owner_id, a.seat_limit, a.status, a.created_at, a.billing_type, a.custom_price_cents, a.contract_start_date, a.contract_end_date, a.billing_contact_email, a.payment_terms, a.contract_notes,
+            a.credits_balance_cents, a.monthly_uploads_included, a.monthly_uploads_used, a.billing_cycle_reset_at, a.subscription_status,
             am.role AS my_role
      FROM account_members am
      JOIN accounts a ON a.id = am.account_id
@@ -748,6 +774,84 @@ export async function debitCredits(accountId, amountCents, reason, bulkJobId) {
     );
     await client.query('COMMIT');
     return newBalance;
+  } catch (err) {
+    await client.query('ROLLBACK');
+    throw err;
+  } finally {
+    client.release();
+  }
+}
+
+// Thrown by checkAndConsumeUpload when an account has neither included
+// monthly uploads left nor enough credit balance for an overage upload —
+// typed specifically so route handlers can distinguish this from a generic
+// failure (e.g. to return 402 Payment Required with a credit-pack purchase
+// link) rather than string-matching an error message.
+export class InsufficientUploadCapacityError extends Error {
+  constructor(message) {
+    super(message);
+    this.name = 'InsufficientUploadCapacityError';
+  }
+}
+
+// Per-upload price when an Individual account has exhausted its included
+// monthly uploads and needs to draw from its purchased credit balance.
+// Distinct from ESTIMATED_CENTS_PER_FILE above: that's this app's internal
+// cost estimate for provisioning a Bulk Upload job against the Anthropic
+// Batch API rate; this is the product's customer-facing overage price for
+// the Individual $19/mo plan. No per-account discount rate exists yet.
+export const OVERAGE_CREDIT_COST_CENTS = 600; // $6.00/credit
+
+// The single spend-check gate for both the single-PDF (analyze.js) and
+// bulk (bulk.js) upload paths on an Individual account: consumes one
+// included monthly upload if any remain, otherwise falls through to
+// debiting one credit-pack credit, otherwise refuses. Both checks run under
+// ONE row lock/transaction (not two sequential calls) specifically to avoid
+// the race debitCredits already guards against on its own — two concurrent
+// uploads racing to read monthly_uploads_used before either writes it back
+// could otherwise both see "1 of 5 used" and both proceed, overcounting.
+export async function checkAndConsumeUpload(accountId, { reason, bulkJobId } = {}) {
+  const client = await pool.connect();
+  try {
+    await client.query('BEGIN');
+    const { rows: current } = await client.query(
+      `SELECT monthly_uploads_included, monthly_uploads_used, credits_balance_cents
+       FROM accounts WHERE id = $1 FOR UPDATE`,
+      [accountId]
+    );
+    if (current.length === 0) throw new Error('Account not found.');
+    const { monthly_uploads_included, monthly_uploads_used, credits_balance_cents } = current[0];
+
+    if (monthly_uploads_used < monthly_uploads_included) {
+      await client.query(
+        `UPDATE accounts SET monthly_uploads_used = monthly_uploads_used + 1, updated_at = now()
+         WHERE id = $1`,
+        [accountId]
+      );
+      await client.query('COMMIT');
+      return { source: 'included' };
+    }
+
+    if (credits_balance_cents >= OVERAGE_CREDIT_COST_CENTS) {
+      const { rows } = await client.query(
+        `UPDATE accounts SET credits_balance_cents = credits_balance_cents - $1, updated_at = now()
+         WHERE id = $2 RETURNING credits_balance_cents`,
+        [OVERAGE_CREDIT_COST_CENTS, accountId]
+      );
+      const newBalance = rows[0].credits_balance_cents;
+      await client.query(
+        `INSERT INTO credit_transactions (account_id, amount_cents, reason, bulk_job_id, balance_after_cents)
+         VALUES ($1, $2, $3, $4, $5)`,
+        [accountId, -OVERAGE_CREDIT_COST_CENTS, reason || 'Overage upload', bulkJobId || null, newBalance]
+      );
+      await client.query('COMMIT');
+      return { source: 'credits', newBalance };
+    }
+
+    throw new InsufficientUploadCapacityError(
+      `No included uploads remaining (${monthly_uploads_used}/${monthly_uploads_included} used) and ` +
+      `insufficient credit balance ($${(credits_balance_cents / 100).toFixed(2)}, need $${(OVERAGE_CREDIT_COST_CENTS / 100).toFixed(2)}).`
+    );
   } catch (err) {
     await client.query('ROLLBACK');
     throw err;

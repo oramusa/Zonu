@@ -1191,6 +1191,10 @@ export default function App() {
   var authMessageState = useState(null); var authMessage = authMessageState[0], setAuthMessage = authMessageState[1];
   var devResetLinkState = useState(null); var devResetLink = devResetLinkState[0], setDevResetLink = devResetLinkState[1];
   var fakeUserState = useState(null); var fakeUser = fakeUserState[0], setFakeUser = fakeUserState[1];
+  // Plan-gating only (e.g. hiding Bulk Upload for Individual accounts below)
+  // — not a general account-data store. AccountTab.jsx still fetches its
+  // own copy independently for the Account tab's full display.
+  var currentAccountState = useState(null); var currentAccount = currentAccountState[0], setCurrentAccount = currentAccountState[1];
   var authTokenState = useState(function () {
     try { return localStorage.getItem("appraisal_auth_token") || null; } catch (e) { return null; }
   });
@@ -1212,6 +1216,14 @@ export default function App() {
   var loadingState = useState(false); var loading = loadingState[0], setLoading = loadingState[1];
   var resultState = useState(null); var result = resultState[0], setResult = resultState[1];
   var errorState = useState(null); var error = errorState[0], setError = errorState[1];
+  // Distinct from `error` above — carries the backend's 402
+  // insufficient_upload_capacity response ({message, creditPackUrl}) so the
+  // UI can render a message + "Buy Credit Pack" action instead of plain red
+  // text. Kept separate rather than overloading `error` with a shape check
+  // at render time.
+  var capacityErrorState = useState(null); var capacityError = capacityErrorState[0], setCapacityError = capacityErrorState[1];
+  var buyingCreditsState = useState(false); var buyingCredits = buyingCreditsState[0], setBuyingCredits = buyingCreditsState[1];
+  var buyCreditsErrorState = useState(null); var buyCreditsError = buyCreditsErrorState[0], setBuyCreditsError = buyCreditsErrorState[1];
   var activeTabState = useState("summary"); var activeTab = activeTabState[0], setActiveTab = activeTabState[1];
   var dragOverState = useState(false); var dragOver = dragOverState[0], setDragOver = dragOverState[1];
   var uadDragOverState = useState(false); var uadDragOver = uadDragOverState[0], setUadDragOver = uadDragOverState[1];
@@ -1245,6 +1257,8 @@ export default function App() {
   var historyPageState = useState(1); var historyPage = historyPageState[0], setHistoryPage = historyPageState[1];
   var historyPageSizeState = useState(25); var historyPageSize = historyPageSizeState[0], setHistoryPageSize = historyPageSizeState[1];
   var favoritesOnlyState = useState(false); var favoritesOnly = favoritesOnlyState[0], setFavoritesOnly = favoritesOnlyState[1];
+  var exportingCsvState = useState(false); var exportingCsv = exportingCsvState[0], setExportingCsv = exportingCsvState[1];
+  var csvExportErrorState = useState(null); var csvExportError = csvExportErrorState[0], setCsvExportError = csvExportErrorState[1];
 
   var confirmDeleteState = useState(null); var confirmDelete = confirmDeleteState[0], setConfirmDelete = confirmDeleteState[1];
   var requestTargetState = useState(null); var requestTarget = requestTargetState[0], setRequestTarget = requestTargetState[1];
@@ -1266,6 +1280,48 @@ export default function App() {
       headers["Content-Type"] = "application/json";
     }
     return fetch(API_BASE + path, Object.assign({}, options, { headers: headers }));
+  }
+
+  // Loads the current user's plan once they're signed in — used for
+  // plan-gated UI (e.g. hiding Bulk Upload for Individual accounts below).
+  // Failure is silent/non-fatal: gating just falls back to "show nothing
+  // gated" rather than blocking the rest of the app on this fetch.
+  useEffect(function () {
+    if (!fakeUser) { setCurrentAccount(null); return; }
+    (async function () {
+      try {
+        var resp = await apiFetch("/account");
+        var data = await resp.json();
+        if (resp.ok) setCurrentAccount(data);
+      } catch (e) { /* silent — plan-gating just won't apply if this fails */ }
+    })();
+  }, [fakeUser]);
+
+  // Revokes the token server-side (see POST /auth/logout, backend/src/routes/auth.js)
+  // so it's rejected immediately rather than staying valid until its 7-day expiry.
+  // Client-side cleanup always runs even if the backend call fails/times out —
+  // a user must be able to sign out locally regardless of network state.
+  async function handleLogout() {
+    try {
+      await apiFetch("/auth/logout", { method: "POST" });
+    } catch (err) {
+      console.error("Logout request failed:", err);
+    } finally {
+      setFakeUser(null);
+      setAuthToken(null);
+      setMode("single");
+      setResult(null);
+      setFile(null);
+      setError(null);
+      setBatchFiles([]);
+      setSelectedBatchId(null);
+      setHistoryEntries([]);
+      setSharedEntries([]);
+      setHistoryLoaded(false);
+      setSelectedHistoryId(null);
+      setNetworkContacts([]);
+      setNetworkLoaded(false);
+    }
   }
 
   var meCheckedState = useState(false);
@@ -1457,6 +1513,23 @@ export default function App() {
     })();
   }, [authToken]);
 
+  // Shared by analyzeOne/analyzeUadZip below — the backend's 402 response
+  // ({error: 'insufficient_upload_capacity', message, creditPackUrl}) needs
+  // to surface as a distinct, actionable error (message + Buy Credit Pack
+  // button, not just red text), not the generic `new Error(data.error)`
+  // fallback every other non-2xx response goes through (data.error there is
+  // a short code/reason string, not a human-facing message). Throws a
+  // tagged Error either way so callers keep a single try/catch.
+  function throwForFailedEnqueue(data, fallbackMessage) {
+    if (data.error === "insufficient_upload_capacity") {
+      var capErr = new Error(data.message || fallbackMessage);
+      capErr.code = "insufficient_upload_capacity";
+      capErr.creditPackUrl = data.creditPackUrl;
+      throw capErr;
+    }
+    throw new Error(data.error || fallbackMessage);
+  }
+
   var analyzeOne = useCallback(function (f) {
     return (async function () {
       var formData = new FormData();
@@ -1464,7 +1537,7 @@ export default function App() {
 
       var enqueueResp = await apiFetch("/analyze", { method: "POST", body: formData });
       var enqueueData = await enqueueResp.json();
-      if (!enqueueResp.ok) throw new Error(enqueueData.error || "Failed to start analysis");
+      if (!enqueueResp.ok) throwForFailedEnqueue(enqueueData, "Failed to start analysis");
 
       return pollAnalysis(enqueueData.id);
     })();
@@ -1481,11 +1554,40 @@ export default function App() {
 
       var enqueueResp = await apiFetch("/uad", { method: "POST", body: formData });
       var enqueueData = await enqueueResp.json();
-      if (!enqueueResp.ok) throw new Error(enqueueData.error || "Failed to start UAD analysis");
+      if (!enqueueResp.ok) throwForFailedEnqueue(enqueueData, "Failed to start UAD analysis");
 
       return pollAnalysis(enqueueData.id);
     })();
   }, [pollAnalysis]);
+
+  // Fixed default amount, same reasoning as BulkUploadTab.jsx's identical
+  // button — this is a "recover from a blocked upload and retry" context,
+  // not deliberate credit shopping (that flow lives in AccountTab.jsx).
+  var DEFAULT_CREDIT_PACK_AMOUNT_CENTS = 2500; // $25
+
+  function buyCreditPack() {
+    setBuyCreditsError(null);
+    setBuyingCredits(true);
+    (async function () {
+      try {
+        var resp = await apiFetch("/billing/checkout/credit-pack", {
+          method: "POST",
+          body: JSON.stringify({ amountCents: DEFAULT_CREDIT_PACK_AMOUNT_CENTS })
+        });
+        var data = await resp.json();
+        if (!resp.ok) {
+          if (data.error === "amount_exceeds_self_serve_maximum") {
+            throw new Error("Need more? Contact us about volume pricing.");
+          }
+          throw new Error(data.error || "Could not start checkout.");
+        }
+        window.location.href = data.url;
+      } catch (e) {
+        setBuyCreditsError(e.message || "Could not start checkout.");
+        setBuyingCredits(false);
+      }
+    })();
+  }
 
   function isZipFile(f) {
     return /\.zip$/i.test(f.name) || f.type === "application/zip" || f.type === "application/x-zip-compressed" || f.type === "application/x-zip";
@@ -1498,7 +1600,7 @@ export default function App() {
   // without duplicating it.
   function runUpload(f, analyzeFn) {
     return (async function () {
-      setFile(f); setResult(null); setError(null); setLoading(true);
+      setFile(f); setResult(null); setError(null); setCapacityError(null); setBuyCreditsError(null); setLoading(true);
       try {
         var parsed = await analyzeFn(f);
         setResult(parsed);
@@ -1515,6 +1617,8 @@ export default function App() {
             await loadHistory();
             if (refreshCount >= 24) clearInterval(refreshInterval); // stop after 2 min
           }, 5000);
+        } else if (e.code === "insufficient_upload_capacity") {
+          setCapacityError({ message: e.message, creditPackUrl: e.creditPackUrl });
         } else {
           setError(e.message || "Analysis failed.");
         }
@@ -1683,7 +1787,44 @@ export default function App() {
   function setHS(v) { setHistorySearch(v); setHistoryPage(1); }
   function setHR(v) { setHistoryRecFilter(v); setHistoryPage(1); }
 
+  // Same fetch-blob-download pattern as ResultView's downloadReport() —
+  // triggers a real file download rather than opening the raw CSV text in
+  // a new tab. Respects the current search box (the one filter
+  // GET /history/export-csv actually supports server-side), so what's
+  // exported matches what's currently searched for; other on-screen
+  // filters (recommendation, favorites-only) aren't sent, matching the
+  // backend's intentionally-minimal v1 filter support.
+  function downloadHistoryCsv() {
+    if (exportingCsv) return;
+    setExportingCsv(true);
+    setCsvExportError(null);
+    var qs = historySearch ? ("?search=" + encodeURIComponent(historySearch)) : "";
+    apiFetch("/history/export-csv" + qs)
+      .then(function (r) {
+        if (!r.ok) {
+          return r.json().then(function (data) { throw new Error(data.error || "Could not export CSV."); });
+        }
+        return r.blob();
+      })
+      .then(function (blob) {
+        var url = window.URL.createObjectURL(blob);
+        var a = document.createElement("a");
+        a.href = url;
+        a.download = "appraisal-history-export.csv";
+        document.body.appendChild(a);
+        a.click();
+        a.remove();
+        window.URL.revokeObjectURL(url);
+      })
+      .catch(function (e) { setCsvExportError(e.message || "Could not export CSV."); })
+      .finally(function () { setExportingCsv(false); });
+  }
+
   var tabs = ["summary", "property", "market", "comps", "appraiser", "flags", "bias"];
+
+  // Bulk Upload isn't available on the Individual plan — see the gating
+  // comment above the nav bar for the full rationale/list of guarded spots.
+  var isIndividualPlan = !!(currentAccount && currentAccount.plan === "individual");
 
   var selectedBatch = batchFiles.find(function (e) { return e.id === selectedBatchId; });
   var allHist = historyEntries.concat(sharedEntries);
@@ -1947,22 +2088,7 @@ export default function App() {
                 <div style={{ color: colors.paper, fontWeight: 600, fontSize: 13 }}>{fakeUser.email}</div>
                 {fakeUser.orgName ? <div style={{ color: colors.inkFaint, fontSize: 11 }}>{fakeUser.orgName}</div> : null}
               </div>
-              <button onClick={function () {
-                setFakeUser(null);
-                setAuthToken(null);
-                setMode("single");
-                setResult(null);
-                setFile(null);
-                setError(null);
-                setBatchFiles([]);
-                setSelectedBatchId(null);
-                setHistoryEntries([]);
-                setSharedEntries([]);
-                setHistoryLoaded(false);
-                setSelectedHistoryId(null);
-                setNetworkContacts([]);
-                setNetworkLoaded(false);
-              }} style={hdBtn}>Sign Out</button>
+              <button onClick={handleLogout} style={hdBtn}>Sign Out</button>
             </div>
           ) : (
             <div style={{ display: "flex", gap: 8 }}>
@@ -2077,14 +2203,24 @@ export default function App() {
 
       {fakeUser ? (
       <div style={{ maxWidth: 1400, margin: "0 auto", padding: "20px 14px" }}>
+        {/* Bulk Upload's Batch API pipeline doesn't match the Individual plan's
+            usage model (5 included uploads/mo + $6/credit overage) — hidden for
+            that plan here, at the inline link below, and guarded at the view
+            itself (mode === "bulk" render) in case both entry points are missed.
+            Backend also hard-rejects POST /bulk for plan === 'individual'
+            (bulk.js) — this is UI convenience, not the actual enforcement. */}
         <div style={{ display: "flex", gap: 6, marginBottom: 24, background: colors.white, borderRadius: radius, padding: 4, border: "1px solid " + colors.line, width: "fit-content", flexWrap: "wrap" }}>
           <a href="/landing.html" style={{ padding: "9px 20px", borderRadius: radius, border: "none", cursor: "pointer", fontWeight: 600, fontSize: 13, fontFamily: fonts.mono, background: "transparent", color: colors.inkMuted, textDecoration: "none", display: "inline-flex", alignItems: "center" }}>Home</a>
           <button onClick={function () { setMode("single"); }} style={tabBtn(mode === "single")}>Single Upload</button>
           <button onClick={function () { setMode("batch"); }} style={tabBtn(mode === "batch")}>Batch Mode</button>
           <button onClick={openHistory} style={tabBtn(mode === "history")}>History</button>
           <button onClick={function () { setMode("connections"); }} style={tabBtn(mode === "connections")}>Network</button>
-          <button onClick={function () { setMode("teams"); }} style={tabBtn(mode === "teams")}>Teams</button>
-          <button onClick={function () { setMode("bulk"); }} style={tabBtn(mode === "bulk")}>Bulk Upload</button>
+          {!isIndividualPlan ? (
+            <button onClick={function () { setMode("teams"); }} style={tabBtn(mode === "teams")}>Teams</button>
+          ) : null}
+          {!isIndividualPlan ? (
+            <button onClick={function () { setMode("bulk"); }} style={tabBtn(mode === "bulk")}>Bulk Upload</button>
+          ) : null}
           <button onClick={function () { setMode("account"); }} style={tabBtn(mode === "account")}>Account</button>
         </div>
 
@@ -2113,10 +2249,12 @@ export default function App() {
                     <input id="uadFileInput" type="file" accept=".zip,application/zip" multiple style={{ display: "none" }} onChange={function (e) { handleUadFiles(e.target.files); }} />
                   </div>
                 </div>
-                <div style={{ textAlign: "center", color: colors.inkMuted, fontSize: 12.5, marginBottom: 24 }}>
-                  Have a ZIP of multiple PDF appraisals? Use{" "}
-                  <span onClick={function () { setMode("bulk"); }} style={{ color: colors.brass, cursor: "pointer", fontWeight: 600, textDecoration: "underline" }}>Bulk Upload</span> instead.
-                </div>
+                {!isIndividualPlan ? (
+                  <div style={{ textAlign: "center", color: colors.inkMuted, fontSize: 12.5, marginBottom: 24 }}>
+                    Have a ZIP of multiple PDF appraisals? Use{" "}
+                    <span onClick={function () { setMode("bulk"); }} style={{ color: colors.brass, cursor: "pointer", fontWeight: 600, textDecoration: "underline" }}>Bulk Upload</span> instead.
+                  </div>
+                ) : null}
               </div>
             ) : null}
             {uadBatchFiles.length > 0 ? renderBatchResultsPanel({
@@ -2133,7 +2271,16 @@ export default function App() {
               </div>
             ) : null}
             {error ? <div style={{ background: colors.stampRedSoft, border: "1px solid #e8c4bf", borderRadius: radius, padding: 16, marginBottom: 16, color: colors.stampRed, fontSize: 13.5 }}>{error}</div> : null}
-            {result ? <ResultView result={result} activeTab={activeTab} setActiveTab={setActiveTab} tabs={tabs} apiFetch={apiFetch} analysisId={result._backendId} onReset={function () { setResult(null); setFile(null); setError(null); }} /> : null}
+            {capacityError ? (
+              <div style={{ background: colors.stampRedSoft, border: "1px solid #e8c4bf", borderRadius: radius, padding: 16, marginBottom: 16 }}>
+                <div style={{ color: colors.stampRed, fontSize: 13.5, marginBottom: 12 }}>{capacityError.message}</div>
+                <button onClick={buyCreditPack} disabled={buyingCredits} style={btnPrimary({ opacity: buyingCredits ? 0.6 : 1, cursor: buyingCredits ? "default" : "pointer" })}>
+                  {buyingCredits ? "Redirecting…" : "Buy Credit Pack"}
+                </button>
+                {buyCreditsError ? <div style={{ color: colors.stampRed, fontSize: 12, marginTop: 8 }}>{buyCreditsError}</div> : null}
+              </div>
+            ) : null}
+            {result ? <ResultView result={result} activeTab={activeTab} setActiveTab={setActiveTab} tabs={tabs} apiFetch={apiFetch} analysisId={result._backendId} onReset={function () { setResult(null); setFile(null); setError(null); setCapacityError(null); }} /> : null}
           </div>
         ) : null}
 
@@ -2195,12 +2342,20 @@ export default function App() {
               );
             })() : (
               <div>
-                <div style={{ display: "flex", gap: 8, marginBottom: 16, flexWrap: "wrap", alignItems: "center" }}>
-                  <button onClick={function () { setHF("mine"); }} style={{ padding: "7px 16px", borderRadius: 6, border: "1px solid #D8DEE7", cursor: "pointer", fontWeight: 600, fontSize: 13, background: historyFilter === "mine" ? "#0F1B2E" : "#fff", color: historyFilter === "mine" ? "#fff" : "#5b6b80" }}>My Analyses ({historyEntries.length}{favCount > 0 ? (" · ★" + favCount) : ""})</button>
-                  <button onClick={function () { setHF("shared"); }} style={{ padding: "7px 16px", borderRadius: 6, border: "1px solid #D8DEE7", cursor: "pointer", fontWeight: 600, fontSize: 13, background: historyFilter === "shared" ? "#0F1B2E" : "#fff", color: historyFilter === "shared" ? "#fff" : "#5b6b80" }}>Shared With Me ({sharedEntries.length})</button>
+                <div style={{ display: "flex", gap: 8, marginBottom: 16, flexWrap: "wrap", alignItems: "center", justifyContent: "space-between" }}>
+                  <div style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>
+                    <button onClick={function () { setHF("mine"); }} style={{ padding: "7px 16px", borderRadius: 6, border: "1px solid #D8DEE7", cursor: "pointer", fontWeight: 600, fontSize: 13, background: historyFilter === "mine" ? "#0F1B2E" : "#fff", color: historyFilter === "mine" ? "#fff" : "#5b6b80" }}>My Analyses ({historyEntries.length}{favCount > 0 ? (" · ★" + favCount) : ""})</button>
+                    <button onClick={function () { setHF("shared"); }} style={{ padding: "7px 16px", borderRadius: 6, border: "1px solid #D8DEE7", cursor: "pointer", fontWeight: 600, fontSize: 13, background: historyFilter === "shared" ? "#0F1B2E" : "#fff", color: historyFilter === "shared" ? "#fff" : "#5b6b80" }}>Shared With Me ({sharedEntries.length})</button>
+                  </div>
+                  {historyFilter === "mine" ? (
+                    <button onClick={downloadHistoryCsv} disabled={exportingCsv} style={{ padding: "7px 16px", borderRadius: 6, border: "1px solid #D8DEE7", background: "#fff", color: "#0F1B2E", fontWeight: 600, fontSize: 13, cursor: exportingCsv ? "default" : "pointer", opacity: exportingCsv ? 0.6 : 1 }}>
+                      {exportingCsv ? "Exporting…" : "Export CSV"}
+                    </button>
+                  ) : null}
                 </div>
 
                 {historyError ? <div style={{ background: "#fef2f2", borderRadius: 8, padding: 14, color: "#b91c1c", marginBottom: 14, fontSize: 13 }}>{historyError}</div> : null}
+                {csvExportError ? <div style={{ background: "#fef2f2", borderRadius: 8, padding: 14, color: "#b91c1c", marginBottom: 14, fontSize: 13 }}>{csvExportError}</div> : null}
 
                 <div style={{ display: "flex", gap: 8, marginBottom: 16, flexWrap: "wrap", alignItems: "center" }}>
                   <select value={historyRecFilter} onChange={function (e) { setHR(e.target.value); }} style={{ padding: "7px 12px", borderRadius: 6, border: "1px solid #D8DEE7", fontSize: 13, background: "#fff", color: "#5b6b80", fontWeight: 600, cursor: "pointer" }}>
@@ -2294,11 +2449,30 @@ export default function App() {
 
         {mode === "connections" ? <ConnectionsTab apiFetch={apiFetch} /> : null}
 
-        {mode === "teams" ? <TeamsTab apiFetch={apiFetch} /> : null}
+        {mode === "teams" && isIndividualPlan ? (
+          // Defense-in-depth guard, same pattern as the Bulk Upload one
+          // above — the nav tab is already hidden, so this should be
+          // unreachable in normal use (e.g. stale mode state from a plan
+          // downgrade, or the browser back button after leaving the tab
+          // open), but shouldn't be silently reachable if it is.
+          <div style={{ background: colors.stampRedSoft, border: "1px solid #e8c4bf", borderRadius: radius, padding: 16, color: colors.stampRed, fontSize: 13.5 }}>
+            Teams isn't available on the Individual plan. Individual accounts are limited to a single user.
+          </div>
+        ) : mode === "teams" ? (
+          <TeamsTab apiFetch={apiFetch} />
+        ) : null}
 
         {mode === "account" ? <AccountTab apiFetch={apiFetch} /> : null}
 
-        {mode === "bulk" ? (
+        {mode === "bulk" && isIndividualPlan ? (
+          // Defense-in-depth guard — both entry points into mode "bulk" are
+          // already gated above, so this should be unreachable in normal
+          // use, but a hidden nav button alone would leave the view itself
+          // silently reachable if that assumption ever broke.
+          <div style={{ background: colors.stampRedSoft, border: "1px solid #e8c4bf", borderRadius: radius, padding: 16, color: colors.stampRed, fontSize: 13.5 }}>
+            Bulk Upload isn't available on the Individual plan. Use Single Upload or Batch Mode instead.
+          </div>
+        ) : mode === "bulk" ? (
           <BulkUploadTab
             apiFetch={apiFetch}
             onUadSubZipResults={enrichAndStoreUadSubZipResults}

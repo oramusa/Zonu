@@ -9,12 +9,12 @@ export const teamsRouter = Router();
 teamsRouter.use(requireAuth);
 
 // GET /api/teams -> teams you own or belong to, each with its member list
-teamsRouter.get('/teams', async (req, res) => {
+teamsRouter.get('/teams', async (req, res, next) => {
   try {
     const teams = await listMyTeams(req.user.id);
     res.json(teams);
   } catch (err) {
-    res.status(500).json({ error: err.message || 'Could not load teams.' });
+    next(err);
   }
 });
 

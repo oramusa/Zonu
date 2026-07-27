@@ -197,3 +197,57 @@ CREATE TABLE IF NOT EXISTS enterprise_leads (
   notes      TEXT,
   created_at TIMESTAMPTZ NOT NULL DEFAULT now()
 );
+
+-- Revoked JWTs, keyed by jti (JWT ID claim). signToken in auth.js issues a
+-- jti per token; requireAuth rejects any token whose jti is found here
+-- before its natural expiry (e.g. logout, compromised-token response).
+-- Tokens issued before this change have no jti and are not checked against
+-- this table — they remain valid until their own expiry either way.
+-- expires_at is the cleanup boundary: rows past their token's own expiry
+-- are safe to prune, since expiry alone would already reject that token.
+CREATE TABLE IF NOT EXISTS revoked_tokens (
+  jti        TEXT PRIMARY KEY,
+  user_id    UUID NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  revoked_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+  expires_at TIMESTAMPTZ NOT NULL
+);
+
+-- Prepaid credits balance backing debitCredits/addCredits/getCreditsBalance
+-- (db.js) — the spend gate bulk.js's POST /bulk checks before submitting a
+-- PDF batch to Anthropic ("never advance cost you haven't been paid for").
+-- Found missing entirely (2026-07-16) — neither this column nor
+-- credit_transactions below existed in schema.sql OR the live dev DB, so
+-- the very first real bulk-PDF submission would have thrown a raw SQL error
+-- inside debitCredits before ever reaching the (separately known)
+-- Anthropic-credit-exhaustion blocker.
+ALTER TABLE accounts ADD COLUMN IF NOT EXISTS credits_balance_cents BIGINT NOT NULL DEFAULT 0;
+
+-- account_id/bulk_job_id are INTEGER, not UUID — accounts.id and bulk_jobs.id
+-- are both SERIAL (see their CREATE TABLE statements above), unlike users.id.
+-- bulk_job_id is nullable: addCredits' INSERT (a manual top-up, no bulk job
+-- involved) omits it entirely; only debitCredits' INSERT sets it.
+CREATE TABLE IF NOT EXISTS credit_transactions (
+  id                  UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+  account_id          INTEGER NOT NULL REFERENCES accounts(id),
+  amount_cents        BIGINT NOT NULL,
+  reason              TEXT NOT NULL,
+  bulk_job_id         INTEGER REFERENCES bulk_jobs(id),
+  balance_after_cents BIGINT NOT NULL,
+  created_at          TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+
+CREATE INDEX IF NOT EXISTS idx_credit_transactions_account_id ON credit_transactions(account_id, created_at DESC);
+
+CREATE INDEX IF NOT EXISTS idx_revoked_tokens_expires_at ON revoked_tokens(expires_at);
+
+-- Usage-based billing for Individual accounts ($19/mo, 5 included uploads/mo,
+-- no rollover, overage billed via the existing credits_balance_cents/
+-- credit_transactions above). stripe_customer_id/stripe_subscription_id
+-- already exist on accounts (added earlier as VARCHAR(200) scaffolding for
+-- Team/Enterprise) — reused as-is here, not re-added.
+ALTER TABLE accounts ADD COLUMN IF NOT EXISTS monthly_uploads_included INT NOT NULL DEFAULT 0;
+ALTER TABLE accounts ADD COLUMN IF NOT EXISTS monthly_uploads_used INT NOT NULL DEFAULT 0;
+ALTER TABLE accounts ADD COLUMN IF NOT EXISTS billing_cycle_reset_at TIMESTAMPTZ;
+-- Mirrors Stripe's own subscription status values verbatim (active,
+-- past_due, canceled, etc.) — don't invent a separate enum.
+ALTER TABLE accounts ADD COLUMN IF NOT EXISTS subscription_status TEXT;
