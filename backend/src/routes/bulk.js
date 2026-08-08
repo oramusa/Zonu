@@ -278,28 +278,43 @@ async function submitUadSubZips(userId, res, zipEntries) {
 // non-issue: UAD sub-ZIP batches are already capped at 100 sub-ZIPs per
 // upload, so hitting a 50/hour cap on this endpoint would be unusual for
 // legitimate use either way.
-bulkRouter.post('/bulk', requireAuth, aiLimiter, uploadFields, async (req, res, next) => {
+// Hard block for Individual accounts (2026-07-24) — Bulk Upload's Batch API
+// pipeline doesn't match the Individual plan's usage model (5 included
+// uploads/mo + $6/credit overage, metered per file via checkAndConsumeUpload
+// below). Previously nothing rejected this outright — an Individual account
+// with enough included uploads/credits could successfully run a real bulk
+// job via direct API access, bypassing the UI's Bulk Upload tab being hidden
+// for that plan (App.jsx). Applies to BOTH the PDF/Batch-API path and the
+// UAD-sub-ZIPs path below (the whole /bulk endpoint, matching the whole tab
+// being hidden — not just the AI-calling sub-path).
+//
+// Deliberately a separate middleware run BEFORE uploadFields (2026-07-29 fix)
+// — this used to be a check inside the route handler, which ran AFTER
+// multer had already written the uploaded file to disk. A rejected request
+// returned 403 immediately from there, before the handler's own
+// cleanupPaths/try-finally block was ever set up, so the file multer wrote
+// was never deleted — a real orphaned-temp-file leak on every rejected
+// Individual-plan bulk upload. Rejecting before uploadFields runs at all
+// means the file is never written in the first place for this case, which
+// is strictly better than "write then remember to delete."
+async function blockIndividualPlanBulk(req, res, next) {
+  try {
+    const account = await getAccountForUser(req.user.id);
+    if (account && account.plan === 'individual') {
+      return res.status(403).json({ error: 'Bulk Upload is not available on the Individual plan. Use Single Upload or Batch Mode instead.' });
+    }
+    next();
+  } catch (err) {
+    next(err);
+  }
+}
+
+bulkRouter.post('/bulk', requireAuth, blockIndividualPlanBulk, aiLimiter, uploadFields, async (req, res, next) => {
   const zipFile = req.files && req.files.file && req.files.file[0];
   const rawFiles = (req.files && req.files.files) || [];
 
   if (!zipFile && rawFiles.length === 0) {
     return res.status(400).json({ error: 'No file uploaded.' });
-  }
-
-  // Hard block for Individual accounts (2026-07-24) — Bulk Upload's Batch
-  // API pipeline doesn't match the Individual plan's usage model (5
-  // included uploads/mo + $6/credit overage, metered per file via
-  // checkAndConsumeUpload below). Previously nothing rejected this outright
-  // — an Individual account with enough included uploads/credits could
-  // successfully run a real bulk job via direct API access, bypassing the
-  // UI's Bulk Upload tab being hidden for that plan (App.jsx). Checked
-  // before any ZIP extraction/file-processing work, fail-fast, and applies
-  // to BOTH the PDF/Batch-API path and the UAD-sub-ZIPs path below (the
-  // whole /bulk endpoint, matching the whole tab being hidden — not just
-  // the AI-calling sub-path).
-  const requestingAccount = await getAccountForUser(req.user.id);
-  if (requestingAccount && requestingAccount.plan === 'individual') {
-    return res.status(403).json({ error: 'Bulk Upload is not available on the Individual plan. Use Single Upload or Batch Mode instead.' });
   }
 
   const cleanupPaths = [];

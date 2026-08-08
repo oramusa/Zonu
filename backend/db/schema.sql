@@ -251,3 +251,11 @@ ALTER TABLE accounts ADD COLUMN IF NOT EXISTS billing_cycle_reset_at TIMESTAMPTZ
 -- Mirrors Stripe's own subscription status values verbatim (active,
 -- past_due, canceled, etc.) — don't invent a separate enum.
 ALTER TABLE accounts ADD COLUMN IF NOT EXISTS subscription_status TEXT;
+
+-- Terms of Service acceptance record (2026-07-27). A compliance/proof-of-
+-- acceptance timestamp, not just a UI gate — POST /auth/signup rejects
+-- signup with a 400 unless termsAccepted:true is present in the request
+-- body (checked server-side, not just via the frontend checkbox, since
+-- someone could call the API directly), then sets this to now(). NULL for
+-- any account created before this column existed.
+ALTER TABLE users ADD COLUMN IF NOT EXISTS terms_accepted_at TIMESTAMPTZ;

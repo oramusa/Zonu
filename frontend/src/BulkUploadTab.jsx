@@ -10,13 +10,15 @@
 // Usage in App.jsx:
 //   import BulkUploadTab from "./BulkUploadTab";
 //   <button onClick={() => setMode("bulk")}>Bulk Upload</button>
-//   {mode === "bulk" ? <BulkUploadTab apiFetch={apiFetch} /> : null}
+//   {mode === "bulk" ? <BulkUploadTab apiFetch={apiFetch} subscriptionStatus={currentAccount && currentAccount.subscription_status} /> : null}
 
 import React, { useState, useCallback, useEffect } from "react";
 import { colors, fonts, radius } from "./theme";
+import CapacityModal from "./CapacityModal";
 
 export default function BulkUploadTab(props) {
   var apiFetch = props.apiFetch;
+  var subscriptionStatus = props.subscriptionStatus;
 
   // "file" holds the ZIP selection; "pdfFiles" holds the raw-multi-PDF
   // selection — mutually exclusive (picking one clears the other) since
@@ -29,8 +31,6 @@ export default function BulkUploadTab(props) {
   // insufficient_upload_capacity response ({message, creditPackUrl}), same
   // reasoning/pattern as App.jsx's runUpload/capacityError.
   var capacityErrorState = useState(null); var capacityError = capacityErrorState[0], setCapacityError = capacityErrorState[1];
-  var buyingCreditsState = useState(false); var buyingCredits = buyingCreditsState[0], setBuyingCredits = buyingCreditsState[1];
-  var buyCreditsErrorState = useState(null); var buyCreditsError = buyCreditsErrorState[0], setBuyCreditsError = buyCreditsErrorState[1];
   var dragOverState = useState(false); var dragOver = dragOverState[0], setDragOver = dragOverState[1];
   var pdfDragOverState = useState(false); var pdfDragOver = pdfDragOverState[0], setPdfDragOver = pdfDragOverState[1];
 
@@ -107,7 +107,6 @@ export default function BulkUploadTab(props) {
     setUploading(true);
     setError(null);
     setCapacityError(null);
-    setBuyCreditsError(null);
     (async function () {
       try {
         var formData = new FormData();
@@ -147,36 +146,6 @@ export default function BulkUploadTab(props) {
     })();
   }
 
-  // Fixed default amount, not a custom-amount prompt — this button appears
-  // mid-upload-flow after being blocked by insufficient_upload_capacity, a
-  // "recover and retry" context rather than deliberately shopping for
-  // credits (that flow, with preset/custom amounts, lives in AccountTab.jsx).
-  var DEFAULT_CREDIT_PACK_AMOUNT_CENTS = 2500; // $25
-
-  function buyCreditPack() {
-    setBuyCreditsError(null);
-    setBuyingCredits(true);
-    (async function () {
-      try {
-        var resp = await apiFetch("/billing/checkout/credit-pack", {
-          method: "POST",
-          body: JSON.stringify({ amountCents: DEFAULT_CREDIT_PACK_AMOUNT_CENTS })
-        });
-        var data = await resp.json();
-        if (!resp.ok) {
-          if (data.error === "amount_exceeds_self_serve_maximum") {
-            throw new Error("Need more? Contact us about volume pricing.");
-          }
-          throw new Error(data.error || "Could not start checkout.");
-        }
-        window.location.href = data.url;
-      } catch (e) {
-        setBuyCreditsError(e.message || "Could not start checkout.");
-        setBuyingCredits(false);
-      }
-    })();
-  }
-
   function openJob(id) {
     setSelectedJobId(id);
     setSelectedJob(null);
@@ -210,7 +179,11 @@ export default function BulkUploadTab(props) {
         <div>{props.uadSubZipPanelNode}</div>
       ) : !selectedJobId ? (
         <div>
-          <div style={{ display: "flex", gap: 20, marginBottom: 18, flexWrap: "wrap" }}>
+          {/* Capped narrower than the outer app container — same reasoning as
+              Single Upload's dropzone row in App.jsx: two short drag-and-drop
+              boxes don't benefit from stretching edge to edge on a wide
+              monitor, just more empty space inside each box. */}
+          <div style={{ maxWidth: 900, margin: "0 auto", display: "flex", gap: 20, marginBottom: 18, flexWrap: "wrap" }}>
             <div
               onDragOver={function (e) { e.preventDefault(); setPdfDragOver(true); }}
               onDragLeave={function () { setPdfDragOver(false); }}
@@ -253,15 +226,7 @@ export default function BulkUploadTab(props) {
           </div>
 
           {error ? <div style={{ background: "#fef2f2", border: "1px solid #fecaca", borderRadius: radius, padding: 14, color: "#DC2626", marginBottom: 16, fontSize: 13 }}>{error}</div> : null}
-          {capacityError ? (
-            <div style={{ background: "#fef2f2", border: "1px solid #fecaca", borderRadius: radius, padding: 14, marginBottom: 16 }}>
-              <div style={{ color: "#DC2626", fontSize: 13, marginBottom: 10 }}>{capacityError.message}</div>
-              <button onClick={buyCreditPack} disabled={buyingCredits} style={{ padding: "9px 16px", borderRadius: radius, border: "none", background: "#0F1B2E", color: "#fff", fontWeight: 700, fontSize: 13, cursor: buyingCredits ? "default" : "pointer", opacity: buyingCredits ? 0.6 : 1 }}>
-                {buyingCredits ? "Redirecting…" : "Buy Credit Pack"}
-              </button>
-              {buyCreditsError ? <div style={{ color: "#DC2626", fontSize: 12, marginTop: 8 }}>{buyCreditsError}</div> : null}
-            </div>
-          ) : null}
+          <CapacityModal capacityError={capacityError} subscriptionStatus={subscriptionStatus} apiFetch={apiFetch} onClose={function () { setCapacityError(null); }} />
 
           <button onClick={startUpload} disabled={(!file && pdfFiles.length === 0) || uploading} style={{ width: "100%", padding: 12, background: ((!file && pdfFiles.length === 0) || uploading) ? "#D8DEE7" : "#0F1B2E", color: "#fff", border: "none", borderRadius: radius, cursor: ((!file && pdfFiles.length === 0) || uploading) ? "default" : "pointer", fontWeight: 700, fontSize: 14, marginBottom: 28 }}>
             {uploading ? "Uploading…" : "Start Bulk Analysis"}

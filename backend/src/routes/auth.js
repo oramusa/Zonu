@@ -17,16 +17,20 @@ const isValidEmail = (e) => /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(e);
 
 authRouter.post('/auth/signup', authLimiter, async (req, res, next) => {
   try {
-    const { email, password, orgName, plan } = req.body;
+    const { email, password, orgName, plan, termsAccepted } = req.body;
     if (!email || !isValidEmail(email)) return res.status(400).json({ error: 'Valid email is required' });
     const strength = validatePasswordStrength(password, { email });
     if (!strength.valid) return res.status(400).json({ error: strength.error });
+    // Checked server-side, not just via the frontend checkbox — someone
+    // could call this API directly. terms_accepted_at is a compliance/
+    // proof-of-acceptance record (see schema.sql), not just a UI gate.
+    if (termsAccepted !== true) return res.status(400).json({ error: 'You must accept the Terms of Service to create an account.' });
 
     const existing = await findUserByEmail(email);
     if (existing) return res.status(409).json({ error: 'An account with this email already exists' });
 
     const passwordHash = await hashPassword(password);
-    const user = await createUser({ email, passwordHash, orgName });
+    const user = await createUser({ email, passwordHash, orgName, termsAccepted });
     await createIndividualAccountForUser(user.id);
 
     var requestedEnterprise = false;

@@ -79,6 +79,12 @@ const COMP_BLANK = new Set([
   'roomCountTotal', 'roomsBelowGrade', 'functionalUtility',
   'energyEfficientItems', 'garageCarport', 'fireplace', 'otherFeatures',
   'dataSourceValue', 'effectiveDateSource',
+  // Added 2026-07-27 — actualAge newly added to FIELD_GROUPS (was previously
+  // extracted by aiAnalysis.js but silently discarded, never scored). Still
+  // a hardcoded '' placeholder in uadMapping.js for both subject and comp —
+  // genuinely unmapped, not yet implemented, tracked here same as any other
+  // known gap.
+  'actualAge',
 ]);
 
 // ── Subject-level coverage (as of 2026-07-09, closed from 5/36 to 11/36) ─
@@ -135,9 +141,13 @@ describe('UAD field-coverage parity audit — comp-level', () => {
     );
   });
 
-  test('current coverage is 23/36 (~64%) — this number should only ever go up, and only deliberately', () => {
+  test('current coverage is 23/37 (~62%) — this number should only ever go up, and only deliberately', () => {
+    // Denominator moved 36→37 because actualAge is a newly-scored FIELD_GROUPS
+    // key (2026-07-27), not because coverage regressed — COMP_MAPPED.size is
+    // unchanged at 23; actualAge landed in COMP_BLANK, same as any other
+    // known-but-not-yet-mapped field.
     assert.equal(COMP_MAPPED.size, 23);
-    assert.equal(ALL_FIELD_KEYS.length, 36);
+    assert.equal(ALL_FIELD_KEYS.length, 37);
   });
 });
 

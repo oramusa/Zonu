@@ -183,7 +183,9 @@ describe('cross-path equivalence — KNOWN, DOCUMENTED coverage-gap divergence (
   // opposite, on purpose. See uadFieldCoverage.test.js and uadMapping.js's
   // module header for the full explanation. As of 2026-07-09, uadMapping.js
   // covers 23/36 FIELD_GROUPS keys (up from 11/36) — the gap has SHRUNK, not
-  // disappeared. This test's field selection was updated to use only
+  // disappeared. (Denominator became 23/37 on 2026-07-27 when actualAge was
+  // added as a newly-scored, still-UAD-unmapped field — same gap, bigger
+  // FIELD_GROUPS list.) This test's field selection was updated to use only
   // fields still genuinely unmapped after that pass (functionalUtility,
   // garageCarport, roomsBelowGrade — see uadMapping.js's coverage-gap-
   // closure comment for why roomsBelowGrade specifically was excluded

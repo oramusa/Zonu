@@ -13,6 +13,15 @@
 import React, { useState, useCallback, useEffect } from "react";
 import { colors, fonts, radius } from "./theme";
 
+// Minimum is $6, not $5 (found 2026-08-06) — matches OVERAGE_CREDIT_COST_CENTS
+// (backend/src/db.js) exactly, the real per-upload overage rate. A $5
+// preset/minimum was strictly less than what a single upload actually
+// costs, so buying the smallest preset would never unlock an upload. Same
+// fix applied in CapacityModal.jsx, which has the identical preset/custom
+// credit-pack UI — keep both in sync.
+var CREDIT_PACK_PRESETS_USD = [6, 10, 25, 50];
+var CREDIT_PACK_MIN_USD = 6;
+
 export default function AccountTab(props) {
   var apiFetch = props.apiFetch;
 
@@ -175,7 +184,7 @@ export default function AccountTab(props) {
   var seatLimit = account.seat_limit;
   var overSeatLimit = memberCount > seatLimit;
   var badgeParts = planBadgeColor(account.plan);
-  var customCreditAmountIsValid = customCreditAmount !== "" && !isNaN(Number(customCreditAmount)) && Number(customCreditAmount) >= 5;
+  var customCreditAmountIsValid = customCreditAmount !== "" && !isNaN(Number(customCreditAmount)) && Number(customCreditAmount) >= CREDIT_PACK_MIN_USD;
 
   function formatCents(cents) {
     if (cents == null) return null;
@@ -219,8 +228,12 @@ export default function AccountTab(props) {
               <div style={{ fontSize: 13, color: "#5b6b80", marginBottom: 10 }}>
                 Extra credits balance: {formatCents(account.credits_balance_cents || 0)}
               </div>
+              <button onClick={openBillingPortal} disabled={openingPortal} style={{ padding: "9px 16px", borderRadius: radius, border: "1px solid #D8DEE7", background: "#fff", color: "#0F1B2E", fontWeight: 700, fontSize: 13, cursor: openingPortal ? "default" : "pointer", opacity: openingPortal ? 0.6 : 1, marginBottom: 14 }}>
+                {openingPortal ? "Redirecting…" : "Manage Subscription"}
+              </button>
+              {portalError ? <div style={{ color: "#DC2626", fontSize: 12, marginBottom: 10 }}>{portalError}</div> : null}
               <div style={{ display: "flex", gap: 8, flexWrap: "wrap", marginBottom: 10 }}>
-                {[5, 10, 25, 50].map(function (amt) {
+                {CREDIT_PACK_PRESETS_USD.map(function (amt) {
                   return (
                     <button key={amt} onClick={function () { buyCreditPack(amt * 100); }} disabled={buyingCredits} style={{ padding: "9px 16px", borderRadius: radius, border: "1px solid #D8DEE7", background: "#fff", color: "#0F1B2E", fontWeight: 700, fontSize: 13, cursor: buyingCredits ? "default" : "pointer", opacity: buyingCredits ? 0.6 : 1 }}>
                       ${amt}
@@ -232,7 +245,7 @@ export default function AccountTab(props) {
                 <span style={{ fontSize: 13, color: "#5b6b80" }}>$</span>
                 <input
                   type="number"
-                  min="5"
+                  min={CREDIT_PACK_MIN_USD}
                   step="1"
                   value={customCreditAmount}
                   onChange={function (e) { setCustomCreditAmount(e.target.value); }}
@@ -249,7 +262,7 @@ export default function AccountTab(props) {
                   </button>
                 )}
               </div>
-              <div style={{ fontSize: 11.5, color: "#94a3b8", marginTop: 6 }}>Minimum $5</div>
+              <div style={{ fontSize: 11.5, color: "#94a3b8", marginTop: 6 }}>Minimum ${CREDIT_PACK_MIN_USD}</div>
               {buyCreditsError ? <div style={{ color: "#DC2626", fontSize: 12, marginTop: 8 }}>{buyCreditsError}</div> : null}
             </div>
           ) : account.subscription_status === "past_due" ? (
@@ -263,6 +276,13 @@ export default function AccountTab(props) {
               {portalError ? <div style={{ color: "#DC2626", fontSize: 12, marginTop: 8 }}>{portalError}</div> : null}
             </div>
           ) : (
+            // REVERTED (2026-08-05): back to the subscribe-only pitch — the
+            // 2026-07-31 "always show usage stats, 5/month is free
+            // regardless of subscription" change is reversed. A
+            // non-subscribed account genuinely has monthly_uploads_included
+            // = 0 now, so showing "0 of 0 included uploads used" here would
+            // be a confusing, technically-true-but-useless number rather
+            // than the withheld-but-real data it was before.
             <div>
               <p style={{ color: "#64748b", fontSize: 12.5, lineHeight: 1.5, margin: "0 0 14px" }}>
                 $19/month includes 5 appraisal uploads. Additional uploads are available as credit packs.
@@ -369,6 +389,15 @@ export default function AccountTab(props) {
             </div>
           );
         })}
+      </div>
+
+      <div style={card}>
+        <div style={sectionTitle}>Legal</div>
+        <div style={{ display: "flex", gap: 20, flexWrap: "wrap", fontSize: 13, color: "#5b6b80" }}>
+          <a href="/terms" target="_blank" rel="noopener noreferrer" style={{ color: "#0D9488", fontWeight: 600, textDecoration: "underline" }}>Terms of Service</a>
+          <a href="/privacy" target="_blank" rel="noopener noreferrer" style={{ color: "#0D9488", fontWeight: 600, textDecoration: "underline" }}>Privacy Policy</a>
+          <a href="/disclaimer" target="_blank" rel="noopener noreferrer" style={{ color: "#0D9488", fontWeight: 600, textDecoration: "underline" }}>AI & Fair Housing Disclaimer</a>
+        </div>
       </div>
     </div>
   );

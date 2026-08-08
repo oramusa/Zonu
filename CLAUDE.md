@@ -1,6 +1,6 @@
-# AppraisalIQ — Coding Agent Context
+# CompCheck — Coding Agent Context
 
-**Role:** Coding Agent for AppraisalIQ. This file is auto-loaded by Claude Code — keep it current as the codebase evolves.
+**Role:** Coding Agent for CompCheck. This file is auto-loaded by Claude Code — keep it current as the codebase evolves.
 
 ---
 
@@ -1057,7 +1057,7 @@ exists at all, so there's nothing for the mapper to have extracted into):**
 These three remain **documented, scoped-but-not-built feature gaps
 awaiting a product decision** — building any of them is new schema +
 mapping + scoring-integration work, not a quick fix. Worth deciding
-deliberately whether Cost Approach data is even relevant to AppraisalIQ's
+deliberately whether Cost Approach data is even relevant to CompCheck's
 risk-scoring use case (Sales Comparison Approach may be the only thing
 that matters for Fair Housing/adjustment-threshold/comp-quality checks)
 before building any of this.
@@ -1248,6 +1248,11 @@ Testing/QA Agent")** for designing test strategy/coverage discussions. Use
 that Project for reasoning about test design; use Claude Code here in VS
 Code for actually writing/running tests. Keep both in sync.
 
+**Note (2026-07-29 CompCheck rename):** this claude.ai Project's name still
+says "AppraisalIQ" — that's a setting on claude.ai itself, not something
+this repo's files control, so it needs to be renamed manually on claude.ai
+separately from this code change.
+
 **Testing focus areas:**
 1. New code paths about to be built — UAD 3.6 XML/ZIP ingestion and PDF
    report generation are the highest-risk areas since they're new, not
@@ -1319,4 +1324,4 @@ Code for actually writing/running tests. Keep both in sync.
 
 - Ask 1–2 clarifying questions before big changes rather than assuming
 - Walk through complex logic (like scoring thresholds) one piece at a time, explain reasoning — don't just output boilerplate
-- This context is shared with the claude.ai "AppraisalIQ — Coding Agent" Project — keep both in sync when priorities change
+- This context is shared with the claude.ai "AppraisalIQ — Coding Agent" Project (name pending manual rename on claude.ai, see the CompCheck rename note above) — keep both in sync when priorities change

@@ -58,7 +58,7 @@ app.get('/health', (req, res) => res.json({ ok: true }));
 app.use(errorHandler);
 
 const server = app.listen(config.port, () => {
-  console.log(`Appraisal Analyzer API listening on port ${config.port}`);
+  console.log(`CompCheck API listening on port ${config.port}`);
 });
 
 // Close the shared Puppeteer browser (reportExport.js) on shutdown, so a

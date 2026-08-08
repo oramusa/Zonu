@@ -1,11 +1,17 @@
 /* ============================================================================
  * backend/src/routes/billing.js
  *
- * Usage-based billing for Individual accounts: $19/mo subscription with 5
- * included uploads/month (no rollover), plus purchasable overage credit
- * packs (never expire — credits_balance_cents is a running balance with no
- * expiry concept). Stripe Checkout (hosted) for both purchase types — no
- * custom Elements/card-collection UI in this pass.
+ * Usage-based billing for Individual accounts. As of 2026-07-31, the 5
+ * included uploads/month (no rollover) are a PERMANENT FREE ALLOWANCE
+ * granted to every Individual account regardless of subscription status —
+ * see createIndividualAccountForUser/checkAndConsumeUpload in db.js. The
+ * $19/mo subscription checkout below does NOT grant additional uploads
+ * beyond that same 5; what it actually buys is deliberately unrelated to
+ * this file's scope. Purchasable overage credit packs (never expire —
+ * credits_balance_cents is a running balance with no expiry concept) are
+ * available to ANY Individual account once its 5 included uploads for the
+ * cycle are used, subscribed or not. Stripe Checkout (hosted) for both
+ * purchase types — no custom Elements/card-collection UI in this pass.
  *
  * Two routers are exported deliberately:
  *   - billingRouter: normal authenticated routes (create a Checkout
@@ -23,7 +29,7 @@ import Stripe from 'stripe';
 import { config } from '../config.js';
 import { requireAuth } from '../auth.js';
 import { asyncHandler } from '../middleware/asyncHandler.js';
-import { getAccountForUser, pool, addCredits } from '../db.js';
+import { getAccountForUser, pool, addCredits, OVERAGE_CREDIT_COST_CENTS } from '../db.js';
 
 // Lazy, not `const stripe = new Stripe(...)` at module load — the real
 // Stripe SDK throws synchronously if apiKey is missing/undefined, and this
@@ -33,11 +39,36 @@ import { getAccountForUser, pool, addCredits } from '../db.js';
 // not just billing), which is exactly the case in this dev environment
 // today. Same "construct lazily on first real use" pattern reportExport.js
 // already uses for its own optional/expensive resource (getBrowser()).
+// Pinned explicitly (2026-08-01), not left to the SDK's floating default —
+// this is exactly how the current_period_end bug below happened: no
+// apiVersion was pinned, so stripe-node v22.3.2 silently used whatever API
+// version it currently defaults to (a "flexible" billing-mode version where
+// current_period_end had already moved off the subscription object), and
+// nothing in this codebase noticed until a real subscription was inspected
+// directly. Pinning means a future SDK upgrade can't silently change which
+// API version this app talks to again — confirmed live against Stripe's
+// real API (a request with this exact version string returned 200) and
+// against Stripe's own API reference as the current version at the time.
+const STRIPE_API_VERSION = '2026-07-29.dahlia';
+
+// current_period_end lives at subscription.items.data[0].current_period_end
+// as of the pinned API version above — NOT subscription.current_period_end,
+// which is undefined under "flexible" billing mode (confirmed against a
+// real subscription object and against Stripe's own API reference, not
+// guessed). This app's subscriptions are always single-item (one Individual
+// plan price, see /billing/checkout/subscription below), so items.data[0]
+// is always the right — and only — item to read. Shared by both places that
+// need this (checkout.session.completed and invoice.payment_succeeded)
+// rather than duplicating the field path in two places.
+function subscriptionPeriodEnd(subscription) {
+  return subscription.items?.data?.[0]?.current_period_end ?? null;
+}
+
 let stripeClient = null;
 function getStripeClient() {
   if (!stripeClient) {
     if (!config.stripeSecretKey) throw new Error('STRIPE_SECRET_KEY is not configured.');
-    stripeClient = new Stripe(config.stripeSecretKey);
+    stripeClient = new Stripe(config.stripeSecretKey, { apiVersion: STRIPE_API_VERSION });
   }
   return stripeClient;
 }
@@ -85,12 +116,33 @@ billingRouter.post('/billing/checkout/subscription', asyncHandler(async (req, re
 // stripeCreditPackPriceId/STRIPE_CREDIT_PACK_PRICE_ID is now unused by this
 // route — left in config.js/.env untouched in case a fixed-price fallback
 // is wanted later, just not referenced here anymore.
-const CREDIT_PACK_MIN_CENTS = 500;   // $5.00 minimum purchase
+// Minimum purchase = OVERAGE_CREDIT_COST_CENTS exactly (not an arbitrary
+// round number, and not a separately-hardcoded value that could drift from
+// it) — a minimum below the per-upload overage rate would let someone buy
+// credits, return to the app, and immediately hit the same
+// insufficient_upload_capacity block again (found 2026-08-06: the old
+// hardcoded $5 minimum was less than the real $6/upload rate the modal's
+// own error text quotes).
+const CREDIT_PACK_MIN_CENTS = OVERAGE_CREDIT_COST_CENTS;
 const CREDIT_PACK_MAX_CENTS = 50000; // $500 — above this, an Enterprise/invoiced conversation, not self-serve
 
 billingRouter.post('/billing/checkout/credit-pack', asyncHandler(async (req, res) => {
   const account = await getAccountForUser(req.user.id);
   if (!account) return res.status(404).json({ error: 'No account found.' });
+
+  // REVERTED (2026-08-05, policy decision): under the zero-free-tier
+  // baseline, credit packs are exclusively an overage top-up for someone
+  // who has already subscribed (or whose subscription lapsed to past_due) —
+  // not a way to use the app at $6/upload without ever subscribing. Only
+  // gated for Individual accounts: this is the only plan whose UI exposes
+  // this route (Team/Enterprise are invoiced, their credit balances aren't
+  // self-serve-purchased here — see AccountTab.jsx's isInvoiced branch).
+  if (account.plan === 'individual' && account.subscription_status !== 'active' && account.subscription_status !== 'past_due') {
+    return res.status(402).json({
+      error: 'subscription_required',
+      message: 'An active subscription is required before purchasing additional credits. Subscribe to get started.',
+    });
+  }
 
   const amountCents = req.body?.amountCents;
   if (!Number.isInteger(amountCents) || amountCents <= 0) {
@@ -114,7 +166,7 @@ billingRouter.post('/billing/checkout/credit-pack', asyncHandler(async (req, res
     line_items: [{
       price_data: {
         currency: 'usd',
-        product_data: { name: 'AppraisalIQ Credits' },
+        product_data: { name: 'CompCheck Credits' },
         unit_amount: amountCents,
       },
       quantity: 1,
@@ -191,7 +243,7 @@ billingWebhookRouter.post('/billing/webhook', raw({ type: 'application/json' }),
                billing_cycle_reset_at = to_timestamp($4), updated_at = now()
              WHERE id = $5`,
             [session.customer, session.subscription, subscription.status,
-             subscription.current_period_end, accountId]
+             subscriptionPeriodEnd(subscription), accountId]
           );
         } else if (session.mode === 'payment') {
           // Credit pack — credit exactly what was paid (amount_total is in
@@ -212,17 +264,15 @@ billingWebhookRouter.post('/billing/webhook', raw({ type: 'application/json' }),
         await pool.query(
           `UPDATE accounts SET monthly_uploads_used = 0, billing_cycle_reset_at = to_timestamp($1),
              subscription_status = $2, updated_at = now() WHERE id = $3`,
-          [subscription.current_period_end, subscription.status, rows[0].id]
+          [subscriptionPeriodEnd(subscription), subscription.status, rows[0].id]
         );
         break;
       }
 
       // A failed renewal charge — mark past_due only. Deliberately does NOT
-      // reset monthly_uploads_included to 0: a lapsed payment shouldn't
-      // retroactively strip uploads already granted this cycle.
-      // checkAndConsumeUpload naturally requires credits once the (unreset)
-      // included count is exhausted — only an explicit cancellation
-      // (customer.subscription.deleted below) zeroes it out.
+      // touch monthly_uploads_included: a lapsed payment shouldn't
+      // retroactively strip uploads already granted this cycle (the account
+      // keeps its 5 until either a successful retry or actual cancellation).
       case 'invoice.payment_failed': {
         const invoice = event.data.object;
         if (!invoice.subscription) break;
@@ -233,6 +283,11 @@ billingWebhookRouter.post('/billing/webhook', raw({ type: 'application/json' }),
         break;
       }
 
+      // REVERTED (2026-08-05): cancellation reverts to 0, not 5 — the
+      // 2026-07-31 "permanent 5/month regardless of subscription" baseline
+      // is reversed (see createIndividualAccountForUser's comment in
+      // db.js). A canceled subscriber now needs to re-subscribe for any
+      // further uploads, same as a never-subscribed account.
       case 'customer.subscription.deleted': {
         const subscription = event.data.object;
         await pool.query(

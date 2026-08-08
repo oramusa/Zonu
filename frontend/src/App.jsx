@@ -4,6 +4,7 @@ import TeamsTab from "./TeamsTab";
 import AccountTab from "./AccountTab";
 import BulkUploadTab from "./BulkUploadTab";
 import BatchResultsPanel from "./BatchResultsPanel";
+import CapacityModal from "./CapacityModal";
 import { colors, fonts, radius, pageBg, card, label as themeLabel, input as themeInput, btnPrimary, btnGhost, eyebrow, headingMono } from "./theme";
 
 // ============================================================================
@@ -63,7 +64,11 @@ var FIELD_GROUPS = [
     { key: "interiorQuality", label: "Interior Quality" },
     { key: "exteriorQuality", label: "Exterior Quality" },
     { key: "interiorCondition", label: "Interior Condition" },
-    { key: "exteriorCondition", label: "Exterior Condition" }
+    { key: "exteriorCondition", label: "Exterior Condition" },
+    // Added 2026-07-27 to match backend/src/scoring.js's FIELD_GROUPS —
+    // actualAge was real, extracted data (aiAnalysis.js) sitting unused
+    // (never scored, never displayed) until this change.
+    { key: "actualAge", label: "Actual Age (yrs)" }
   ] },
   { group: "Above Grade", fields: [
     { key: "roomCountTotal", label: "Room Count (Total)" },
@@ -110,6 +115,7 @@ var FIELD_TOOLTIPS = {
   exteriorQuality: "How well-built the home's exterior is, rated on a quality scale.",
   interiorCondition: "The home's interior physical condition (e.g. updated, needs repair).",
   exteriorCondition: "The home's exterior physical condition (e.g. updated, needs repair).",
+  actualAge: "How many years old the home actually is, based on its construction date.",
   roomCountTotal: "Total number of rooms above ground level.",
   aboveGradeBedrooms: "Number of bedrooms above ground level.",
   aboveGradeBaths: "Number of bathrooms above ground level.",
@@ -1095,6 +1101,13 @@ function ResultView(props) {
                 {levelLabel}
               </div>
               {ba.summary ? <p style={{ color: "#5b6b80", lineHeight: 1.7, margin: "0 0 18px" }}>{ba.summary}</p> : null}
+              <div className="fh-disclosure" style={{ background: colors.brassSoft, border: "1px solid rgba(13,148,136,0.3)", borderRadius: BR, padding: "10px 14px", display: "flex", alignItems: "flex-start", gap: 8, fontSize: 12, color: "#7a5c1e", fontFamily: fonts.mono, lineHeight: 1.6, marginBottom: 18 }}>
+                <span>⚠️</span>
+                <span>
+                  This result reflects only that CompCheck's defined term and pattern list did not match the narrative text provided — it is not a certification or legal determination of Fair Housing Act compliance and does not substitute for review by qualified legal counsel or a compliance professional.{" "}
+                  <a href="/disclaimer" target="_blank" rel="noopener noreferrer" style={{ color: "#7a5c1e", fontWeight: 700, textDecoration: "underline" }}>Read the full disclosure</a>
+                </span>
+              </div>
               {ba.findings && ba.findings.length > 0 ? (
                 <div>
                   <h4 style={{ margin: "0 0 10px", color: "#0F1B2E", fontSize: 13.5 }}>Flagged Language</h4>
@@ -1169,8 +1182,20 @@ function PaginationBar(props) {
 
 export var API_BASE = "http://localhost:3000/api";
 
+// Landing page pricing cards send an already-logged-in visitor straight to
+// the Account tab (?mode=account) instead of the signup modal — see the
+// "Start Free" buttons' logged-in-state handling in landing.html.
+var VALID_MODES_FROM_URL = ["single", "batch", "history", "connections", "teams", "account", "bulk"];
+
 export default function App() {
-  var modeState = useState("single"); var mode = modeState[0], setMode = modeState[1];
+  var modeState = useState(function () {
+    try {
+      var urlMode = new URLSearchParams(window.location.search).get("mode");
+      if (VALID_MODES_FROM_URL.indexOf(urlMode) !== -1) return urlMode;
+    } catch (e) {}
+    return "single";
+  });
+  var mode = modeState[0], setMode = modeState[1];
   var resetTokenFromUrlState = useState(function () {
     try { return new URLSearchParams(window.location.search).get("token") || null; } catch (e) { return null; }
   });
@@ -1185,7 +1210,23 @@ export default function App() {
     } catch (e) { return null; }
   });
   var authView = authViewState[0], setAuthView = authViewState[1];
-  var authFormState = useState({ email: "", password: "", orgName: "", plan: "individual" }); var authForm = authFormState[0], setAuthForm = authFormState[1];
+  // Plan pre-selection from the landing page — Individual/Team pricing
+  // cards' "Start Free" buttons link to /?signup=true&plan=<id> so the
+  // signup modal opens with the SAME plan already selected, instead of
+  // always defaulting to Individual regardless of which card was clicked.
+  // Falls back to "individual" for anything else (no param at all — the
+  // nav bar's plain "Sign Up" button and the generic hero/bottom-CTA
+  // buttons intentionally don't pass a plan, same as before — or an
+  // unrecognized value).
+  var authFormState = useState(function () {
+    var plan = "individual";
+    try {
+      var urlPlan = new URLSearchParams(window.location.search).get("plan");
+      if (urlPlan === "individual" || urlPlan === "team" || urlPlan === "enterprise") plan = urlPlan;
+    } catch (e) {}
+    return { email: "", password: "", orgName: "", plan: plan, termsAccepted: false };
+  });
+  var authForm = authFormState[0], setAuthForm = authFormState[1];
   var forgotEmailState = useState(""); var forgotEmail = forgotEmailState[0], setForgotEmail = forgotEmailState[1];
   var resetPasswordFormState = useState({ password: "", confirmPassword: "" }); var resetPasswordForm = resetPasswordFormState[0], setResetPasswordForm = resetPasswordFormState[1];
   var authMessageState = useState(null); var authMessage = authMessageState[0], setAuthMessage = authMessageState[1];
@@ -1222,8 +1263,6 @@ export default function App() {
   // text. Kept separate rather than overloading `error` with a shape check
   // at render time.
   var capacityErrorState = useState(null); var capacityError = capacityErrorState[0], setCapacityError = capacityErrorState[1];
-  var buyingCreditsState = useState(false); var buyingCredits = buyingCreditsState[0], setBuyingCredits = buyingCreditsState[1];
-  var buyCreditsErrorState = useState(null); var buyCreditsError = buyCreditsErrorState[0], setBuyCreditsError = buyCreditsErrorState[1];
   var activeTabState = useState("summary"); var activeTab = activeTabState[0], setActiveTab = activeTabState[1];
   var dragOverState = useState(false); var dragOver = dragOverState[0], setDragOver = dragOverState[1];
   var uadDragOverState = useState(false); var uadDragOver = uadDragOverState[0], setUadDragOver = uadDragOverState[1];
@@ -1560,35 +1599,6 @@ export default function App() {
     })();
   }, [pollAnalysis]);
 
-  // Fixed default amount, same reasoning as BulkUploadTab.jsx's identical
-  // button — this is a "recover from a blocked upload and retry" context,
-  // not deliberate credit shopping (that flow lives in AccountTab.jsx).
-  var DEFAULT_CREDIT_PACK_AMOUNT_CENTS = 2500; // $25
-
-  function buyCreditPack() {
-    setBuyCreditsError(null);
-    setBuyingCredits(true);
-    (async function () {
-      try {
-        var resp = await apiFetch("/billing/checkout/credit-pack", {
-          method: "POST",
-          body: JSON.stringify({ amountCents: DEFAULT_CREDIT_PACK_AMOUNT_CENTS })
-        });
-        var data = await resp.json();
-        if (!resp.ok) {
-          if (data.error === "amount_exceeds_self_serve_maximum") {
-            throw new Error("Need more? Contact us about volume pricing.");
-          }
-          throw new Error(data.error || "Could not start checkout.");
-        }
-        window.location.href = data.url;
-      } catch (e) {
-        setBuyCreditsError(e.message || "Could not start checkout.");
-        setBuyingCredits(false);
-      }
-    })();
-  }
-
   function isZipFile(f) {
     return /\.zip$/i.test(f.name) || f.type === "application/zip" || f.type === "application/x-zip-compressed" || f.type === "application/x-zip";
   }
@@ -1600,7 +1610,7 @@ export default function App() {
   // without duplicating it.
   function runUpload(f, analyzeFn) {
     return (async function () {
-      setFile(f); setResult(null); setError(null); setCapacityError(null); setBuyCreditsError(null); setLoading(true);
+      setFile(f); setResult(null); setError(null); setCapacityError(null); setLoading(true);
       try {
         var parsed = await analyzeFn(f);
         setResult(parsed);
@@ -1858,7 +1868,7 @@ export default function App() {
   // without completing signup), send them back to the landing page instead
   // of leaving them on the bare dashboard shell with no working auth.
   function resetAuthForm() {
-    setAuthForm({ email: "", password: "", orgName: "", plan: "individual" });
+    setAuthForm({ email: "", password: "", orgName: "", plan: "individual", termsAccepted: false });
     setAuthError(null);
     setAuthMessage(null);
   }
@@ -1882,7 +1892,7 @@ export default function App() {
           <div style={{ background: "#F7F9FC", borderRadius: 3, padding: 30, maxWidth: 420, width: "100%", border: "1px solid #D8DEE7", boxShadow: "0 30px 70px -20px rgba(0,0,0,0.5)" }}>
             <div style={{ display: "flex", justifyContent: "space-between", alignItems: "flex-start", marginBottom: 22 }}>
               <div>
-                <div style={{ fontFamily: "'IBM Plex Mono',monospace", fontSize: 11, letterSpacing: "0.1em", color: "#0D9488", textTransform: "uppercase", marginBottom: 6 }}>1004 Appraisal Analyzer</div>
+                <div style={{ fontFamily: "'IBM Plex Mono',monospace", fontSize: 11, letterSpacing: "0.1em", color: "#0D9488", textTransform: "uppercase", marginBottom: 6 }}>CompCheck</div>
                 <h2 style={{ margin: 0, color: "#0F1B2E", fontSize: 22, fontWeight: 700, fontFamily: "'IBM Plex Mono',monospace", letterSpacing: "-0.01em" }}>
                   {authView === "signin" ? "Sign In" : authView === "signup" ? "Create Account" : authView === "forgot" ? "Reset Password" : "Choose New Password"}
                 </h2>
@@ -1974,7 +1984,7 @@ export default function App() {
                   <label style={{ fontFamily: "'IBM Plex Mono',monospace", fontSize: 10.5, fontWeight: 600, color: "#5b6b80", textTransform: "uppercase", letterSpacing: "0.04em", display: "block", marginBottom: 8 }}>Choose a plan</label>
                   <div style={{ display: "flex", gap: 8, marginBottom: 6 }}>
                     {[
-                      { id: "individual", label: "Individual", sub: "$20/mo" },
+                      { id: "individual", label: "Individual", sub: "$19/mo" },
                       { id: "team", label: "Team", sub: "$49/mo" },
                       { id: "enterprise", label: "Enterprise", sub: "Contact us" },
                     ].map(function (p) {
@@ -2013,14 +2023,28 @@ export default function App() {
                 ) : null}
               </div>
             </div>
-            <button disabled={authSubmitting} onClick={function () {
+            {authView === "signup" ? (
+              <label style={{ display: "flex", alignItems: "flex-start", gap: 8, marginBottom: 14, cursor: "pointer", fontSize: 13, color: "#5b6b80", lineHeight: 1.4 }}>
+                <input type="checkbox" checked={authForm.termsAccepted} onChange={function (e) { setAuthForm(Object.assign({}, authForm, { termsAccepted: e.target.checked })); }} style={{ marginTop: 2, cursor: "pointer" }} />
+                <span>
+                  I have read and agree to the{" "}
+                  <a href="/terms" target="_blank" rel="noopener noreferrer" style={{ color: "#0D9488", fontWeight: 600, textDecoration: "underline" }}>Terms of Service</a>
+                  {", "}
+                  <a href="/privacy" target="_blank" rel="noopener noreferrer" style={{ color: "#0D9488", fontWeight: 600, textDecoration: "underline" }}>Privacy Policy</a>
+                  {", and "}
+                  <a href="/disclaimer" target="_blank" rel="noopener noreferrer" style={{ color: "#0D9488", fontWeight: 600, textDecoration: "underline" }}>AI & Fair Housing Disclaimer</a>
+                </span>
+              </label>
+            ) : null}
+            <button disabled={authSubmitting || (authView === "signup" && !authForm.termsAccepted)} onClick={function () {
               if (!authForm.email || !authForm.password || authSubmitting) return;
+              if (authView === "signup" && !authForm.termsAccepted) return;
               setAuthError(null);
               setAuthSubmitting(true);
               var path = authView === "signin" ? "/auth/login" : "/auth/signup";
               var body = authView === "signin"
                 ? { email: authForm.email, password: authForm.password }
-                : { email: authForm.email, password: authForm.password, orgName: authForm.orgName, plan: authForm.plan };
+                : { email: authForm.email, password: authForm.password, orgName: authForm.orgName, plan: authForm.plan, termsAccepted: authForm.termsAccepted };
               var gotResponse = null;
               fetch(API_BASE + path, {
                 method: "POST",
@@ -2035,12 +2059,12 @@ export default function App() {
                     setEnterpriseConfirmed(true);
                   } else {
                     setAuthView(null);
-                    setAuthForm({ email: "", password: "", orgName: "", plan: "individual" });
+                    setAuthForm({ email: "", password: "", orgName: "", plan: "individual", termsAccepted: false });
                   }
                 })
                 .catch(function (err) { setAuthError(describeFetchError(err, gotResponse)); })
                 .finally(function () { setAuthSubmitting(false); });
-            }} style={{ width: "100%", padding: "12px 16px", borderRadius: 3, border: "none", background: authSubmitting ? "#3d4a5e" : "#0F1B2E", color: "#F7F9FC", fontWeight: 700, fontSize: 14, fontFamily: "'IBM Plex Mono',monospace", letterSpacing: "0.01em", cursor: authSubmitting ? "default" : "pointer", marginBottom: 12, display: "flex", alignItems: "center", justifyContent: "center", gap: 8, opacity: authSubmitting ? 0.85 : 1 }}>
+            }} style={{ width: "100%", padding: "12px 16px", borderRadius: 3, border: "none", background: (authSubmitting || (authView === "signup" && !authForm.termsAccepted)) ? "#3d4a5e" : "#0F1B2E", color: "#F7F9FC", fontWeight: 700, fontSize: 14, fontFamily: "'IBM Plex Mono',monospace", letterSpacing: "0.01em", cursor: (authSubmitting || (authView === "signup" && !authForm.termsAccepted)) ? "default" : "pointer", marginBottom: 12, display: "flex", alignItems: "center", justifyContent: "center", gap: 8, opacity: (authSubmitting || (authView === "signup" && !authForm.termsAccepted)) ? 0.85 : 1 }}>
               {authSubmitting ? (
                 <>
                   <span style={{ width: 13, height: 13, borderRadius: "50%", border: "2px solid rgba(247,249,252,0.35)", borderTopColor: "#F7F9FC", display: "inline-block", animation: "authSpin 0.7s linear infinite" }} />
@@ -2051,7 +2075,7 @@ export default function App() {
             {enterpriseConfirmed ? (
               <div style={{ background: "rgba(22,163,74,0.08)", border: "1px solid rgba(22,163,74,0.35)", borderRadius: 3, padding: "13px 14px", marginBottom: 10, fontSize: 13, color: "#16A34A" }}>
                 Thanks! Your account is ready to explore. Our team will reach out shortly to set up your Enterprise plan.
-                <button onClick={function () { setAuthView(null); setEnterpriseConfirmed(false); setAuthForm({ email: "", password: "", orgName: "", plan: "individual" }); }} style={{ display: "block", marginTop: 10, background: "#0F1B2E", color: "#F7F9FC", border: "none", borderRadius: 3, padding: "8px 14px", fontWeight: 600, fontSize: 12.5, fontFamily: "'IBM Plex Mono',monospace", cursor: "pointer" }}>
+                <button onClick={function () { setAuthView(null); setEnterpriseConfirmed(false); setAuthForm({ email: "", password: "", orgName: "", plan: "individual", termsAccepted: false }); }} style={{ display: "block", marginTop: 10, background: "#0F1B2E", color: "#F7F9FC", border: "none", borderRadius: 3, padding: "8px 14px", fontWeight: 600, fontSize: 12.5, fontFamily: "'IBM Plex Mono',monospace", cursor: "pointer" }}>
                   Continue
                 </button>
               </div>
@@ -2073,34 +2097,47 @@ export default function App() {
     <div style={pageBg()}>
       {authView || !fakeUser ? null : (
       <>
-      <div style={{ background: colors.ink, padding: "18px 28px", display: "flex", alignItems: "center", justifyContent: "space-between", gap: 12, flexWrap: "wrap" }}>
-        <a href="/landing.html" style={{ display: "flex", alignItems: "center", gap: 14, textDecoration: "none", cursor: "pointer" }}>
-          <div style={{ width: 46, height: 46, borderRadius: radius, background: colors.paper, display: "flex", alignItems: "center", justifyContent: "center", fontSize: 13, fontWeight: 700, color: colors.ink, flexShrink: 0, letterSpacing: "0.02em", fontFamily: fonts.mono }}>1004</div>
+      {/* Header/banner backgrounds stay full-bleed (edge to edge, same as
+          before) but their INNER content is now capped at the same
+          maxWidth:1600 + horizontal padding as the content area below (see
+          the wrapper around the tab bar/views further down) — this is what
+          actually fixes the width mismatch: previously the header/banner
+          used a flat 28px side padding with no max-width, so on viewports
+          wider than 1600+28px*2 their content edges drifted outward past
+          where the content area's edges landed, creating a visible seam.
+          Matches landing.html's own header pattern (full-bleed dark bar,
+          centered/capped inner .nav row). */}
+      <div style={{ background: colors.ink }}>
+        <div style={{ maxWidth: 1600, margin: "0 auto", padding: "18px 28px", display: "flex", alignItems: "center", justifyContent: "space-between", gap: 12, flexWrap: "wrap", boxSizing: "border-box" }}>
+          <a href="/landing.html" style={{ display: "flex", alignItems: "center", gap: 14, textDecoration: "none", cursor: "pointer" }}>
+            <div>
+              <div style={{ color: colors.paper, fontWeight: 600, fontSize: 17, letterSpacing: "-0.01em", fontFamily: fonts.mono }}>CompCheck</div>
+              <div style={{ color: colors.inkFaint, fontSize: 12, fontWeight: 400 }}>Underwriting review platform</div>
+            </div>
+          </a>
           <div>
-            <div style={{ color: colors.paper, fontWeight: 600, fontSize: 17, letterSpacing: "-0.01em", fontFamily: fonts.mono }}>Appraisal Analyzer</div>
-            <div style={{ color: colors.inkFaint, fontSize: 12, fontWeight: 400 }}>Underwriting review platform</div>
-          </div>
-        </a>
-        <div>
-          {fakeUser ? (
-            <div style={{ display: "flex", alignItems: "center", gap: 12 }}>
-              <div style={{ textAlign: "right" }}>
-                <div style={{ color: colors.paper, fontWeight: 600, fontSize: 13 }}>{fakeUser.email}</div>
-                {fakeUser.orgName ? <div style={{ color: colors.inkFaint, fontSize: 11 }}>{fakeUser.orgName}</div> : null}
+            {fakeUser ? (
+              <div style={{ display: "flex", alignItems: "center", gap: 12 }}>
+                <div style={{ textAlign: "right" }}>
+                  <div style={{ color: colors.paper, fontWeight: 600, fontSize: 13 }}>{fakeUser.email}</div>
+                  {fakeUser.orgName ? <div style={{ color: colors.inkFaint, fontSize: 11 }}>{fakeUser.orgName}</div> : null}
+                </div>
+                <button onClick={handleLogout} style={hdBtn}>Sign Out</button>
               </div>
-              <button onClick={handleLogout} style={hdBtn}>Sign Out</button>
-            </div>
-          ) : (
-            <div style={{ display: "flex", gap: 8 }}>
-              <button onClick={function () { resetAuthForm(); setAuthView("signin"); }} style={hdBtn}>Sign In</button>
-              <button onClick={function () { resetAuthForm(); setAuthView("signup"); }} style={btnPrimary({ background: colors.paper, color: colors.ink })}>Sign Up</button>
-            </div>
-          )}
+            ) : (
+              <div style={{ display: "flex", gap: 8 }}>
+                <button onClick={function () { resetAuthForm(); setAuthView("signin"); }} style={hdBtn}>Sign In</button>
+                <button onClick={function () { resetAuthForm(); setAuthView("signup"); }} style={btnPrimary({ background: colors.paper, color: colors.ink })}>Sign Up</button>
+              </div>
+            )}
+          </div>
         </div>
       </div>
 
-      <div style={{ background: colors.brassSoft, borderBottom: "1px solid rgba(13,148,136,0.3)", padding: "9px 28px", display: "flex", alignItems: "center", gap: 8, fontSize: 12.5, color: "#7a5c1e", fontFamily: fonts.mono }}>
-        <span>⚠️</span><span>AI-generated analysis is a decision-support aid only and may contain errors. Always independently verify results before relying on them.</span>
+      <div style={{ background: colors.brassSoft, borderBottom: "1px solid rgba(13,148,136,0.3)" }}>
+        <div className="fh-disclosure" style={{ maxWidth: 1600, margin: "0 auto", padding: "9px 28px", display: "flex", alignItems: "center", gap: 8, fontSize: 12.5, color: "#7a5c1e", fontFamily: fonts.mono, boxSizing: "border-box" }}>
+          <span>⚠️</span><span>AI-generated analysis is a decision-support aid only and may contain errors. Always independently verify results before relying on them.</span>
+        </div>
       </div>
       </>
       )}
@@ -2201,8 +2238,23 @@ export default function App() {
 
       {authModalNode}
 
+      {/* Global content-width cap for every authenticated view (Single Upload,
+          Batch Mode, History, Network, Teams, Account, Bulk Upload all render
+          inside this one wrapper) — widened 1400->1600 to match the landing
+          page fix (landing.html's --max), so data-dense views (History's
+          table, Compare Homes, batch results) make better use of wide
+          monitors instead of sitting in a narrow column with large empty
+          gutters. Settings-style views with short, non-tabular content
+          (Account/Network/Teams cards, the Single/Bulk Upload dropzone rows)
+          get their own tighter inner cap below rather than stretching to the
+          full 1600px — see the per-view maxWidth wrappers at each call site. */}
       {fakeUser ? (
-      <div style={{ maxWidth: 1400, margin: "0 auto", padding: "20px 14px" }}>
+      // Horizontal padding (28px) matches the header/banner's inner wrapper
+      // above exactly, so the tab bar and every view's left/right edges
+      // line up with the header/banner's content edges at every viewport
+      // width — that alignment, not just sharing the same maxWidth number,
+      // is what actually removes the seam.
+      <div style={{ maxWidth: 1600, margin: "0 auto", padding: "20px 28px", boxSizing: "border-box" }}>
         {/* Bulk Upload's Batch API pipeline doesn't match the Individual plan's
             usage model (5 included uploads/mo + $6/credit overage) — hidden for
             that plan here, at the inline link below, and guarded at the view
@@ -2227,7 +2279,12 @@ export default function App() {
         {mode === "single" ? (
           <div>
             {!result && !loading ? (
-              <div>
+              // Capped narrower than the (now-widened) global 1600px container —
+              // two short drag-and-drop boxes stretched edge to edge on a wide
+              // monitor just means more empty space inside each box, not a
+              // better layout. Centered so it doesn't look off-balance sitting
+              // inside the wider outer column.
+              <div style={{ maxWidth: 900, margin: "0 auto" }}>
                 <div style={{ display: "flex", gap: 20, marginBottom: 10, flexWrap: "wrap" }}>
                   <div onDragOver={function (e) { e.preventDefault(); setDragOver(true); }} onDragLeave={function () { setDragOver(false); }} onDrop={onDrop}
                     style={{ flex: "1 1 300px", border: "1.5px dashed " + (dragOver ? colors.brass : colors.line), borderRadius: radius, background: dragOver ? colors.brassSoft : colors.white, minHeight: 280, display: "flex", flexDirection: "column", alignItems: "center", justifyContent: "center", textAlign: "center", cursor: "pointer", boxSizing: "border-box" }}
@@ -2271,15 +2328,7 @@ export default function App() {
               </div>
             ) : null}
             {error ? <div style={{ background: colors.stampRedSoft, border: "1px solid #e8c4bf", borderRadius: radius, padding: 16, marginBottom: 16, color: colors.stampRed, fontSize: 13.5 }}>{error}</div> : null}
-            {capacityError ? (
-              <div style={{ background: colors.stampRedSoft, border: "1px solid #e8c4bf", borderRadius: radius, padding: 16, marginBottom: 16 }}>
-                <div style={{ color: colors.stampRed, fontSize: 13.5, marginBottom: 12 }}>{capacityError.message}</div>
-                <button onClick={buyCreditPack} disabled={buyingCredits} style={btnPrimary({ opacity: buyingCredits ? 0.6 : 1, cursor: buyingCredits ? "default" : "pointer" })}>
-                  {buyingCredits ? "Redirecting…" : "Buy Credit Pack"}
-                </button>
-                {buyCreditsError ? <div style={{ color: colors.stampRed, fontSize: 12, marginTop: 8 }}>{buyCreditsError}</div> : null}
-              </div>
-            ) : null}
+            <CapacityModal capacityError={capacityError} subscriptionStatus={currentAccount && currentAccount.subscription_status} apiFetch={apiFetch} onClose={function () { setCapacityError(null); }} />
             {result ? <ResultView result={result} activeTab={activeTab} setActiveTab={setActiveTab} tabs={tabs} apiFetch={apiFetch} analysisId={result._backendId} onReset={function () { setResult(null); setFile(null); setError(null); setCapacityError(null); }} /> : null}
           </div>
         ) : null}
@@ -2287,14 +2336,21 @@ export default function App() {
         {mode === "batch" ? (
           <div>
             {!selectedBatch ? (
-              <div onDragOver={function (e) { e.preventDefault(); setBatchDragOver(true); }} onDragLeave={function () { setBatchDragOver(false); }} onDrop={onBatchDrop}
-                style={{ border: "1.5px dashed " + (batchDragOver ? colors.brass : colors.line), borderRadius: radius, background: batchDragOver ? colors.brassSoft : colors.white, minHeight: 280, display: "flex", flexDirection: "column", alignItems: "center", justifyContent: "center", textAlign: "center", cursor: "pointer", marginBottom: 20, boxSizing: "border-box" }}
-                onClick={function () { document.getElementById("batchInput").click(); }}>
-                <div style={{ width: 48, height: 48, borderRadius: radius, background: colors.paper2, display: "flex", alignItems: "center", justifyContent: "center", margin: "0 auto 16px", fontSize: 20 }}>📁</div>
-                <div style={headingMono({ fontSize: 16, marginBottom: 6 })}>Upload Multiple 1004 Forms</div>
-                <div style={{ color: colors.inkMuted, marginBottom: 18, fontSize: 13.5 }}>Drag & drop several PDFs, or click to select multiple files</div>
-                <div style={btnPrimary({ display: "inline-block", padding: "10px 24px" })}>Select PDFs</div>
-                <input id="batchInput" type="file" accept="application/pdf" multiple style={{ display: "none" }} onChange={function (e) { var fs = Array.from(e.target.files || []); if (fs.length) processBatch(fs); }} />
+              // Capped and centered, same reasoning/width as Single Upload's
+              // dropzone row — a single short drag-and-drop card stretched
+              // to the full 1600px container is a small island of centered
+              // content surrounded by a lot of empty card, not a better
+              // layout than a reasonably-sized card centered in the space.
+              <div style={{ maxWidth: 560, margin: "0 auto 20px" }}>
+                <div onDragOver={function (e) { e.preventDefault(); setBatchDragOver(true); }} onDragLeave={function () { setBatchDragOver(false); }} onDrop={onBatchDrop}
+                  style={{ border: "1.5px dashed " + (batchDragOver ? colors.brass : colors.line), borderRadius: radius, background: batchDragOver ? colors.brassSoft : colors.white, minHeight: 280, display: "flex", flexDirection: "column", alignItems: "center", justifyContent: "center", textAlign: "center", cursor: "pointer", boxSizing: "border-box" }}
+                  onClick={function () { document.getElementById("batchInput").click(); }}>
+                  <div style={{ width: 48, height: 48, borderRadius: radius, background: colors.paper2, display: "flex", alignItems: "center", justifyContent: "center", margin: "0 auto 16px", fontSize: 20 }}>📁</div>
+                  <div style={headingMono({ fontSize: 16, marginBottom: 6 })}>Upload Multiple 1004 Forms</div>
+                  <div style={{ color: colors.inkMuted, marginBottom: 18, fontSize: 13.5 }}>Drag & drop several PDFs, or click to select multiple files</div>
+                  <div style={btnPrimary({ display: "inline-block", padding: "10px 24px" })}>Select PDFs</div>
+                  <input id="batchInput" type="file" accept="application/pdf" multiple style={{ display: "none" }} onChange={function (e) { var fs = Array.from(e.target.files || []); if (fs.length) processBatch(fs); }} />
+                </div>
               </div>
             ) : null}
             {renderBatchResultsPanel({
@@ -2447,7 +2503,13 @@ export default function App() {
           </div>
         ) : null}
 
-        {mode === "connections" ? <ConnectionsTab apiFetch={apiFetch} /> : null}
+        {/* Network/Teams/Account are settings-style views — short labels,
+            badges, and narrow form rows inside cards, not tabular/data-dense
+            content. Capped narrower than the (now-widened) 1600px outer
+            container so their cards don't stretch into mostly-empty white
+            space on a wide monitor, same reasoning as the Upload dropzone
+            caps above. */}
+        {mode === "connections" ? <div style={{ maxWidth: 800, margin: "0 auto" }}><ConnectionsTab apiFetch={apiFetch} /></div> : null}
 
         {mode === "teams" && isIndividualPlan ? (
           // Defense-in-depth guard, same pattern as the Bulk Upload one
@@ -2459,10 +2521,10 @@ export default function App() {
             Teams isn't available on the Individual plan. Individual accounts are limited to a single user.
           </div>
         ) : mode === "teams" ? (
-          <TeamsTab apiFetch={apiFetch} />
+          <div style={{ maxWidth: 800, margin: "0 auto" }}><TeamsTab apiFetch={apiFetch} /></div>
         ) : null}
 
-        {mode === "account" ? <AccountTab apiFetch={apiFetch} /> : null}
+        {mode === "account" ? <div style={{ maxWidth: 800, margin: "0 auto" }}><AccountTab apiFetch={apiFetch} /></div> : null}
 
         {mode === "bulk" && isIndividualPlan ? (
           // Defense-in-depth guard — both entry points into mode "bulk" are
@@ -2475,6 +2537,7 @@ export default function App() {
         ) : mode === "bulk" ? (
           <BulkUploadTab
             apiFetch={apiFetch}
+            subscriptionStatus={currentAccount && currentAccount.subscription_status}
             onUadSubZipResults={enrichAndStoreUadSubZipResults}
             uadSubZipEntries={uadSubZipEntries}
             uadSubZipPanelNode={renderBatchResultsPanel({
@@ -2484,11 +2547,22 @@ export default function App() {
             })}
           />
         ) : null}
+
+        {/* Minimal footer, visible across every authenticated view since it's
+            inside the same shared content wrapper as the tab bar/views above
+            — same three legal-doc links already used on the signup form
+            (App.jsx's auth modal), just surfaced persistently for users who
+            are already logged in and past that screen. */}
+        <div style={{ marginTop: 40, paddingTop: 16, borderTop: "1px solid " + colors.line, display: "flex", gap: 20, flexWrap: "wrap", fontSize: 12, color: colors.inkFaint }}>
+          <a href="/terms" target="_blank" rel="noopener noreferrer" style={{ color: colors.inkFaint, textDecoration: "underline" }}>Terms of Service</a>
+          <a href="/privacy" target="_blank" rel="noopener noreferrer" style={{ color: colors.inkFaint, textDecoration: "underline" }}>Privacy Policy</a>
+          <a href="/disclaimer" target="_blank" rel="noopener noreferrer" style={{ color: colors.inkFaint, textDecoration: "underline" }}>AI & Fair Housing Disclaimer</a>
+        </div>
       </div>
       ) : (
         <iframe
           src="/landing.html"
-          title="1004 Appraisal Analyzer"
+          title="CompCheck"
           style={{ display: "block", width: "100%", height: "100vh", border: "none" }}
         />
       )}

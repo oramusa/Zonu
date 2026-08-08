@@ -62,12 +62,15 @@ input:-webkit-autofill:focus {
   transition: background-color 9999s ease-in-out 0s;
 }
 
+/* This was the actual, previously-invisible width bottleneck for the whole
+   app: a leftover Vite scaffold default (fixed 1126px width, centered text,
+   a decorative border) that silently capped every authenticated view below
+   even the OLD 1400px App.jsx container width, let alone the widened one.
+   None of App.jsx's own width/layout decisions ever had a chance to take
+   effect while this was here. Removed in favor of App.jsx's real container
+   (see the maxWidth wrapper in App.jsx) actually being the governing
+   constraint, as intended. */
 #root {
-  width: 1126px;
-  max-width: 100%;
-  margin: 0 auto;
-  text-align: center;
-  border-inline: 1px solid var(--border);
   min-height: 100svh;
   display: flex;
   flex-direction: column;
@@ -116,4 +119,24 @@ code {
   line-height: 135%;
   padding: 4px 8px;
   background: var(--code-bg);
+}
+
+/* Shared by two banners with the identical pale-teal-bg/dark-amber-text
+   (#7a5c1e) combination: the Fair Housing disclosure banner (App.jsx bias
+   tab, ReportPrint.jsx) and the "AI-generated analysis..." banner shown at
+   the top of every authenticated page (App.jsx) — found during a follow-up
+   app-wide audit that the same top banner had the identical, previously
+   unfixed bug (same colors.brassSoft background + #7a5c1e text, same
+   selector class reused rather than duplicating the rule). The browser/OS
+   default text-selection highlight collides badly with this specific
+   combination, making selected text (e.g. copying the disclosure) very
+   hard to read. Scoped to these banners specifically rather than applied
+   globally, so it doesn't change selection appearance anywhere else. */
+.fh-disclosure::selection {
+  background: #78350f;
+  color: #fde68a;
+}
+.fh-disclosure::-moz-selection {
+  background: #78350f;
+  color: #fde68a;
 }

@@ -1,5 +1,5 @@
 /* ============================================================================
- * AppraisalIQ — Risk Scoring Engine v3
+ * CompCheck — Risk Scoring Engine v3
  *
  * Methodology: Weighted, field-specific flag scoring, normalized to 0–100.
  * This version combines the existing field-group architecture (which feeds the
@@ -88,6 +88,13 @@ export const FIELD_GROUPS = [
     { key: 'exteriorQuality',       label: 'Exterior Quality' },
     { key: 'interiorCondition',     label: 'Interior Condition' },
     { key: 'exteriorCondition',     label: 'Exterior Condition' },
+    // Extracted by aiAnalysis.js (AI/PDF path) for both subject and comps
+    // and was silently discarded before this — never in FIELD_GROUPS, so
+    // never shown in Compare Homes and never scored. Not currently mapped
+    // by uadMapping.js (hardcoded '' placeholder for both subject and comp
+    // as of this change) — will display/score correctly once that mapping
+    // is added, same "second front door" pattern as every other field here.
+    { key: 'actualAge',             label: 'Actual Age (yrs)' },
   ]},
   { group: 'Above Grade', fields: [
     { key: 'roomCountTotal',    label: 'Room Count (Total)' },
@@ -181,6 +188,22 @@ const ORDINAL_THRESHOLDS = {
   major: 2,  // 2+ steps apart → red
 };
 
+// actualAge (years) — deliberately NOT run through the generic numeric-
+// percentage path (NUMERIC_THRESHOLDS/DEFAULT_NUMERIC_THRESHOLD). A percent-
+// of-subject-value comparison is the wrong model for age: it's oversensitive
+// for young homes (a 20-year-old subject vs. a 21-year-old comp is a 5% diff
+// — triggers DEFAULT_NUMERIC_THRESHOLD's minor band even though a 1-year gap
+// is meaningless) and undersensitive for old ones (a 100-year-old subject vs.
+// an 80-year-old comp is only 20%, when 20 actual years apart in construction
+// era/system-replacement cycles is significant). Absolute year-gap thresholds
+// (see diffLevel's dedicated actualAge branch) are the right model, same
+// reasoning as why ORDINAL_FIELD_KEYS gets its own step-count branch instead
+// of being forced through the percentage path.
+const AGE_DIFF_THRESHOLDS = {
+  minor: 5,   // >= 5 years apart → yellow
+  major: 10,  // >= 10 years apart → red
+};
+
 // Fields that are evaluated against a FIXED regulatory threshold (see
 // diffLevel's netAdjustmentPct/grossAdjustmentPct branch below), not a
 // comp-vs-subject comparison — the subject property has no "net adjustment"
@@ -242,6 +265,11 @@ const FIELD_WEIGHTS = {
   garageCarport:       { minor: 2,  major: 5  },
   heatingCooling:      { minor: 1,  major: 3  },
   basementFinished:    { minor: 1,  major: 3  },
+  // Low weight, same tier as heatingCooling/basementFinished — age
+  // differences are contextually informative (older systems, dated finishes)
+  // but not on their own a Fannie Mae guideline violation or a strong
+  // comparability red flag the way sale price/GLA/adjustments are.
+  actualAge:           { minor: 1,  major: 3  },
 };
 
 const DEFAULT_WEIGHT = { minor: 1, major: 3 };
@@ -478,6 +506,20 @@ export const diffLevel = (compVal, compRaw, subVal, subRaw, fieldKey) => {
       return 'none';
     }
     return 'minor'; // strings differ but couldn't parse ordinal — treat as minor
+  }
+
+  // Actual age (years) — absolute year-gap comparison, not percentage-based.
+  // See AGE_DIFF_THRESHOLDS above for why.
+  if (fieldKey === 'actualAge') {
+    const cAge = parseInt(String(compVal).replace(/\D/g, ''), 10);
+    const sAge = parseInt(String(subVal).replace(/\D/g, ''), 10);
+    if (!isNaN(cAge) && !isNaN(sAge)) {
+      const diffYears = Math.abs(cAge - sAge);
+      if (diffYears >= AGE_DIFF_THRESHOLDS.major) return 'major';
+      if (diffYears >= AGE_DIFF_THRESHOLDS.minor) return 'minor';
+      return 'none';
+    }
+    return 'minor'; // couldn't parse as a number — treat as minor, same as ordinal fallback
   }
 
   // Percentage fields — parse as fraction for threshold comparison
@@ -736,6 +778,7 @@ function buildSubjectValues(result) {
     qualityOfConstruction: si.quality || '—', condition: si.condition || '—',
     interiorQuality: si.interiorQuality || '—', exteriorQuality: si.exteriorQuality || '—',
     interiorCondition: si.interiorCondition || '—', exteriorCondition: si.exteriorCondition || '—',
+    actualAge: si.actualAge || '—',
     roomCountTotal: si.roomCountTotal || '—',
     aboveGradeBedrooms: si.bedrooms || '—', aboveGradeBaths: si.bathrooms || '—',
     grossLivingArea: gl, basementFinished: si.basement || '—',
@@ -1125,7 +1168,7 @@ export function buildBiasAnalysis(scoreDetail) {
       confidenceNote: f.confidenceNote || null,
     })),
     summary: fhFlags.length > 0
-      ? fhFlags.length + ' Fair Housing indicator(s) detected by AppraisalIQ deterministic scoring engine.'
+      ? fhFlags.length + ' Fair Housing indicator(s) detected by CompCheck deterministic scoring engine.'
       : 'No Fair Housing indicators detected.',
   };
 }
@@ -1185,7 +1228,7 @@ function buildScoreExplanation(finalScore, avgCompScore, fhPenalty, allFlags, fh
     explanation += `Fair Housing language flagged (economic-proxy, lower confidence — often recurring market-conditions boilerplate rather than case-specific commentary; confirm before treating as high-priority): ${proxyFhFlags.map((f) => `"${f.term}"`).join(', ')}. `;
   }
 
-  explanation += 'All flags are surfaced for human reviewer determination. AppraisalIQ does not make lending decisions and this output is a decision-support tool only.';
+  explanation += 'All flags are surfaced for human reviewer determination. CompCheck does not make lending decisions and this output is a decision-support tool only.';
   return explanation;
 }
 

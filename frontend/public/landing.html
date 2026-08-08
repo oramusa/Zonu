@@ -3,7 +3,7 @@
 <head>
 <meta charset="UTF-8" />
 <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-<title>1004 Appraisal Analyzer — AI-Powered Appraisal Review</title>
+<title>CompCheck — AI-Powered Appraisal Review</title>
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
 <link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;500;600;700&family=IBM+Plex+Sans:wght@400;500;600;700&display=swap" rel="stylesheet">
@@ -19,7 +19,7 @@
     --brass:#0D9488;
     --muted:#9AA7B8;
     --muted-2:#5b6b80;
-    --max:1120px;
+    --max:1480px;
   }
   *{box-sizing:border-box;}
   html{scroll-behavior:smooth;}
@@ -44,11 +44,6 @@
   }
   .nav{display:flex;align-items:center;justify-content:space-between;padding:16px 28px;max-width:var(--max);margin:0 auto;}
   .brand{display:flex;align-items:center;gap:10px;font-weight:600;font-size:15px;letter-spacing:0.02em;}
-  .brand .mark{
-    width:30px;height:30px;border-radius:4px;background:var(--paper);
-    color:var(--ink);display:flex;align-items:center;justify-content:center;
-    font-family:'IBM Plex Mono',monospace;font-weight:700;font-size:11px;
-  }
   .nav-cta{display:flex;gap:10px;}
   .btn{
     display:inline-flex;align-items:center;justify-content:center;
@@ -189,6 +184,12 @@
     font-family:'IBM Plex Mono',monospace;font-size:10.5px;color:var(--stamp-red);
     border-left:2px solid var(--stamp-red);padding-left:10px;margin-top:14px;letter-spacing:0.02em;
   }
+  .bias-result{display:flex;align-items:center;gap:10px;margin-top:16px;flex-wrap:wrap;font-size:13px;color:var(--muted);}
+  .bias-badge{
+    font-family:'IBM Plex Mono',monospace;font-size:11px;font-weight:700;letter-spacing:0.04em;
+    background:rgba(220,38,38,0.16);color:#f87171;padding:4px 9px;border-radius:3px;
+    text-transform:uppercase;white-space:nowrap;
+  }
 
   .comp-table{width:100%;border-collapse:collapse;font-size:13px;background:rgba(255,255,255,0.03);border-radius:3px;overflow:hidden;}
   .comp-table th{
@@ -201,6 +202,36 @@
   .pill.ok{background:rgba(22,163,74,0.18);color:#4ade80;}
   .pill.warn{background:rgba(13,148,136,0.18);color:#2dd4bf;}
   .pill.bad{background:rgba(220,38,38,0.2);color:#f87171;}
+
+  /* Text-selection contrast fix (found in an app-wide audit): these badges
+     (.pill, .note-tag, .bias-flag, .bias-badge) all use a translucent
+     saturated color over the dark page background with a light-tinted
+     text color — the browser/OS default selection highlight nearly erased
+     the text when selected (confirmed by screenshotting each with text
+     selected, not assumed). Grouped by color family rather than one rule
+     per class, since e.g. .pill.bad/.note-tag.risk/.bias-flag/.bias-badge
+     are all the same red family and should select identically. Each pair
+     uses a solid, opaque dark background in that family's hue with a
+     bright, high-contrast text color — not a single blanket color for
+     every badge, since the families are visually distinct by design. */
+  .pill.bad::selection, .note-tag.risk::selection, .bias-flag::selection, .bias-badge::selection {
+    background:#450a0a; color:#fecaca;
+  }
+  .pill.bad::-moz-selection, .note-tag.risk::-moz-selection, .bias-flag::-moz-selection, .bias-badge::-moz-selection {
+    background:#450a0a; color:#fecaca;
+  }
+  .pill.ok::selection, .note-tag.trust::selection {
+    background:#052e16; color:#bbf7d0;
+  }
+  .pill.ok::-moz-selection, .note-tag.trust::-moz-selection {
+    background:#052e16; color:#bbf7d0;
+  }
+  .pill.warn::selection, .note-tag.time::selection {
+    background:#042f2e; color:#99f6e4;
+  }
+  .pill.warn::-moz-selection, .note-tag.time::-moz-selection {
+    background:#042f2e; color:#99f6e4;
+  }
 
   /* ---------- trust ---------- */
   .trust{background:var(--ink-2);}
@@ -251,6 +282,9 @@
   footer{padding:40px 0;border-top:1px solid rgba(255,255,255,0.08);}
   .foot-row{display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:14px;}
   .foot-row .mono{font-size:12px;color:var(--muted);}
+  .foot-links{display:flex;gap:18px;flex-wrap:wrap;}
+  .foot-links a{text-decoration:underline;text-decoration-color:rgba(154,167,184,0.4);}
+  .foot-links a:hover{color:var(--paper);}
 
   .reveal{opacity:0;transform:translateY(16px);transition:opacity .6s ease, transform .6s ease;}
   .reveal.in{opacity:1;transform:translateY(0);}
@@ -276,11 +310,12 @@
 
 <header>
   <div class="nav">
-    <div class="brand"><span class="mark">1004</span> Appraisal Analyzer</div>
+    <div class="brand">CompCheck</div>
     <div class="nav-cta">
       <a class="btn btn-ghost btn-sm" href="#pricing">Pricing</a>
       <a class="btn btn-ghost btn-sm" href="/?signin=true" id="navSignIn" target="_top">Sign In</a>
       <a class="btn btn-primary btn-sm" href="/?signup=true" id="navSignUp" target="_top">Sign Up</a>
+      <a class="btn btn-ghost btn-sm" href="#" id="navSignOut" style="display:none;">Sign Out</a>
     </div>
   </div>
 </header>
@@ -292,10 +327,10 @@
       <h1>Catch the bad comp<br>before it costs you<br>the <span class="accent">deal.</span></h1>
       <p class="lede">AI-powered review of Fannie Mae 1004 appraisals — flags risky comps, computes a deterministic risk score, and screens every narrative for Fair Housing exposure. Built for underwriters who don't have time to re-read forty pages by hand.</p>
       <div class="hero-actions">
-        <a class="btn btn-primary" href="/?signup=true" id="heroStartFree" target="_top">Start Free — 5 reports included</a>
-        <a class="btn btn-ghost" href="mailto:sales@YOURDOMAIN.com?subject=1004%20Analyzer%20-%20Enterprise%20Inquiry">Talk to Sales</a>
+        <a class="btn btn-primary" href="/?signup=true" id="heroStartFree" target="_top">Start Free</a>
+        <a class="btn btn-ghost" href="mailto:sales@YOURDOMAIN.com?subject=CompCheck%20-%20Enterprise%20Inquiry">Talk to Sales</a>
       </div>
-      <div class="hero-note">No card required for the free reports. Cancel anytime.</div>
+      <div class="hero-note">Sign up free. Subscribe when you're ready to analyze your first report.</div>
     </div>
 
     <div class="form-panel reveal" id="formPanel">
@@ -396,8 +431,12 @@
         </ul>
       </div>
       <div class="bias-card">
-        <div class="quote">"...located in a <span class="bias-flag">highly desirable, transitional neighborhood</span> with strong potential for continued appreciation as the area changes hands..."</div>
-        <div class="bias-margin">FLAG: Coded language — "transitional neighborhood" can imply demographic change. Medium risk.</div>
+        <div class="quote">"...located in a <span class="bias-flag">highly desirable</span>, <span class="bias-flag">transitional</span> neighborhood with strong potential for continued appreciation as the area changes hands..."</div>
+        <div class="bias-result">
+          <span class="bias-badge">High Concern</span>
+          <span>3 Fair Housing indicator(s) detected by CompCheck deterministic scoring engine.</span>
+        </div>
+        <div class="bias-margin">"transitional" was detected in the neighborhood description. This term may carry demographic connotations and is associated with Fair Housing risk. Requires reviewer attention.</div>
       </div>
     </div>
   </div>
@@ -413,7 +452,7 @@
       <div class="trust-card reveal">
         <div class="seal">✓</div>
         <h4>No source documents retained</h4>
-        <p>Original PDFs are processed and discarded. We keep the extracted analysis — not the underlying mortgage document.</p>
+        <p>Original PDFs are processed and discarded upon successful analysis. We keep the extracted analysis — not the underlying mortgage document.</p>
       </div>
       <div class="trust-card reveal">
         <div class="seal">$</div>
@@ -439,15 +478,15 @@
       <div class="price-card reveal">
         <div class="ptag">Individual</div>
         <h3>For solo appraisers &amp; underwriters</h3>
-        <div class="price-num">$20<span>/mo</span></div>
+        <div class="price-num">$19<span>/mo</span></div>
         <div class="price-sub">5 analyses included</div>
         <ul>
           <li>Single + batch upload</li>
           <li>Compare Homes &amp; risk scoring</li>
           <li>Fair Housing review</li>
-          <li>$3 per additional analysis</li>
+          <li>$6 per additional analysis</li>
         </ul>
-        <a class="btn btn-primary" href="#signup">Start Free</a>
+        <a class="btn btn-primary" href="/?signup=true&plan=individual" id="individualStartFree" target="_top">Start Free</a>
       </div>
       <div class="price-card feat reveal">
         <div class="ptag">Team / Professional</div>
@@ -457,10 +496,10 @@
         <ul>
           <li>Everything in Individual</li>
           <li>Up to 200 files per batch</li>
-          <li>$2 per additional analysis</li>
+          <li>$4 per additional analysis</li>
           <li>Teams, Network &amp; shared history</li>
         </ul>
-        <a class="btn btn-primary" href="#signup">Start Free</a>
+        <a class="btn btn-primary" href="/?signup=true&plan=team" id="teamStartFree" target="_top">Start Free</a>
       </div>
       <div class="price-card reveal">
         <div class="ptag">Enterprise</div>
@@ -470,10 +509,10 @@
         <ul>
           <li>Volume / bulk processing</li>
           <li>Custom seat allocation</li>
-          <li>SSO, audit export, dedicated support</li>
+          <li>Custom onboarding &amp; support</li>
           <li>Invoice billing, net terms</li>
         </ul>
-        <a class="btn btn-ghost" href="mailto:sales@YOURDOMAIN.com?subject=1004%20Analyzer%20-%20Enterprise%20Inquiry" style="border-color:rgba(255,255,255,0.25);">Talk to Sales</a>
+        <a class="btn btn-ghost" href="mailto:sales@YOURDOMAIN.com?subject=CompCheck%20-%20Enterprise%20Inquiry" style="border-color:rgba(255,255,255,0.25);">Talk to Sales</a>
       </div>
     </div>
   </div>
@@ -482,17 +521,22 @@
 <section class="final-cta" id="signup">
   <div class="wrap">
     <h2 class="reveal">Run your next appraisal review in minutes, not hours.</h2>
-    <p class="reveal">Five reports, no card required. See your first risk score today.</p>
+    <p class="reveal">See your first risk score in minutes.</p>
     <div class="hero-actions" style="justify-content:center;">
       <a class="btn btn-primary" href="/?signup=true" id="finalStartFree" target="_top">Start Free</a>
-      <a class="btn btn-ghost" href="mailto:sales@YOURDOMAIN.com?subject=1004%20Analyzer%20-%20Enterprise%20Inquiry" id="contact">Talk to Sales</a>
+      <a class="btn btn-ghost" href="mailto:sales@YOURDOMAIN.com?subject=CompCheck%20-%20Enterprise%20Inquiry" id="contact">Talk to Sales</a>
     </div>
   </div>
 </section>
 
 <footer>
   <div class="wrap foot-row">
-    <div class="mono">© 2026 1004 Appraisal Analyzer — decision-support, not a substitute for professional judgment.</div>
+    <div class="mono">© 2026 CompCheck — decision-support, not a substitute for professional judgment.</div>
+    <div class="foot-links mono">
+      <a href="/terms">Terms of Service</a>
+      <a href="/privacy">Privacy Policy</a>
+      <a href="/disclaimer">AI &amp; Fair Housing Disclaimer</a>
+    </div>
     <div class="mono">Form 1004 · Sales Comparison Approach</div>
   </div>
 </footer>
@@ -502,7 +546,11 @@
   // the app itself uses), swap the signup/start-free CTAs into "Go to Dashboard"
   // pointing straight at the app — so a logged-in user landing here isn't
   // funneled back through signup with no obvious way back to where they were.
-  // Also hide the nav's "Sign In" link, since they're already signed in.
+  // Also hide the nav's "Sign In" link, since they're already signed in, and
+  // show a "Sign Out" link — same token/API this page already reads, and the
+  // same logout mechanism App.jsx's own Sign Out button uses (revoke
+  // server-side via POST /auth/logout, then clear the local token), so there
+  // isn't a second, divergent logout path to keep in sync with the app's.
   (function () {
     var token = null;
     try { token = localStorage.getItem("appraisal_auth_token"); } catch (e) {}
@@ -516,8 +564,41 @@
       el.textContent = "Go to Dashboard";
     });
 
+    // Individual/Team pricing cards are plan-specific, not generic signup
+    // CTAs — for a logged-in visitor these should never show "Create
+    // Account" again. Send them to the Account tab (?mode=account) instead,
+    // where they can see their current plan and subscribe/upgrade from
+    // there via AccountTab.jsx's existing startSubscription() flow, rather
+    // than auto-firing a Stripe checkout redirect from a page load with no
+    // explicit click.
+    var planCardIds = ["individualStartFree", "teamStartFree"];
+    planCardIds.forEach(function (id) {
+      var el = document.getElementById(id);
+      if (!el) return;
+      el.href = "/?mode=account";
+      el.textContent = "Go to Account";
+    });
+
     var signInEl = document.getElementById("navSignIn");
     if (signInEl) signInEl.style.display = "none";
+
+    var signOutEl = document.getElementById("navSignOut");
+    if (signOutEl) {
+      signOutEl.style.display = "";
+      signOutEl.addEventListener("click", function (e) {
+        e.preventDefault();
+        // Same pattern as App.jsx's handleLogout: revoke server-side, but
+        // client-side cleanup (and the reload back to logged-out nav state)
+        // always happens even if the network call fails/times out.
+        fetch("http://localhost:3000/api/auth/logout", {
+          method: "POST",
+          headers: { "Authorization": "Bearer " + token },
+        }).catch(function () {}).finally(function () {
+          try { localStorage.removeItem("appraisal_auth_token"); } catch (err) {}
+          window.location.reload();
+        });
+      });
+    }
   })();
 </script>
 

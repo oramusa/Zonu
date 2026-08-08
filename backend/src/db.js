@@ -3,10 +3,15 @@ import { config } from './config.js';
 
 export const pool = new pg.Pool({ connectionString: config.databaseUrl });
 
-export async function createUser({ email, passwordHash, orgName }) {
+// termsAccepted sets terms_accepted_at to now() — a compliance/proof-of-
+// acceptance record, not just a signup-flow flag. The caller (routes/auth.js)
+// is responsible for actually rejecting signup when terms weren't accepted;
+// by the time this runs, termsAccepted should already be validated true.
+export async function createUser({ email, passwordHash, orgName, termsAccepted }) {
   const { rows } = await pool.query(
-    `INSERT INTO users (email, password_hash, org_name) VALUES ($1, $2, $3)
-     RETURNING id, email, org_name, role, created_at`,
+    `INSERT INTO users (email, password_hash, org_name, terms_accepted_at)
+     VALUES ($1, $2, $3, ${termsAccepted ? 'now()' : 'NULL'})
+     RETURNING id, email, org_name, role, created_at, terms_accepted_at`,
     [email.toLowerCase().trim(), passwordHash, orgName || null]
   );
   return rows[0];
@@ -545,9 +550,23 @@ export async function refreshBulkJobStatus(bulkJobId) {
 
 const PLAN_SEAT_DEFAULTS = { individual: 1, team: 5, enterprise: 0 };
 
+// REVERTED (2026-08-05): the 2026-07-31 "permanent 5 free uploads/month for
+// every Individual account" decision is reversed — real, unmitigated
+// Anthropic API cost exposure combined with the known authLimiter gap
+// (skipSuccessfulRequests: true on signup, see middleware/rateLimit.js) made
+// free-tier abuse too easy to farm. A fresh Individual account now gets
+// monthly_uploads_included = 0 / billing_cycle_reset_at = NULL again — the
+// original, pre-2026-07-31 baseline. Every upload (PDF or UAD ZIP) now
+// requires either an active $19/mo subscription (which sets
+// monthly_uploads_included = 5 via the Stripe webhook, routes/billing.js) or
+// a purchased credit-pack balance. See checkAndConsumeUpload's own comments
+// for why its lazy billing_cycle_reset_at logic is left in place — it's
+// inert for an account with monthly_uploads_included = 0.
 export async function createIndividualAccountForUser(userId) {
   const { rows } = await pool.query(
-    `INSERT INTO accounts (plan, owner_id, seat_limit) VALUES ('individual', $1, 1) RETURNING id, plan, owner_id, seat_limit, status`,
+    `INSERT INTO accounts (plan, owner_id, seat_limit)
+     VALUES ('individual', $1, 1)
+     RETURNING id, plan, owner_id, seat_limit, status`,
     [userId]
   );
   await pool.query(
@@ -802,25 +821,68 @@ export class InsufficientUploadCapacityError extends Error {
 // the Individual $19/mo plan. No per-account discount rate exists yet.
 export const OVERAGE_CREDIT_COST_CENTS = 600; // $6.00/credit
 
-// The single spend-check gate for both the single-PDF (analyze.js) and
-// bulk (bulk.js) upload paths on an Individual account: consumes one
-// included monthly upload if any remain, otherwise falls through to
-// debiting one credit-pack credit, otherwise refuses. Both checks run under
-// ONE row lock/transaction (not two sequential calls) specifically to avoid
-// the race debitCredits already guards against on its own — two concurrent
+// The single spend-check gate for the single-PDF (analyze.js), bulk
+// (bulk.js), and UAD 3.6 (routes/uad.js) upload paths on an Individual
+// account: consumes one included monthly upload if any remain, otherwise
+// falls through to debiting one credit-pack credit, otherwise refuses. All
+// three ingestion paths share this ONE counter (monthly_uploads_used) —
+// there is no separate PDF vs. UAD allowance. Both checks run under ONE row
+// lock/transaction (not two sequential calls) specifically to avoid the
+// race debitCredits already guards against on its own — two concurrent
 // uploads racing to read monthly_uploads_used before either writes it back
 // could otherwise both see "1 of 5 used" and both proceed, overcounting.
+//
+// MONTHLY RESET: a subscribed account's monthly_uploads_used is reset by the
+// Stripe invoice.payment_succeeded webhook (routes/billing.js) on each real
+// renewal. This function ALSO lazily notices a past-due billing_cycle_reset_at
+// itself and resets in place, right here, under the same row lock already
+// being taken for the capacity check — a harmless safety net if a renewal
+// webhook is ever delayed or dropped, no new cron/scheduled-job process
+// needed for it.
+//
+// REVERTED (2026-08-05): this lazy-reset block was originally written for
+// the (now-reversed) "5 free uploads/month for every account, subscribed or
+// not" policy, where it was load-bearing for non-subscribed accounts too.
+// Left in place structurally since it's inert for the current zero-free-tier
+// baseline: a never-subscribed account has monthly_uploads_included = 0, so
+// even after this block resets monthly_uploads_used to 0 and sets a real
+// billing_cycle_reset_at, the very next check (0 < 0) still falls through to
+// the credits/insufficient-capacity path — confirmed, not assumed. The only
+// side effect on a non-subscribed account is a stray billing_cycle_reset_at
+// write on its first (blocked) upload attempt; harmless, no user-visible
+// effect, not worth special-casing out.
 export async function checkAndConsumeUpload(accountId, { reason, bulkJobId } = {}) {
   const client = await pool.connect();
   try {
     await client.query('BEGIN');
     const { rows: current } = await client.query(
-      `SELECT monthly_uploads_included, monthly_uploads_used, credits_balance_cents
+      `SELECT monthly_uploads_included, monthly_uploads_used, credits_balance_cents, billing_cycle_reset_at
        FROM accounts WHERE id = $1 FOR UPDATE`,
       [accountId]
     );
     if (current.length === 0) throw new Error('Account not found.');
-    const { monthly_uploads_included, monthly_uploads_used, credits_balance_cents } = current[0];
+    const { monthly_uploads_included, credits_balance_cents, billing_cycle_reset_at } = current[0];
+    let monthly_uploads_used = current[0].monthly_uploads_used;
+
+    const now = new Date();
+    if (!billing_cycle_reset_at || new Date(billing_cycle_reset_at) <= now) {
+      // Advance in real 1-month steps from the stored date (not just "+1
+      // month from now") so an account that's sat unused for several
+      // months lands on the correct ongoing cadence rather than resetting
+      // to some arbitrary point relative to whenever it happened to be
+      // checked. A never-set reset date (pre-existing accounts created
+      // before this feature — see scripts/backfillFreeUploadAllowance.js)
+      // just starts its cadence now.
+      let nextReset = billing_cycle_reset_at ? new Date(billing_cycle_reset_at) : new Date(now);
+      if (!billing_cycle_reset_at) nextReset.setMonth(nextReset.getMonth() + 1);
+      while (nextReset <= now) nextReset.setMonth(nextReset.getMonth() + 1);
+
+      await client.query(
+        `UPDATE accounts SET monthly_uploads_used = 0, billing_cycle_reset_at = $1, updated_at = now() WHERE id = $2`,
+        [nextReset, accountId]
+      );
+      monthly_uploads_used = 0;
+    }
 
     if (monthly_uploads_used < monthly_uploads_included) {
       await client.query(

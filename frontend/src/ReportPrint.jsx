@@ -138,9 +138,8 @@ function ReportPrintContent() {
   return (
     <div style={{ fontFamily: "'IBM Plex Sans', sans-serif", padding: "10px 6px", color: "#0F1B2E", maxWidth: 980, margin: "0 auto" }}>
       <div style={{ display: "flex", alignItems: "center", gap: 12, marginBottom: 22, borderBottom: "2px solid #0F1B2E", paddingBottom: 14 }}>
-        <div style={{ width: 40, height: 40, borderRadius: 4, background: "#0F1B2E", display: "flex", alignItems: "center", justifyContent: "center", fontSize: 11, fontWeight: 700, color: "#fff", fontFamily: "'IBM Plex Mono', monospace" }}>1004</div>
         <div>
-          <div style={{ fontWeight: 700, fontSize: 16 }}>Appraisal Analyzer — Risk Report</div>
+          <div style={{ fontWeight: 700, fontSize: 16 }}>CompCheck — Risk Report</div>
           <div style={{ fontSize: 11.5, color: "#5b6b80" }}>Generated {new Date().toLocaleDateString(undefined, { year: "numeric", month: "long", day: "numeric" })}</div>
         </div>
       </div>
@@ -334,6 +333,9 @@ function ReportPrintContent() {
               {levelLabel}
             </div>
             {ba.summary ? <p style={{ color: "#5b6b80", lineHeight: 1.7, margin: "0 0 18px" }}>{ba.summary}</p> : null}
+            <div className="fh-disclosure" style={{ background: "rgba(13,148,136,0.1)", border: "1px solid rgba(13,148,136,0.3)", borderRadius: 6, padding: "10px 14px", fontSize: 11.5, color: "#7a5c1e", lineHeight: 1.6, marginBottom: 18 }}>
+              This result reflects only that CompCheck's defined term and pattern list did not match the narrative text provided — it is not a certification or legal determination of Fair Housing Act compliance and does not substitute for review by qualified legal counsel or a compliance professional. See the AI & Fair Housing Disclaimer for the full disclosure.
+            </div>
             {ba.findings && ba.findings.length > 0 ? (
               <div>
                 <h4 style={{ margin: "0 0 10px", color: "#0F1B2E", fontSize: 13.5 }}>Flagged Language</h4>
