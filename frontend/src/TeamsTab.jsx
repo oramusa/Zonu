@@ -246,6 +246,7 @@ export default function TeamsTab(props) {
                     </button>
                   </div>
                   {addErrors[team.id] ? <div style={{ color: "#DC2626", fontSize: 12, marginTop: 6 }}>{addErrors[team.id]}</div> : null}
+                  <div style={{ color: "#94a3b8", fontSize: 11.5, marginTop: 6 }}>They must already have an account with that email.</div>
                 </div>
               ) : null}
             </div>

@@ -2157,7 +2157,7 @@ export default function App() {
                   onChange={function (e) { setRecipientEmailInput(e.target.value); }}
                   onKeyDown={function (e) { if (e.key === "Enter" && recipientEmailInput) addRecipient(requestTarget.id, recipientEmailInput); }}
                   placeholder="name@example.com"
-                  style={{ width: "100%", padding: "9px 12px", borderRadius: 6, border: "1px solid #D8DEE7", fontSize: 13.5, color: "#0F1B2E", boxSizing: "border-box" }}
+                  style={{ width: "100%", padding: "9px 12px", borderRadius: 6, border: "1px solid #D8DEE7", fontSize: 13.5, color: "#0F1B2E", background: "#fff", boxSizing: "border-box" }}
                 />
                 {(function () {
                   var q = recipientEmailInput.trim().toLowerCase();
@@ -2263,7 +2263,17 @@ export default function App() {
             (bulk.js) — this is UI convenience, not the actual enforcement. */}
         <div style={{ display: "flex", gap: 6, marginBottom: 24, background: colors.white, borderRadius: radius, padding: 4, border: "1px solid " + colors.line, width: "fit-content", flexWrap: "wrap" }}>
           <a href="/landing.html" style={{ padding: "9px 20px", borderRadius: radius, border: "none", cursor: "pointer", fontWeight: 600, fontSize: 13, fontFamily: fonts.mono, background: "transparent", color: colors.inkMuted, textDecoration: "none", display: "inline-flex", alignItems: "center" }}>Home</a>
-          <button onClick={function () { setMode("single"); }} style={tabBtn(mode === "single")}>Single Upload</button>
+          <button onClick={function () {
+            // Only reset when actually navigating here FROM another tab —
+            // not while already on Single Upload (which would wipe the
+            // result the user is still looking at). Needed because the only
+            // other path that resets this view is a full page reload (the
+            // "Home" link above is a real <a href> to landing.html, not a
+            // setMode call — coming back from there remounts the whole app).
+            // Same reset shape as ResultView's own onReset prop below.
+            if (mode !== "single") { setResult(null); setFile(null); setError(null); setCapacityError(null); }
+            setMode("single");
+          }} style={tabBtn(mode === "single")}>Single Upload</button>
           <button onClick={function () { setMode("batch"); }} style={tabBtn(mode === "batch")}>Batch Mode</button>
           <button onClick={openHistory} style={tabBtn(mode === "history")}>History</button>
           <button onClick={function () { setMode("connections"); }} style={tabBtn(mode === "connections")}>Network</button>

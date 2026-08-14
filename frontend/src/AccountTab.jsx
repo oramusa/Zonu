@@ -183,6 +183,7 @@ export default function AccountTab(props) {
   var memberCount = account.members.length;
   var seatLimit = account.seat_limit;
   var overSeatLimit = memberCount > seatLimit;
+  var atSeatLimit = memberCount >= seatLimit;
   var badgeParts = planBadgeColor(account.plan);
   var customCreditAmountIsValid = customCreditAmount !== "" && !isNaN(Number(customCreditAmount)) && Number(customCreditAmount) >= CREDIT_PACK_MIN_USD;
 
@@ -357,15 +358,21 @@ export default function AccountTab(props) {
       {isOwner && account.plan !== "individual" ? (
         <div style={card}>
           <div style={sectionTitle}>Add a Seat</div>
+          {atSeatLimit ? (
+            <div style={{ background: "#fef3c7", border: "1px solid #fde68a", borderRadius: radius, padding: 10, fontSize: 12.5, color: "#92400e", marginBottom: 10 }}>
+              You've used all {seatLimit} included seat{seatLimit === 1 ? "" : "s"} on this account. Remove an existing member, or contact us to increase your plan's seat limit.
+            </div>
+          ) : null}
           <div style={{ display: "flex", gap: 8 }}>
             <input
               value={addEmail}
               onChange={function (e) { setAddEmail(e.target.value); }}
-              onKeyDown={function (e) { if (e.key === "Enter") addMember(); }}
+              onKeyDown={function (e) { if (e.key === "Enter" && !atSeatLimit) addMember(); }}
               placeholder="teammate@company.com"
-              style={{ flex: 1, padding: "9px 12px", borderRadius: radius, border: "1px solid #D8DEE7", fontSize: 13.5, color: "#0F1B2E", background: "#fff", boxSizing: "border-box" }}
+              disabled={atSeatLimit}
+              style={{ flex: 1, padding: "9px 12px", borderRadius: radius, border: "1px solid #D8DEE7", fontSize: 13.5, color: "#0F1B2E", background: atSeatLimit ? "#EEF2F7" : "#fff", boxSizing: "border-box" }}
             />
-            <button onClick={addMember} style={{ padding: "9px 16px", borderRadius: radius, border: "none", background: "#0F1B2E", color: "#fff", fontWeight: 700, fontSize: 13, cursor: "pointer", whiteSpace: "nowrap" }}>
+            <button onClick={addMember} disabled={atSeatLimit} style={{ padding: "9px 16px", borderRadius: radius, border: "none", background: atSeatLimit ? "#D8DEE7" : "#0F1B2E", color: atSeatLimit ? "#94a3b8" : "#fff", fontWeight: 700, fontSize: 13, cursor: atSeatLimit ? "default" : "pointer", whiteSpace: "nowrap" }}>
               Add Seat
             </button>
           </div>

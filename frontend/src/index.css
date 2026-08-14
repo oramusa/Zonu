@@ -121,6 +121,20 @@ code {
   background: var(--code-bg);
 }
 
+/* Global text-selection: browser default is a semi-transparent blue that
+   reads poorly against the ink-navy (#0F1B2E) text on paper/paper2
+   backgrounds used throughout the app. A light neutral gray background
+   with dark ink text gives strong contrast (>10:1) without reading as a
+   status color the way the earlier teal option did. */
+::selection {
+  background: #D8DEE7;
+  color: #0F1B2E;
+}
+::-moz-selection {
+  background: #D8DEE7;
+  color: #0F1B2E;
+}
+
 /* Shared by two banners with the identical pale-teal-bg/dark-amber-text
    (#7a5c1e) combination: the Fair Housing disclosure banner (App.jsx bias
    tab, ReportPrint.jsx) and the "AI-generated analysis..." banner shown at

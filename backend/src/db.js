@@ -632,13 +632,34 @@ export async function upgradeToTeamPlan(userId, seatLimit = PLAN_SEAT_DEFAULTS.t
   return rows[0];
 }
 
+// seat_limit enforcement (2026-08-10): this is the ONLY place seat_limit is
+// actually enforced — deliberately NOT in addTeamMember. Investigated first:
+// team_members has no relationship to account_members today (confirmed via
+// real dev data — several existing teams already have members who belong to
+// a completely different paying account than the team owner), and
+// schema.sql's own comment on the teams table calls this out as intentional
+// ("Teams: a lighter-weight grouping... independent of the accounts/seats
+// system above", not billing). So "seat" is exactly and only
+// account_members membership — a person can be in as many internal Teams as
+// they like without ever consuming a second seat, since team membership
+// doesn't touch this table at all.
 export async function addAccountMember(accountId, ownerId, email, role = 'member') {
   await assertAccountOwner(accountId, ownerId);
 
-  const { rows: planRows } = await pool.query(`SELECT plan FROM accounts WHERE id = $1`, [accountId]);
+  const { rows: planRows } = await pool.query(`SELECT plan, seat_limit FROM accounts WHERE id = $1`, [accountId]);
   if (planRows.length === 0) throw new Error('Account not found.');
   if (planRows[0].plan === 'individual') {
     throw new Error('Individual accounts are limited to a single user. Upgrade to a Team or Enterprise plan to add members.');
+  }
+
+  const { rows: countRows } = await pool.query(`SELECT count(*)::int AS n FROM account_members WHERE account_id = $1`, [accountId]);
+  const seatLimit = planRows[0].seat_limit;
+  if (countRows[0].n >= seatLimit) {
+    // No self-serve "buy additional seats" checkout exists yet (checked
+    // billing.js) — deliberately does NOT promise a purchase flow that isn't
+    // there, unlike checkAndConsumeUpload's insufficient-capacity message,
+    // which links to a real endpoint.
+    throw new Error(`You've used all ${seatLimit} included seats on this account. Remove an existing member, or contact us to increase your plan's seat limit.`);
   }
 
   const target = await findUserByEmail(email);
