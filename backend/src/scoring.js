@@ -612,7 +612,7 @@ function scanWordProximity(source, windowWords, alreadyFlagged) {
       for (const pb of positionsB) {
         const dist = Math.abs(pa.wordIdx - pb.wordIdx);
         if (dist <= windowWords && (!best || dist < best.dist)) {
-          best = { dist, start: Math.min(pa.charIdx, pb.charIdx), end: Math.max(pa.charIdx, pb.charIdx) };
+          best = { dist, start: Math.min(pa.charIdx, pb.charIdx), end: Math.max(pa.charIdx, pb.charIdx), evidenceEnd: Math.max(pa.charIdx + pair.a.length, pb.charIdx + pair.b.length) };
         }
       }
     }
@@ -630,12 +630,16 @@ function scanWordProximity(source, windowWords, alreadyFlagged) {
       tier: 'coded-language',
       weight: FAIR_HOUSING_WEIGHT_PER_FLAG,
       confidenceNote: null,
+      reviewStatus: 'potential Fair Housing review issue',
+      evidence: { sourcePath: source.sourcePath || source.label, startOffset: best.start, endOffset: best.evidenceEnd, textBasis: resultTextBasis(source) },
     });
     alreadyFlagged.add(key);
   }
 
   return flags;
 }
+
+function resultTextBasis(source) { return source.sourcePath ? 'mapped source text' : 'normalized report text; PDF source verification required'; }
 
 function scanFairHousingLanguage(result, proximityWindow = FAIR_HOUSING_PROXIMITY_WINDOW) {
   const flags = [];
@@ -647,7 +651,7 @@ function scanFairHousingLanguage(result, proximityWindow = FAIR_HOUSING_PROXIMIT
   const otherSections = Array.isArray(nt.otherNarrativeSections)
     ? nt.otherNarrativeSections
         .filter((s) => s && s.text)
-        .map((s) => ({ label: s.sectionTitle || 'Addendum section', text: s.text }))
+        .map((s) => ({ label: s.sectionTitle || 'Addendum section', text: s.text, sourcePath: s.sourcePath }))
     : [];
   const textSources = [
     { label: 'Neighborhood description',      text: nt.neighborhoodDescription      || result.marketConditions?.neighborhoodDescription || '' },
@@ -684,6 +688,8 @@ function scanFairHousingLanguage(result, proximityWindow = FAIR_HOUSING_PROXIMIT
           tier: 'coded-language',
           weight: FAIR_HOUSING_WEIGHT_PER_FLAG,
           confidenceNote: null,
+          reviewStatus: 'potential Fair Housing review issue',
+          evidence: { sourcePath: source.sourcePath || source.label, startOffset: idx, endOffset: idx + term.length, textBasis: resultTextBasis(source) },
         });
         alreadyFlagged.add(key);
       }
@@ -707,6 +713,8 @@ function scanFairHousingLanguage(result, proximityWindow = FAIR_HOUSING_PROXIMIT
           tier: p.tier || 'coded-language',
           weight: p.tier === 'economic-proxy' ? FAIR_HOUSING_ECONOMIC_PROXY_WEIGHT : FAIR_HOUSING_WEIGHT_PER_FLAG,
           confidenceNote: p.confidenceNote || null,
+          reviewStatus: 'potential Fair Housing review issue',
+          evidence: { sourcePath: source.sourcePath || source.label, startOffset: idx, endOffset: idx + p.pattern.length, textBasis: resultTextBasis(source) },
         });
         alreadyFlagged.add(key);
       }
@@ -1084,6 +1092,9 @@ export function computeScore(result, options = {}) {
     explanation: f.explanation,
     tier: f.tier,
     confidenceNote: f.confidenceNote,
+    reviewStatus: f.reviewStatus,
+    evidence: f.evidence,
+    detectionMethod: f.detectionMethod,
   }));
 
   const insufficientDataFlags = noUsableData ? [{
@@ -1166,6 +1177,9 @@ export function buildBiasAnalysis(scoreDetail) {
       explanation: f.explanation,
       tier: f.tier || 'coded-language',
       confidenceNote: f.confidenceNote || null,
+      source: f.source,
+      evidence: f.evidence,
+      reviewStatus: 'potential Fair Housing review issue',
     })),
     summary: fhFlags.length > 0
       ? fhFlags.length + ' Fair Housing indicator(s) detected by CompCheck deterministic scoring engine.'

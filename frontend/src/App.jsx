@@ -5,6 +5,7 @@ import AccountTab from "./AccountTab";
 import BulkUploadTab from "./BulkUploadTab";
 import BatchResultsPanel from "./BatchResultsPanel";
 import CapacityModal from "./CapacityModal";
+import { PolicyContextForm, PolicyReviewPanel } from "./PolicyReview";
 import { colors, fonts, radius, pageBg, card, label as themeLabel, input as themeInput, btnPrimary, btnGhost, eyebrow, headingMono } from "./theme";
 
 // ============================================================================
@@ -864,6 +865,7 @@ function ResultView(props) {
 
   return (
     <div>
+      <PolicyReviewPanel result={result} />
       <div style={{ background: headlineBg, border: "1px solid " + headlineBorder, borderRadius: 10, padding: "18px 22px", marginBottom: 18, display: "flex", alignItems: "flex-start", gap: 14 }}>
         <div style={{ fontSize: 26, lineHeight: 1 }}>{plainLanguageIcon(result.recommendation)}</div>
         <div style={{ flex: 1 }}>
@@ -1095,7 +1097,7 @@ function ResultView(props) {
             <div>
               <h3 style={{ margin: "0 0 4px", color: "#0F1B2E" }}>Fair Housing Language Review</h3>
               <p style={{ color: "#94a3b8", fontSize: 12, margin: "0 0 16px" }}>
-                Scans narrative comments and descriptions for language that may raise Fair Housing Act concerns. This is informational only and does not affect the Risk Score. Always use independent professional judgment, this is not legal advice.
+                Identifies potential Fair Housing review issues in narrative text. Existing deterministic Fair Housing weights contribute to the Risk Score; a flag is not a finding of discrimination. Verify the source text and context using independent professional judgment.
               </p>
               <div style={{ display: "inline-block", background: levelBg, color: levelColor, padding: "6px 14px", borderRadius: BR, fontWeight: 700, fontSize: 13, marginBottom: 16 }}>
                 {levelLabel}
@@ -1115,6 +1117,7 @@ function ResultView(props) {
                     return (
                       <div key={i} style={{ background: "#fffbeb", border: "1px solid #fde68a", borderRadius: 8, padding: 14, marginBottom: 10 }}>
                         <div style={{ fontStyle: "italic", color: "#78350f", fontSize: 13.5, marginBottom: 6 }}>"{f.quote}"</div>
+                        {f.source && <div style={{ fontSize: 12, marginBottom: 6 }}>Source: {f.source}{f.evidence?.sourcePath ? " · " + f.evidence.sourcePath : ""}</div>}
                         <div style={{ fontWeight: 700, fontSize: 11.5, color: "#92400e", textTransform: "uppercase", marginBottom: 4 }}>{f.category}</div>
                         <div style={{ color: "#5b6b80", fontSize: 13 }}>{f.explanation}</div>
                       </div>
@@ -1188,6 +1191,7 @@ export var API_BASE = "http://localhost:3000/api";
 var VALID_MODES_FROM_URL = ["single", "batch", "history", "connections", "teams", "account", "bulk"];
 
 export default function App() {
+  var policyContextState = useState({}); var policyContext = policyContextState[0], setPolicyContext = policyContextState[1];
   var modeState = useState(function () {
     try {
       var urlMode = new URLSearchParams(window.location.search).get("mode");
@@ -1573,6 +1577,7 @@ export default function App() {
     return (async function () {
       var formData = new FormData();
       formData.append("file", f);
+      formData.append("policyContext", JSON.stringify(mode === "single" ? policyContext : {}));
 
       var enqueueResp = await apiFetch("/analyze", { method: "POST", body: formData });
       var enqueueData = await enqueueResp.json();
@@ -1580,7 +1585,7 @@ export default function App() {
 
       return pollAnalysis(enqueueData.id);
     })();
-  }, [pollAnalysis]);
+  }, [pollAnalysis, policyContext, mode]);
 
   // UAD 3.6 ZIP path — mapping is fast/deterministic (no AI call), but the
   // backend still returns { id, status:'pending' } for a consistent contract,
@@ -1590,6 +1595,7 @@ export default function App() {
     return (async function () {
       var formData = new FormData();
       formData.append("file", f);
+      formData.append("policyContext", JSON.stringify(mode === "single" ? policyContext : {}));
 
       var enqueueResp = await apiFetch("/uad", { method: "POST", body: formData });
       var enqueueData = await enqueueResp.json();
@@ -1597,7 +1603,7 @@ export default function App() {
 
       return pollAnalysis(enqueueData.id);
     })();
-  }, [pollAnalysis]);
+  }, [pollAnalysis, policyContext, mode]);
 
   function isZipFile(f) {
     return /\.zip$/i.test(f.name) || f.type === "application/zip" || f.type === "application/x-zip-compressed" || f.type === "application/x-zip";
@@ -2285,6 +2291,7 @@ export default function App() {
               // better layout. Centered so it doesn't look off-balance sitting
               // inside the wider outer column.
               <div style={{ maxWidth: 900, margin: "0 auto" }}>
+                <PolicyContextForm value={policyContext} onChange={setPolicyContext} />
                 <div style={{ display: "flex", gap: 20, marginBottom: 10, flexWrap: "wrap" }}>
                   <div onDragOver={function (e) { e.preventDefault(); setDragOver(true); }} onDragLeave={function () { setDragOver(false); }} onDrop={onDrop}
                     style={{ flex: "1 1 300px", border: "1.5px dashed " + (dragOver ? colors.brass : colors.line), borderRadius: radius, background: dragOver ? colors.brassSoft : colors.white, minHeight: 280, display: "flex", flexDirection: "column", alignItems: "center", justifyContent: "center", textAlign: "center", cursor: "pointer", boxSizing: "border-box" }}

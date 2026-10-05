@@ -34,18 +34,28 @@
 import fs from 'fs';
 import path from 'path';
 import unzipper from 'unzipper';
+import { pipeline } from 'node:stream/promises';
 
 async function extractDirectory(directory, extractDir) {
+  const root = path.resolve(extractDir);
+  // Validate every entry before writing any archive content.
+  const destinations = new Set();
+  for (const entry of directory.files) {
+    const name = entry.path.replace(/\\/g, '/');
+    const destination = path.resolve(root, name);
+    if (!name || name.includes('\0') || /^[a-z]:/i.test(name) || name.startsWith('/') ||
+        (destination !== root && !destination.startsWith(root + path.sep)) ||
+        (entry.type === 'File' && destination === root)) throw new Error('Unsafe ZIP entry path.');
+    if (entry.type === 'File') {
+      if (destinations.has(destination)) throw new Error('Duplicate ZIP file path.');
+      destinations.add(destination);
+    }
+  }
   for (const entry of directory.files) {
     if (entry.type !== 'File') continue;
-    const destPath = path.join(extractDir, entry.path);
+    const destPath = path.resolve(root, entry.path.replace(/\\/g, '/'));
     fs.mkdirSync(path.dirname(destPath), { recursive: true });
-    await new Promise((resolve, reject) => {
-      entry.stream()
-        .pipe(fs.createWriteStream(destPath))
-        .on('finish', resolve)
-        .on('error', reject);
-    });
+    await pipeline(entry.stream(), fs.createWriteStream(destPath));
   }
 }
 

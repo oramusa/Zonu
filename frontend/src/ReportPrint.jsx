@@ -16,6 +16,7 @@
 // there's no click-to-switch UI here.
 
 import React, { useState, useEffect } from "react";
+import { PolicyReviewPanel } from "./PolicyReview";
 import {
   API_BASE, CompareTable, kv, kvTip, scoreColor, sevColor, recBadge,
   plainLanguageSummary, plainLanguageIcon, computeScore,
@@ -144,6 +145,7 @@ function ReportPrintContent() {
         </div>
       </div>
 
+      <PolicyReviewPanel result={result} print />
       <div style={{ background: headlineBg, border: "1px solid " + headlineBorder, borderRadius: 10, padding: "18px 22px", marginBottom: 22, display: "flex", alignItems: "flex-start", gap: 14 }}>
         <div style={{ fontSize: 26, lineHeight: 1 }}>{plainLanguageIcon(result.recommendation)}</div>
         <div style={{ flex: 1 }}>
@@ -327,7 +329,7 @@ function ReportPrintContent() {
           <div style={section}>
             <h3 style={{ ...sectionTitle, marginBottom: 4 }}>Fair Housing Language Review</h3>
             <p style={{ color: "#94a3b8", fontSize: 12, margin: "0 0 16px" }}>
-              Scans narrative comments and descriptions for language that may raise Fair Housing Act concerns. This is informational only and does not affect the Risk Score. Always use independent professional judgment, this is not legal advice.
+              Identifies potential Fair Housing review issues in narrative text. Existing deterministic Fair Housing weights contribute to the Risk Score; a flag is not a finding of discrimination. Verify the source text and context using independent professional judgment.
             </p>
             <div style={{ display: "inline-block", background: levelBg, color: levelColor, padding: "6px 14px", borderRadius: 6, fontWeight: 700, fontSize: 13, marginBottom: 16 }}>
               {levelLabel}
@@ -343,6 +345,7 @@ function ReportPrintContent() {
                   return (
                     <div key={i} style={{ background: "#fffbeb", border: "1px solid #fde68a", borderRadius: 8, padding: 14, marginBottom: 10 }}>
                       <div style={{ fontStyle: "italic", color: "#78350f", fontSize: 13.5, marginBottom: 6 }}>"{f.quote}"</div>
+                      {f.source && <div style={{ fontSize: 12, marginBottom: 6 }}>Source: {f.source}{f.evidence?.sourcePath ? " · " + f.evidence.sourcePath : ""}</div>}
                       <div style={{ fontWeight: 700, fontSize: 11.5, color: "#92400e", textTransform: "uppercase", marginBottom: 4 }}>{f.category}</div>
                       <div style={{ color: "#5b6b80", fontSize: 13 }}>{f.explanation}</div>
                     </div>

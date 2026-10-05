@@ -36,6 +36,8 @@ import { ingestUadZip } from '../uadIngestion.js';
 import { computeScore, buildBiasAnalysis } from '../scoring.js';
 import { createAnalysisRow, markProcessing, saveResult, markError, getAccountForUser, checkAndConsumeUpload, InsufficientUploadCapacityError } from '../db.js';
 import { asyncHandler } from '../middleware/asyncHandler.js';
+import { normalizePolicyContext } from '../submissionPolicy.js';
+import { attachPolicyReview } from '../policyReview.js';
 
 // Disk storage, not memory — matches routes/bulk.js's reasoning: a 60MB+
 // ZIP shouldn't be buffered in RAM per concurrent upload the way
@@ -47,6 +49,12 @@ uadRouter.use(requireAuth);
 
 uadRouter.post('/uad', upload.single('file'), asyncHandler(async (req, res, next) => {
   if (!req.file) return res.status(400).json({ error: 'No file uploaded.' });
+  let policyContext;
+  try { policyContext = normalizePolicyContext(req.body?.policyContext || {}); }
+  catch (err) {
+    fs.rm(req.file.path, { force: true }, () => {});
+    return res.status(400).json({ error: err.message });
+  }
 
   // Check the actual file signature before spending any work on it —
   // mimetype/extension are client-supplied and trivially spoofable, same
@@ -134,6 +142,7 @@ uadRouter.post('/uad', upload.single('file'), asyncHandler(async (req, res, next
     // Same merge queue.js/bulkPoller.js do for their paths — see
     // buildBiasAnalysis's own comment for why this can't be skipped.
     parsed.biasAnalysis = buildBiasAnalysis(scoreDetail);
+    attachPolicyReview(parsed, policyContext, { ingestionPath: 'uad36-zip', packageFindings: result.packageFindings });
 
     await saveResult(analysisId, {
       resultJson: parsed,

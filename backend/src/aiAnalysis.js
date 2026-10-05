@@ -20,6 +20,7 @@
 
 import Anthropic from '@anthropic-ai/sdk';
 import { config } from './config.js';
+import { createHash } from 'node:crypto';
 
 // Explicit timeout + retry count — without these, the SDK's defaults (up to
 // ~10min timeout, with its own internal retry/backoff) let a single flaky
@@ -128,6 +129,7 @@ export async function analyzeAppraisalPdf(base64Pdf) {
 
   const text = response.content.map((b) => (b.type === 'text' ? b.text : '')).join('');
   const parsed = parseModelJson(text);
+  parsed.extractionAudit = extractionAudit(response, 'request-time configuration');
 
   // Attach real usage data for cost tracking
   if (response.usage) {
@@ -139,6 +141,14 @@ export async function analyzeAppraisalPdf(base64Pdf) {
   }
 
   return parsed;
+}
+
+function extractionAudit(response, configurationBasis) {
+  return { method: 'probabilistic-ai-extraction', model: response.model || null,
+    responseId: response.id || null, responseCreatedAt: new Date().toISOString(),
+    promptVersion: 'legacy1004-extraction-v1', promptSha256: createHash('sha256').update(SYSTEM_PROMPT).digest('hex'),
+    configurationBasis, temperature: 0, maxTokens: 8000, stopReason: response.stop_reason || null,
+    evidenceQuality: 'AI-extracted text and fields require comparison with the original PDF; not verified quotations or measured confidence.' };
 }
 
 
@@ -260,6 +270,7 @@ export async function getBatchResults(batchId) {
         .join('');
       try {
         const data = parseModelJson(text);
+        data.extractionAudit = extractionAudit(entry.result.message, 'retrieval-time configuration; original batch request prompt/configuration not independently recorded');
         // Attach usage for cost tracking (Batch API billed at 50% of real-time)
         const usage = entry.result.message.usage;
         if (usage) {

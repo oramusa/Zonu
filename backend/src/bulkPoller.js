@@ -13,6 +13,7 @@
 import { config } from './config.js';
 import { getBatchStatus, getBatchResults } from './aiAnalysis.js';
 import { computeScore, buildBiasAnalysis } from './scoring.js';
+import { attachPolicyReview } from './policyReview.js';
 import { saveResult, markError } from './db.js';
 import {
   listPendingBatchIds, getBulkJobItemByCustomId,
@@ -46,6 +47,7 @@ async function processBatch(batchId) {
         // biasAnalysis at riskLevel:"none", so without this, bulk-processed
         // reports would never surface real Fair Housing findings at all.
         parsed.biasAnalysis = buildBiasAnalysis(scoreDetail);
+        attachPolicyReview(parsed, {}, { ingestionPath: 'bulk-pdf' });
         await saveResult(item.analysis_id, {
           resultJson: parsed,
           qualityScore: scoreDetail.score,
