@@ -14,7 +14,7 @@
 //   const isDisclaimerRoute = /^\/disclaimer\/?$/.test(window.location.pathname);
 //   {isDisclaimerRoute ? <AiFairHousingDisclaimer /> : ...}
 
-import React from "react";
+
 import { colors, fonts, radius } from "./theme";
 
 function PlaceholderNote(props) {

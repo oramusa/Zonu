@@ -15,7 +15,7 @@
 // promise resolving in real time; this component just renders the
 // accumulating results.
 
-import React from "react";
+
 
 function recFromScore(score) {
   if (score === null || score === undefined) return null;

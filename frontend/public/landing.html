@@ -542,19 +542,14 @@
 </footer>
 
 <script>
-  // If the person already has an active login session (same localStorage key
-  // the app itself uses), swap the signup/start-free CTAs into "Go to Dashboard"
-  // pointing straight at the app — so a logged-in user landing here isn't
-  // funneled back through signup with no obvious way back to where they were.
-  // Also hide the nav's "Sign In" link, since they're already signed in, and
-  // show a "Sign Out" link — same token/API this page already reads, and the
-  // same logout mechanism App.jsx's own Sign Out button uses (revoke
-  // server-side via POST /auth/logout, then clear the local token), so there
-  // isn't a second, divergent logout path to keep in sync with the app's.
-  (function () {
-    var token = null;
-    try { token = localStorage.getItem("appraisal_auth_token"); } catch (e) {}
-    if (!token) return;
+  // Ask the backend about the HttpOnly session; JavaScript never reads or
+  // stores its credential. Both the landing page and app use same-origin /api.
+  (async function () {
+    try { localStorage.removeItem("appraisal_auth_token"); } catch (e) {}
+    try {
+      var session = await fetch("/api/auth/me", { credentials: "include", cache: "no-store" });
+      if (!session.ok) return;
+    } catch (e) { return; }
 
     var ids = ["navSignUp", "heroStartFree", "finalStartFree"];
     ids.forEach(function (id) {
@@ -587,15 +582,14 @@
       signOutEl.style.display = "";
       signOutEl.addEventListener("click", function (e) {
         e.preventDefault();
-        // Same pattern as App.jsx's handleLogout: revoke server-side, but
-        // client-side cleanup (and the reload back to logged-out nav state)
-        // always happens even if the network call fails/times out.
-        fetch("http://localhost:3000/api/auth/logout", {
+        fetch("/api/auth/logout", {
           method: "POST",
-          headers: { "Authorization": "Bearer " + token },
-        }).catch(function () {}).finally(function () {
-          try { localStorage.removeItem("appraisal_auth_token"); } catch (err) {}
+          credentials: "include",
+        }).then(function (response) {
+          if (!response.ok && response.status !== 401) throw new Error("Sign out failed.");
           window.location.reload();
+        }).catch(function () {
+          window.alert("Unable to sign out. Check your connection and try again.");
         });
       });
     }
