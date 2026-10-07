@@ -11,7 +11,7 @@ export async function createUser({ email, passwordHash, orgName, termsAccepted }
   const { rows } = await pool.query(
     `INSERT INTO users (email, password_hash, org_name, terms_accepted_at)
      VALUES ($1, $2, $3, ${termsAccepted ? 'now()' : 'NULL'})
-     RETURNING id, email, org_name, role, created_at, terms_accepted_at`,
+     RETURNING id, email, org_name, role, created_at, terms_accepted_at, auth_version`,
     [email.toLowerCase().trim(), passwordHash, orgName || null]
   );
   return rows[0];
@@ -24,7 +24,7 @@ export async function findUserByEmail(email) {
 
 export async function findUserById(id) {
   const { rows } = await pool.query(
-    `SELECT id, email, org_name, role, created_at FROM users WHERE id = $1`,
+    `SELECT id, email, org_name, role, created_at, auth_version FROM users WHERE id = $1`,
     [id]
   );
   return rows[0] || null;
@@ -77,7 +77,42 @@ export async function invalidateOtherPasswordResets(userId) {
 }
 
 export async function updateUserPassword(userId, passwordHash) {
-  await pool.query(`UPDATE users SET password_hash = $1 WHERE id = $2`, [passwordHash, userId]);
+  await pool.query(`UPDATE users SET password_hash = $1, auth_version = auth_version + 1 WHERE id = $2`, [passwordHash, userId]);
+}
+
+// Lock the user first to serialize resets for the same account. Recheck the
+// one-time token inside the transaction, then change the password, revoke all
+// sessions and consume outstanding links together. No partial reset on failure.
+export async function resetPasswordWithToken(tokenHash, passwordHash) {
+  const client = await pool.connect();
+  try {
+    await client.query('BEGIN');
+    const { rows: users } = await client.query(
+      `SELECT u.id FROM users u JOIN password_resets r ON r.user_id = u.id
+       WHERE r.token_hash = $1 FOR UPDATE OF u`, [tokenHash]
+    );
+    if (!users.length) { await client.query('ROLLBACK'); return false; }
+    const userId = users[0].id;
+    const { rows: resets } = await client.query(
+      `SELECT id FROM password_resets WHERE token_hash = $1
+       AND used_at IS NULL AND expires_at > now() FOR UPDATE`, [tokenHash]
+    );
+    if (!resets.length) { await client.query('ROLLBACK'); return false; }
+    await client.query(
+      `UPDATE users SET password_hash = $1, auth_version = auth_version + 1 WHERE id = $2`,
+      [passwordHash, userId]
+    );
+    await client.query(
+      `UPDATE password_resets SET used_at = now() WHERE user_id = $1 AND used_at IS NULL`, [userId]
+    );
+    await client.query('COMMIT');
+    return true;
+  } catch (err) {
+    await client.query('ROLLBACK');
+    throw err;
+  } finally {
+    client.release();
+  }
 }
 
 export async function createAnalysisRow({ userId, fileName }) {

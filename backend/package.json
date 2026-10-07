@@ -7,7 +7,8 @@
     "worker": "node src/queue.js",
     "dev": "node --watch src/server.js",
     "bulk-poller": "node --watch src/bulkPoller.js",
-    "test": "node --test"
+    "test": "node --test",
+    "test:auth-browser": "node validation/authBrowserSmoke.mjs"
   },
   "dependencies": {
     "@anthropic-ai/sdk": "^0.30.0",
@@ -25,5 +26,8 @@
     "puppeteer": "^24.43.1",
     "stripe": "^22.3.2",
     "unzipper": "^0.12.5"
+  },
+  "devDependencies": {
+    "@electric-sql/pglite": "0.5.8"
   }
 }

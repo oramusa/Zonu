@@ -1180,7 +1180,13 @@ function PaginationBar(props) {
   );
 }
 
-export var API_BASE = "http://localhost:3000/api";
+export var API_BASE = "/api";
+
+function clearAuthQueryParams() {
+  var url = new URL(window.location.href);
+  ["signin", "signup", "plan"].forEach(function (name) { url.searchParams.delete(name); });
+  window.history.replaceState(null, "", url.pathname + url.search + url.hash);
+}
 
 // Landing page pricing cards send an already-logged-in visitor straight to
 // the Account tab (?mode=account) instead of the signup modal — see the
@@ -1197,7 +1203,10 @@ export default function App() {
   });
   var mode = modeState[0], setMode = modeState[1];
   var resetTokenFromUrlState = useState(function () {
-    try { return new URLSearchParams(window.location.search).get("token") || null; } catch (e) { return null; }
+    try {
+      return new URLSearchParams(window.location.hash.slice(1)).get("token")
+        || new URLSearchParams(window.location.search).get("token") || null;
+    } catch (e) { return null; }
   });
   var resetTokenFromUrl = resetTokenFromUrlState[0];
   var authViewState = useState(function () {
@@ -1230,23 +1239,11 @@ export default function App() {
   var forgotEmailState = useState(""); var forgotEmail = forgotEmailState[0], setForgotEmail = forgotEmailState[1];
   var resetPasswordFormState = useState({ password: "", confirmPassword: "" }); var resetPasswordForm = resetPasswordFormState[0], setResetPasswordForm = resetPasswordFormState[1];
   var authMessageState = useState(null); var authMessage = authMessageState[0], setAuthMessage = authMessageState[1];
-  var devResetLinkState = useState(null); var devResetLink = devResetLinkState[0], setDevResetLink = devResetLinkState[1];
   var fakeUserState = useState(null); var fakeUser = fakeUserState[0], setFakeUser = fakeUserState[1];
   // Plan-gating only (e.g. hiding Bulk Upload for Individual accounts below)
   // — not a general account-data store. AccountTab.jsx still fetches its
   // own copy independently for the Account tab's full display.
   var currentAccountState = useState(null); var currentAccount = currentAccountState[0], setCurrentAccount = currentAccountState[1];
-  var authTokenState = useState(function () {
-    try { return localStorage.getItem("appraisal_auth_token") || null; } catch (e) { return null; }
-  });
-  var authToken = authTokenState[0], setAuthTokenRaw = authTokenState[1];
-  function setAuthToken(token) {
-    setAuthTokenRaw(token);
-    try {
-      if (token) localStorage.setItem("appraisal_auth_token", token);
-      else localStorage.removeItem("appraisal_auth_token");
-    } catch (e) {}
-  }
   var authErrorState = useState(null); var authError = authErrorState[0], setAuthError = authErrorState[1];
   var authSubmittingState = useState(false); var authSubmitting = authSubmittingState[0], setAuthSubmitting = authSubmittingState[1];
   var showAuthPasswordState = useState(false); var showAuthPassword = showAuthPasswordState[0], setShowAuthPassword = showAuthPasswordState[1];
@@ -1311,15 +1308,14 @@ export default function App() {
   var networkContactsState = useState([]); var networkContacts = networkContactsState[0], setNetworkContacts = networkContactsState[1];
   var networkLoadedState = useState(false); var networkLoaded = networkLoadedState[0], setNetworkLoaded = networkLoadedState[1];
 
-  function apiFetch(path, options) {
+  var apiFetch = useCallback(function (path, options) {
     options = options || {};
     var headers = Object.assign({}, options.headers || {});
-    if (authToken) headers["Authorization"] = "Bearer " + authToken;
     if (options.body && !(options.body instanceof FormData) && !headers["Content-Type"]) {
       headers["Content-Type"] = "application/json";
     }
-    return fetch(API_BASE + path, Object.assign({}, options, { headers: headers }));
-  }
+    return fetch(API_BASE + path, Object.assign({}, options, { headers: headers, credentials: "include" }));
+  }, []);
 
   // Loads the current user's plan once they're signed in — used for
   // plan-gated UI (e.g. hiding Bulk Upload for Individual accounts below).
@@ -1334,46 +1330,56 @@ export default function App() {
         if (resp.ok) setCurrentAccount(data);
       } catch (e) { /* silent — plan-gating just won't apply if this fails */ }
     })();
-  }, [fakeUser]);
+  }, [fakeUser, apiFetch, setCurrentAccount]);
 
-  // Revokes the token server-side (see POST /auth/logout, backend/src/routes/auth.js)
-  // so it's rejected immediately rather than staying valid until its 7-day expiry.
-  // Client-side cleanup always runs even if the backend call fails/times out —
-  // a user must be able to sign out locally regardless of network state.
+  // The server clears the HttpOnly cookie and revokes the session token.
   async function handleLogout() {
     try {
-      await apiFetch("/auth/logout", { method: "POST" });
-    } catch (err) {
-      console.error("Logout request failed:", err);
-    } finally {
-      setFakeUser(null);
-      setAuthToken(null);
-      setMode("single");
-      setResult(null);
-      setFile(null);
-      setError(null);
-      setBatchFiles([]);
-      setSelectedBatchId(null);
-      setHistoryEntries([]);
-      setSharedEntries([]);
-      setHistoryLoaded(false);
-      setSelectedHistoryId(null);
-      setNetworkContacts([]);
-      setNetworkLoaded(false);
+      var response = await apiFetch("/auth/logout", { method: "POST" });
+      if (!response.ok && response.status !== 401) throw new Error("Sign out failed. Please try again.");
+    } catch {
+      setError("Unable to sign out. Check your connection and try again.");
+      return;
     }
+    setFakeUser(null);
+    setMode("single");
+    setResult(null);
+    setFile(null);
+    setError(null);
+    setBatchFiles([]);
+    setSelectedBatchId(null);
+    setHistoryEntries([]);
+    setSharedEntries([]);
+    setHistoryLoaded(false);
+    setSelectedHistoryId(null);
+    setNetworkContacts([]);
+    setNetworkLoaded(false);
   }
 
-  var meCheckedState = useState(false);
-  var meChecked = meCheckedState[0], setMeChecked = meCheckedState[1];
-  if (!meChecked && authToken) {
-    setMeChecked(true);
+  useEffect(function () {
+    var active = true;
+    // Remove credentials left behind by the previous localStorage flow.
+    try { localStorage.removeItem("appraisal_auth_token"); } catch (e) {}
+    if (resetTokenFromUrl) {
+      var cleanUrl = new URL(window.location.href);
+      cleanUrl.searchParams.delete("token");
+      cleanUrl.hash = "";
+      window.history.replaceState(null, "", cleanUrl.pathname + cleanUrl.search);
+    }
     apiFetch("/auth/me").then(function (r) {
       return r.json().then(function (data) { return { ok: r.ok, data: data }; });
     }).then(function (result2) {
-      if (result2.ok) setFakeUser(result2.data.user);
-      else setAuthToken(null);
+      if (!active) return;
+      if (result2.ok) {
+        setFakeUser(result2.data.user);
+        if (!resetTokenFromUrl) {
+          clearAuthQueryParams();
+          setAuthView(null);
+        }
+      }
     }).catch(function () {});
-  }
+    return function () { active = false; };
+  }, [apiFetch, resetTokenFromUrl, setFakeUser, setAuthView]);
 
   function mapBackendRow(row) {
     var result2 = row.result_json || {};
@@ -1402,7 +1408,7 @@ export default function App() {
         setHistoryEntries(rows.map(mapBackendRow));
       } catch (e) { setHistoryError(e.message || "Could not load history."); }
     })();
-  }, [authToken]);
+  }, [apiFetch]);
 
   var loadShared = useCallback(function () {
     return (async function () {
@@ -1413,7 +1419,7 @@ export default function App() {
         setSharedEntries(rows.map(mapBackendRow));
       } catch (e) {}
     })();
-  }, [authToken]);
+  }, [apiFetch]);
 
   var toggleFavorite = useCallback(function (entry) {
     return (async function () {
@@ -1434,7 +1440,7 @@ export default function App() {
         setHistoryError(describeFetchError(e, resp));
       }
     })();
-  }, [authToken]);
+  }, [apiFetch]);
 
   var deleteFromHistory = useCallback(function (entry) {
     return (async function () {
@@ -1446,7 +1452,7 @@ export default function App() {
         setSelectedHistoryId(null);
       } catch (e) { setHistoryError(e.message || "Could not delete."); }
     })();
-  }, [authToken]);
+  }, [apiFetch]);
 
   var loadRecipients = useCallback(function (analysisId) {
     return (async function () {
@@ -1460,7 +1466,7 @@ export default function App() {
       } catch (e) { setRecipientError(e.message || "Could not load recipients."); }
       finally { setRecipientsLoading(false); }
     })();
-  }, [authToken]);
+  }, [apiFetch]);
 
   // Loads team + external contacts once, the first time the Manage Access
   // modal is opened, so the email field can autosuggest from people the
@@ -1476,7 +1482,7 @@ export default function App() {
         setNetworkContacts(team.concat(contacts));
       } catch (e) { /* silently ignore — autosuggest is a nice-to-have, not critical */ }
     })();
-  }, [authToken]);
+  }, [apiFetch]);
 
   useEffect(function () {
     if (requestTarget && !networkLoaded) {
@@ -1499,7 +1505,7 @@ export default function App() {
         loadRecipients(analysisId);
       } catch (e) { setRecipientError(e.message || "Could not add recipient."); }
     })();
-  }, [authToken, loadRecipients]);
+  }, [apiFetch, loadRecipients]);
 
   var removeRecipient = useCallback(function (analysisId, email) {
     return (async function () {
@@ -1511,7 +1517,7 @@ export default function App() {
         loadRecipients(analysisId);
       } catch (e) { setRecipientError(e.message || "Could not remove recipient."); }
     })();
-  }, [authToken, loadRecipients]);
+  }, [apiFetch, loadRecipients]);
 
   // Shared by both ingestion paths (PDF -> /analyze, UAD 3.6 ZIP -> /uad) —
   // both endpoints return the identical { id, status } shape and are
@@ -1550,7 +1556,7 @@ export default function App() {
       openHistory();
       throw new Error("Analysis is taking longer than expected — switching to History where your result will appear automatically when ready.");
     })();
-  }, [authToken]);
+  }, [apiFetch]);
 
   // Shared by analyzeOne/analyzeUadZip below — the backend's 402 response
   // ({error: 'insufficient_upload_capacity', message, creditPackUrl}) needs
@@ -1906,11 +1912,6 @@ export default function App() {
               </div>
             ) : null}
             {authMessage ? <div style={{ background: "rgba(22,163,74,0.08)", border: "1px solid rgba(22,163,74,0.35)", borderRadius: 3, padding: "9px 12px", fontSize: 12.5, color: "#16A34A", marginBottom: 16 }}>{authMessage}</div> : null}
-            {devResetLink ? (
-              <div style={{ background: "#fffbeb", border: "1px solid #fde68a", borderRadius: 3, padding: "9px 12px", fontSize: 11.5, color: "#92400e", marginBottom: 16, wordBreak: "break-all" }}>
-                <strong>Dev mode</strong> — no email provider configured yet, so here's the reset link directly: <a href={devResetLink} style={{ color: "#92400e" }}>{devResetLink}</a>
-              </div>
-            ) : null}
 
             {authView === "forgot" ? (
               <div>
@@ -1922,9 +1923,10 @@ export default function App() {
                 </div>
                 <button onClick={function () {
                   if (!forgotEmail) return;
-                  setAuthError(null); setAuthMessage(null); setDevResetLink(null);
+                  setAuthError(null); setAuthMessage(null);
                   var gotResponse = null;
                   fetch(API_BASE + "/auth/forgot-password", {
+                    credentials: "include",
                     method: "POST",
                     headers: { "Content-Type": "application/json" },
                     body: JSON.stringify({ email: forgotEmail })
@@ -1932,14 +1934,13 @@ export default function App() {
                     .then(function (resultForgot) {
                       if (!resultForgot.ok) { setAuthError(resultForgot.data.error || "Something went wrong."); return; }
                       setAuthMessage(resultForgot.data.message);
-                      if (resultForgot.data.devResetLink) setDevResetLink(resultForgot.data.devResetLink);
                     })
                     .catch(function (err) { setAuthError(describeFetchError(err, gotResponse)); });
                 }} style={{ width: "100%", padding: "12px 16px", borderRadius: 3, border: "none", background: "#0F1B2E", color: "#F7F9FC", fontWeight: 700, fontSize: 14, fontFamily: "'IBM Plex Mono',monospace", letterSpacing: "0.01em", cursor: "pointer", marginBottom: 12 }}>
                   Send Reset Link
                 </button>
                 <div style={{ textAlign: "center", fontSize: 13, color: "#5b6b80" }}>
-                  <button onClick={function () { setAuthView("signin"); setAuthError(null); setAuthMessage(null); setDevResetLink(null); }} style={{ background: "none", border: "none", color: "#0D9488", fontWeight: 600, cursor: "pointer", padding: 0 }}>Back to Sign In</button>
+                  <button onClick={function () { setAuthView("signin"); setAuthError(null); setAuthMessage(null); }} style={{ background: "none", border: "none", color: "#0D9488", fontWeight: 600, cursor: "pointer", padding: 0 }}>Back to Sign In</button>
                 </div>
               </div>
             ) : authView === "reset" ? (
@@ -1961,12 +1962,14 @@ export default function App() {
                   setAuthError(null); setAuthMessage(null);
                   var gotResponse = null;
                   fetch(API_BASE + "/auth/reset-password", {
+                    credentials: "include",
                     method: "POST",
                     headers: { "Content-Type": "application/json" },
                     body: JSON.stringify({ token: resetTokenFromUrl, newPassword: resetPasswordForm.password })
                   }).then(function (r) { gotResponse = r; return r.json().then(function (data) { return { ok: r.ok, data: data }; }); })
                     .then(function (resultReset) {
                       if (!resultReset.ok) { setAuthError(resultReset.data.error || "Something went wrong."); return; }
+                      setFakeUser(null);
                       setResetPasswordForm({ password: "", confirmPassword: "" });
                       setAuthView("signin");
                       setAuthMessage(resultReset.data.message);
@@ -2047,13 +2050,14 @@ export default function App() {
                 : { email: authForm.email, password: authForm.password, orgName: authForm.orgName, plan: authForm.plan, termsAccepted: authForm.termsAccepted };
               var gotResponse = null;
               fetch(API_BASE + path, {
+                credentials: "include",
                 method: "POST",
                 headers: { "Content-Type": "application/json" },
                 body: JSON.stringify(body)
               }).then(function (r) { gotResponse = r; return r.json().then(function (data) { return { ok: r.ok, data: data }; }); })
                 .then(function (resultAuth) {
                   if (!resultAuth.ok) { setAuthError(resultAuth.data.error || "Something went wrong."); return; }
-                  setAuthToken(resultAuth.data.token);
+                  clearAuthQueryParams();
                   setFakeUser(resultAuth.data.user);
                   if (resultAuth.data.requestedEnterprise) {
                     setEnterpriseConfirmed(true);

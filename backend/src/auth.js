@@ -1,13 +1,14 @@
 /* ============================================================================
  * Email + password auth using bcrypt (hashing) + JWT (stateless session tokens).
- * Frontend stores the JWT (e.g. in memory or an httpOnly cookie set by this
- * server) and sends it as: Authorization: Bearer <token>
+ * Browser sessions use an HttpOnly cookie. Bearer tokens remain supported
+ * for non-browser API clients and undergo the same revocation/version checks.
  * ============================================================================ */
 import bcrypt from 'bcrypt';
 import jwt from 'jsonwebtoken';
 import crypto from 'crypto';
 import { config } from './config.js';
 import { findUserById, isTokenRevoked } from './db.js';
+import { readSessionCookie } from './sessionCookie.js';
 
 export async function hashPassword(plain) {
   return bcrypt.hash(plain, config.bcryptRounds);
@@ -34,7 +35,7 @@ export function hashResetToken(token) {
 
 export function signToken(user) {
   return jwt.sign(
-    { sub: user.id, email: user.email, role: user.role, jti: crypto.randomUUID() },
+    { sub: user.id, email: user.email, role: user.role, jti: crypto.randomUUID(), authVersion: user.auth_version ?? 0 },
     config.jwtSecret,
     { expiresIn: config.jwtExpiresIn }
   );
@@ -62,20 +63,24 @@ export function verifyPrintToken(token) {
   return payload;
 }
 
-// Express middleware: requires a valid Bearer token, populates req.user.
+// Express middleware: requires a valid session cookie or Bearer token.
 // Apply this to any route that needs a logged-in user (analyze, history, etc).
 export async function requireAuth(req, res, next) {
   try {
     const header = req.headers.authorization || '';
-    const token = header.startsWith('Bearer ') ? header.slice(7) : null;
-    if (!token) return res.status(401).json({ error: 'Missing or invalid Authorization header' });
+    const token = readSessionCookie(req) || (header.startsWith('Bearer ') ? header.slice(7) : null);
+    if (!token) return res.status(401).json({ error: 'Please log in.' });
 
     const payload = verifyToken(token);
+    if (payload.purpose || !payload.sub) return res.status(401).json({ error: 'Invalid session token.' });
     if (payload.jti && (await isTokenRevoked(payload.jti))) {
       return res.status(401).json({ error: 'This session has been revoked. Please log in again.' });
     }
     const user = await findUserById(payload.sub);
     if (!user) return res.status(401).json({ error: 'User no longer exists' });
+    if ((payload.authVersion ?? 0) !== user.auth_version) {
+      return res.status(401).json({ error: 'Your password has changed. Please log in again.' });
+    }
 
     req.user = user; // { id, email, org_name, role, created_at }
     req.tokenPayload = payload; // raw JWT claims (jti, exp, sub) — for logout/revocation

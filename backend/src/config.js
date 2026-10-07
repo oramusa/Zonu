@@ -15,13 +15,13 @@ export const config = {
   jwtSecret: process.env.JWT_SECRET, // REQUIRED in production — generate with `openssl rand -hex 32`
   jwtExpiresIn: process.env.JWT_EXPIRES_IN || '7d',
   bcryptRounds: 12,
-  // Gates dev-only conveniences (e.g. returning password-reset links directly
-  // in the API response instead of only emailing them). MUST be 'production'
-  // in any real deployment — set NODE_ENV=production in your environment.
+  // Production cookies require HTTPS.
   isProduction: process.env.NODE_ENV === 'production',
   // Where the frontend is served, used to build links sent in emails (e.g.
   // password reset). Update this to your real frontend origin before deploy.
   frontendUrl: process.env.FRONTEND_URL || 'http://localhost:5173',
+  resendApiKey: process.env.RESEND_API_KEY,
+  authEmailFrom: process.env.AUTH_EMAIL_FROM,
   // Individual plan usage-based billing (see routes/billing.js). REQUIRED
   // once that router is actually used — no default/fallback, same as
   // jwtSecret above, since a missing secret key must fail loudly, not
