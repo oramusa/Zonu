@@ -183,22 +183,6 @@ export async function listByBiasRiskLevel(riskLevel, { userId, limit = 200 } = {
   return rows;
 }
 
-export async function listSharedHistory({ search } = {}) {
-  if (search) {
-    const { rows } = await pool.query(
-      `SELECT * FROM analyses WHERE shared = true
-       AND (file_name ILIKE $1 OR result_json::text ILIKE $1)
-       ORDER BY created_at DESC LIMIT 200`,
-      [`%${search}%`]
-    );
-    return rows;
-  }
-  const { rows } = await pool.query(
-    `SELECT * FROM analyses WHERE shared = true ORDER BY created_at DESC LIMIT 200`
-  );
-  return rows;
-}
-
 export async function setShared(id, userId, shared) {
   await pool.query(
     `UPDATE analyses SET shared = $3 WHERE id = $1 AND user_id = $2`,
@@ -256,13 +240,14 @@ export async function listRecipients(analysisId, ownerUserId) {
 }
 
 // List every report that has been shared TO this user's email (their "Shared With Me" view).
-export async function listReceivedShares(recipientEmail) {
+export async function listReceivedShares(recipientEmail, { search = null } = {}) {
   const { rows } = await pool.query(
     `SELECT a.* FROM analyses a
      JOIN analysis_recipients r ON r.analysis_id = a.id
      WHERE r.recipient_email = $1
+       AND ($2::text IS NULL OR a.file_name ILIKE $2 OR a.result_json::text ILIKE $2)
      ORDER BY a.created_at DESC LIMIT 200`,
-    [recipientEmail.toLowerCase().trim()]
+    [recipientEmail.toLowerCase().trim(), search ? `%${search}%` : null]
   );
   return rows;
 }

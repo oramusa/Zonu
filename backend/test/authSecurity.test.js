@@ -9,7 +9,8 @@ import { pool, resetPasswordWithToken } from '../src/db.js';
 import { config } from '../src/config.js';
 import { hashPassword, verifyPassword, generateResetToken, hashResetToken, signToken, signPrintToken } from '../src/auth.js';
 import { authRouter } from '../src/routes/auth.js';
-import { authLimiter, passwordResetLimiter } from '../src/middleware/rateLimit.js';
+import { historyRouter } from '../src/routes/history.js';
+import { authLimiter, signupLimiter, passwordResetLimiter } from '../src/middleware/rateLimit.js';
 import { requireTrustedOrigin, readSessionCookie } from '../src/sessionCookie.js';
 import { sendPasswordResetEmail } from '../src/authEmail.js';
 
@@ -49,6 +50,7 @@ before(async () => {
   app.use('/api', requireTrustedOrigin);
   app.use(express.json());
   app.use('/api', authRouter);
+  app.use('/api', historyRouter);
   app.use((err, req, res, next) => res.status(500).json({ error: 'Test request failed.' }));
   server = await new Promise(resolve => { const s = app.listen(0, '127.0.0.1', () => resolve(s)); });
   base = `http://127.0.0.1:${server.address().port}/api`;
@@ -61,6 +63,7 @@ beforeEach(async t => {
     resendApiKey: 'synthetic-mail-key', authEmailFrom: 'AppraisalIQ <auth@example.test>',
   });
   authLimiter.resetKey('127.0.0.1');
+  signupLimiter.resetKey('127.0.0.1');
   passwordResetLimiter.resetKey('127.0.0.1');
   await db.exec('TRUNCATE users CASCADE');
   deliveries = [];
@@ -276,4 +279,42 @@ test('existing database migration is idempotent and preserves password hashes', 
   const stored = (await db.query('SELECT * FROM users')).rows[0];
   assert.equal(stored.auth_version, 0);
   assert.equal(stored.password_hash, user.password_hash);
+});
+
+
+test('login rejects malformed credentials without server errors', async () => {
+  await createUser();
+  for (const body of [{ email: {}, password }, { email: 'appraiser@example.test', password: {} }, { email: 'appraiser@example.test', password: 'a'.repeat(73) }]) {
+    assert.equal((await request('/auth/login', { method: 'POST', body })).response.status, 400);
+  }
+});
+
+test('successful signups consume the registration rate limit', async () => {
+  for (let i = 0; i < 10; i++) {
+    const result = await request('/auth/signup', { method: 'POST', body: { email: `signup${i}@example.test`, password, termsAccepted: true } });
+    assert.equal(result.response.status, 201);
+  }
+  const blocked = await request('/auth/signup', { method: 'POST', body: { email: 'blocked@example.test', password, termsAccepted: true } });
+  assert.equal(blocked.response.status, 429);
+  assert.equal((await db.query("SELECT count(*)::int AS count FROM users")).rows[0].count, 10);
+});
+
+
+test('both shared-history endpoints respect named recipients, search and revocation', async () => {
+  const owner = await createUser('owner@example.test');
+  const recipient = await createUser('recipient@example.test');
+  const outsider = await createUser('outsider@example.test');
+  const report = (await db.query("INSERT INTO analyses (user_id,file_name,shared) VALUES ($1,'private-report.pdf',true) RETURNING id", [owner.id])).rows[0];
+  await db.query('INSERT INTO analysis_recipients (analysis_id,recipient_email,added_by) VALUES ($1,$2,$3)', [report.id, recipient.email, owner.id]);
+  for (const path of ['/history/shared', '/history/shared-with-me']) {
+    const allowed = await request(path, { bearer: signToken(recipient) });
+    assert.equal(allowed.response.status, 200);
+    assert.deepEqual(allowed.data.map(row => row.id), [report.id]);
+    const denied = await request(path, { bearer: signToken(outsider) });
+    assert.deepEqual(denied.data, []);
+  }
+  assert.deepEqual((await request('/history/shared?search=unmatched', { bearer: signToken(recipient) })).data, []);
+  assert.equal((await request('/history/shared?search=private', { bearer: signToken(recipient) })).data.length, 1);
+  await db.query('DELETE FROM analysis_recipients WHERE analysis_id=$1', [report.id]);
+  assert.deepEqual((await request('/history/shared', { bearer: signToken(recipient) })).data, []);
 });

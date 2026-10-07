@@ -1,3 +1,6 @@
+import { FIELD_GROUPS, FIELD_TOOLTIPS, parseDollar, parseSqft, recFromScore, diffLevel, buildSubjectValues, getAllFields, computeCompScore, scoreColor, sevColor, normalizeFlagSeverity, flagDisplayTitle, flagDisplayMessage, recBadge, computeScore, plainLanguageSummary, plainLanguageIcon } from "./reportHelpers";
+import FieldLabel from "./FieldLabel";
+import { kv, kvTip } from "./reportCells";
 import React, { useState, useCallback, useEffect } from "react";
 import ConnectionsTab from "./ConnectionsTab";
 import TeamsTab from "./TeamsTab";
@@ -5,141 +8,8 @@ import AccountTab from "./AccountTab";
 import BulkUploadTab from "./BulkUploadTab";
 import BatchResultsPanel from "./BatchResultsPanel";
 import CapacityModal from "./CapacityModal";
-import { colors, fonts, radius, pageBg, card, label as themeLabel, input as themeInput, btnPrimary, btnGhost, eyebrow, headingMono } from "./theme";
+import { colors, fonts, radius, pageBg, btnPrimary, btnGhost, headingMono } from "./theme";
 
-// ============================================================================
-// ⚠️  FALLBACK-ONLY SCORING LOGIC — backend/src/scoring.js is the ONLY
-// authoritative source now. FIXED 2026-07-15.
-// ============================================================================
-// FIELD_GROUPS, buildSubjectValues, computeCompScore, and diffLevel below
-// used to be the PRIMARY logic driving Compare Homes' highlighting and the
-// headline text — an independent reimplementation that drifted from the
-// backend's real scoring.js twice (missing thresholds, missing the interior/
-// exterior condition/quality split, no Fair Housing integration at all in
-// its own score, and a completely different — unweighted — aggregation
-// formula from backend's weighted one). The frontend was ALSO discarding
-// the backend's real, already-computed _scoreDetail (persisted in
-// result_json by queue.js/routes/uad.js/bulkPoller.js before saveResult)
-// and overwriting it with this local recomputation immediately after every
-// fetch — meaning the headline could show "approve" while the backend's
-// actual saved recommendation was "review" (Fair Housing floor logic that
-// only exists in scoring.js). That overwrite is gone: CompareTable and
-// plainLanguageSummary() now read result._scoreDetail as the backend sent
-// it (including the new subjectValues field, added so the frontend doesn't
-// need its own buildSubjectValues() just to know what to show in the
-// Subject column).
-//
-// This code is kept as a FALLBACK ONLY, for the edge case of a result
-// missing _scoreDetail entirely (e.g. a row saved before this pattern
-// existed) — every fresh result from any ingestion path already has the
-// real backend _scoreDetail, so this should rarely if ever run. It is NOT
-// kept in sync with scoring.js's real thresholds/weights/Fair Housing logic
-// and should not be treated as correct if it ever does run — if you find
-// yourself debugging a wrong score and the fallback is why, the actual fix
-// is to make sure _scoreDetail reaches the frontend, not to update this
-// copy.
-// ============================================================================
-var FIELD_GROUPS = [
-  { group: "Transaction Info", fields: [
-    { key: "salePrice", label: "Sale Price" },
-    { key: "dataSource", label: "Data Source(s)" },
-    { key: "verificationSource", label: "Verification Source(s)" },
-    { key: "saleOrFinancingConcessions", label: "Sale/Financing Concessions" },
-    { key: "dateOfSale", label: "Date of Sale" },
-    { key: "timeAdjustment", label: "Time Adjustment" }
-  ] },
-  { group: "Location & Site", fields: [
-    { key: "location", label: "Location" },
-    { key: "leasehold", label: "Leasehold" },
-    { key: "feeSimple", label: "Fee Simple" },
-    { key: "site", label: "Site" },
-    { key: "view", label: "View" },
-    { key: "designStyle", label: "Design (Style)" },
-    // Matches backend/src/scoring.js's FIELD_GROUPS exactly (as of
-    // 2026-07-15 — see the "FALLBACK-ONLY SCORING LOGIC" comment above).
-    // UAD 3.6 splits the legacy single quality/condition rating into
-    // separate interior/exterior ratings; the legacy single fields are no
-    // longer a real row here, matching backend, so per-field flag lookups
-    // by key actually find a match.
-    { key: "interiorQuality", label: "Interior Quality" },
-    { key: "exteriorQuality", label: "Exterior Quality" },
-    { key: "interiorCondition", label: "Interior Condition" },
-    { key: "exteriorCondition", label: "Exterior Condition" },
-    // Added 2026-07-27 to match backend/src/scoring.js's FIELD_GROUPS —
-    // actualAge was real, extracted data (aiAnalysis.js) sitting unused
-    // (never scored, never displayed) until this change.
-    { key: "actualAge", label: "Actual Age (yrs)" }
-  ] },
-  { group: "Above Grade", fields: [
-    { key: "roomCountTotal", label: "Room Count (Total)" },
-    { key: "aboveGradeBedrooms", label: "Bedrooms" },
-    { key: "aboveGradeBaths", label: "Bathrooms" },
-    { key: "grossLivingArea", label: "Gross Liv. Area (sq ft)" }
-  ] },
-  { group: "Below Grade & Features", fields: [
-    { key: "basementFinished", label: "Basement & Finished" },
-    { key: "roomsBelowGrade", label: "Rooms Below Grade" },
-    { key: "functionalUtility", label: "Functional Utility" },
-    { key: "heatingCooling", label: "Heating/Cooling" },
-    { key: "energyEfficientItems", label: "Energy Efficient Items" },
-    { key: "garageCarport", label: "Garage/Carport" },
-    { key: "porchPatioDeck", label: "Porch/Patio/Deck" },
-    { key: "fireplace", label: "Fireplace" },
-    { key: "otherFeatures", label: "Other" }
-  ] },
-  { group: "Value & Adjustments", fields: [
-    { key: "pricePerSqft", label: "Price per Sq Ft" },
-    { key: "netAdjustment", label: "Net Adjustment ($)" },
-    { key: "netAdjustmentPct", label: "Net Adjustment (%)" },
-    { key: "grossAdjustmentPct", label: "Gross Adjustment (%)" },
-    { key: "adjustedValue", label: "Adjusted Sale Price" },
-    { key: "dataSourceValue", label: "Data Source(s)" },
-    { key: "effectiveDateSource", label: "Effective Date of Data Source(s)" }
-  ] }
-];
-
-var FIELD_TOOLTIPS = {
-  salePrice: "The price the comparable home actually sold for.",
-  dataSource: "Where this information came from (e.g. MLS listing, tax records).",
-  verificationSource: "How the sale details were confirmed as accurate.",
-  saleOrFinancingConcessions: "Any discounts, credits, or special financing the seller gave the buyer.",
-  dateOfSale: "When the comparable home's sale closed.",
-  timeAdjustment: "A price adjustment to account for how much the market has changed since that sale.",
-  location: "How similar the comparable's neighborhood/location is to the subject property's.",
-  leasehold: "Whether the buyer only owns the right to use the land for a set time (rare).",
-  feeSimple: "Whether the buyer fully owns the property and land outright (the common case).",
-  site: "The lot/land size.",
-  view: "What can be seen from the property (e.g. street, water, mountains).",
-  designStyle: "The architectural style and structure type of the home.",
-  interiorQuality: "How well-built the home's interior is, rated on a quality scale.",
-  exteriorQuality: "How well-built the home's exterior is, rated on a quality scale.",
-  interiorCondition: "The home's interior physical condition (e.g. updated, needs repair).",
-  exteriorCondition: "The home's exterior physical condition (e.g. updated, needs repair).",
-  actualAge: "How many years old the home actually is, based on its construction date.",
-  roomCountTotal: "Total number of rooms above ground level.",
-  aboveGradeBedrooms: "Number of bedrooms above ground level.",
-  aboveGradeBaths: "Number of bathrooms above ground level.",
-  grossLivingArea: "Total finished square footage of the home, not counting the basement.",
-  basementFinished: "Basement size and how much of it is finished living space.",
-  roomsBelowGrade: "Rooms located in the basement.",
-  functionalUtility: "How practical and usable the home's layout is.",
-  heatingCooling: "The type of heating and air conditioning systems.",
-  energyEfficientItems: "Energy-saving features like insulation or efficient appliances.",
-  garageCarport: "Covered parking, a garage or carport, and how many spaces.",
-  porchPatioDeck: "Outdoor living spaces attached to the home.",
-  fireplace: "Number of fireplaces, if any.",
-  otherFeatures: "Any other notable features not covered elsewhere.",
-  pricePerSqft: "The sale price divided by square footage, a quick way to compare value.",
-  netAdjustment: "The dollar amount this comp's price was adjusted up or down to better match the subject property.",
-  netAdjustmentPct: "The net adjustment as a percentage of the sale price. Large percentages can mean the comp wasn't very similar.",
-  grossAdjustmentPct: "The total of all adjustments added together, as a percentage. Shows how much adjusting was needed overall.",
-  adjustedValue: "What this comp would be worth after adjusting for its differences from the subject property.",
-  dataSourceValue: "Where the adjusted value figures came from.",
-  effectiveDateSource: "When this data was last checked or updated."
-};
-
-function parseDollar(s) { return parseFloat((s || "").replace(/[^0-9.]/g, "")) || 0; }
-function parseSqft(s) { return parseFloat((s || "").replace(/[^0-9.]/g, "")) || 0; }
 function fmtDollar(n) {
   if (n >= 1e6) return "$" + (n / 1e6).toFixed(2) + "M";
   if (n >= 1000) return "$" + (n / 1000).toFixed(0) + "K";
@@ -247,327 +117,7 @@ function describeFetchError(err, response) {
   return "Received an unexpected response from the server. Please try again.";
 }
 
-export function scoreColor(s) {
-  var rec = recFromScore(s);
-  if (rec === "approve") return "#16a34a";
-  if (rec === "review") return "#ca8a04";
-  return "#dc2626";
-}
-
-export function sevColor(s) {
-  if (s === "high") return "#dc2626";
-  if (s === "medium") return "#d97706";
-  if (s === "low") return colors.brass;
-  return "#6b7280";
-}
-
-// result.flags can come from two structurally different producers:
-//  - aiAnalysis.js (PDF path): the model's own JSON extraction, shape
-//    { severity: 'high'|'medium'|'low', category, message }
-//  - scoring.js's computeScore (UAD path, via routes/uad.js's parsed.flags =
-//    scoreDetail.flags fix): the deterministic engine's shape
-//    { severity: 'red'|'yellow', field, fieldKey, explanation, ... }
-// Every place that reads severity/category/message needs to handle both —
-// this was the exact bug found in the Flags tab (UAD flags rendered with a
-// real count but blank text, and always fell through to the default gray
-// color, since 'red'/'yellow' never matched the 'high'/'medium'/'low' checks
-// written for the AI shape only). Normalize once here instead of re-checking
-// both shapes at every call site.
-export function normalizeFlagSeverity(sev) {
-  if (sev === "red") return "high";
-  if (sev === "yellow") return "medium";
-  return sev || "low"; // already 'high'/'medium'/'low', or unknown -> treat as lowest
-}
-
-export function flagDisplayTitle(f) {
-  return f.category || f.field || f.fieldKey || "Flag";
-}
-
-export function flagDisplayMessage(f) {
-  return f.message || f.explanation || "";
-}
-
-function recFromScore(score) {
-  if (score === null || score === undefined) return null;
-  if (score > 50) return "reject";
-  if (score > 15) return "review";
-  return "approve";
-}
-
-export function recBadge(r) {
-  if (r === "approve") return ["#dcfce7", "#166534", "Looks Good"];
-  if (r === "review") return ["#fef3c7", "#92400e", "Worth a Closer Look"];
-  if (r === "reject") return ["#fee2e2", "#991b1b", "Needs Careful Review"];
-  return ["#fef3c7", "#92400e", "Worth a Closer Look"];
-}
-
-var BR = radius; // badge border radius, matching the sharp-corner theme throughout
-
-// Fields evaluated against a FIXED regulatory threshold (Fannie Mae
-// guideline), not a comp-vs-subject comparison — the subject property has
-// no "net adjustment" concept at all, only comps do. buildSubjectValues()
-// below correctly leaves these "—" for the subject; diffLevel/computeCompScore
-// must NOT let that blank subject placeholder gate them out the way it
-// correctly does for genuine bilateral fields. Mirrors
-// COMP_ONLY_THRESHOLD_FIELDS in backend/src/scoring.js — see the
-// KEEP-IN-SYNC note above FIELD_GROUPS for why this duplication exists and
-// what to do about it.
-var COMP_ONLY_THRESHOLD_FIELDS = { netAdjustmentPct: true, grossAdjustmentPct: true };
-// minor/major thresholds as a fraction of sale price — same values as
-// backend scoring.js's NUMERIC_THRESHOLDS.netAdjustmentPct/grossAdjustmentPct
-// (Fannie Mae guideline: net adjustments <=15%, gross adjustments <=25%).
-var COMP_ONLY_THRESHOLDS = {
-  netAdjustmentPct: { minor: 0.10, major: 0.15 },
-  grossAdjustmentPct: { minor: 0.20, major: 0.25 },
-};
-
-function diffLevel(cv, sv, fk) {
-  if (!cv || cv === "—") return "none";
-  if (COMP_ONLY_THRESHOLD_FIELDS[fk]) {
-    var pct = parseFloat(cv.replace(/[^0-9.]/g, "")) / 100 || 0;
-    var thresholds = COMP_ONLY_THRESHOLDS[fk];
-    if (pct >= thresholds.major) return "major";
-    if (pct >= thresholds.minor) return "minor";
-    return "none";
-  }
-  if (!sv || sv === "—") return "none";
-  function norm(s) { return s.toString().toLowerCase().replace(/[^a-z0-9]/g, ""); }
-  if (norm(cv) === norm(sv)) return "none";
-  if (fk === "basementFinished") return "minor";
-  var nc = parseFloat(cv.replace(/[^0-9.]/g, ""));
-  var ns = parseFloat(sv.replace(/[^0-9.]/g, ""));
-  if (!isNaN(nc) && !isNaN(ns) && ns > 0) {
-    if (Math.abs(nc - ns) / ns > 0.10) return "major";
-    return "minor";
-  }
-  return "minor";
-}
-
-function buildSubjectValues(result) {
-  var si = result.siteAndImprovements || {};
-  var av = (result.salesComparison && result.salesComparison.appraisedValue) || "";
-  var gl = si.grossLivingArea || "";
-  var v = parseDollar(av);
-  var g = parseSqft(gl);
-  return {
-    salePrice: av,
-    dataSource: "—",
-    verificationSource: "—",
-    saleOrFinancingConcessions: "—",
-    dateOfSale: (result.appraiser && result.appraiser.effectiveDate) || "—",
-    timeAdjustment: "—",
-    location: (result.marketConditions && result.marketConditions.neighborhoodName) || "—",
-    leasehold: "—",
-    feeSimple: (result.subject && result.subject.propertyRights) || "—",
-    site: si.lotSize || "—",
-    view: "—",
-    designStyle: "—",
-    qualityOfConstruction: si.quality || "—",
-    condition: si.condition || "—",
-    roomCountTotal: si.roomCountTotal || "—",
-    aboveGradeBedrooms: si.bedrooms || "—",
-    aboveGradeBaths: si.bathrooms || "—",
-    grossLivingArea: gl,
-    basementFinished: si.basement || "—",
-    roomsBelowGrade: si.roomsBelowGrade || "—",
-    functionalUtility: si.functionalUtility || "—",
-    heatingCooling: si.heatingCooling || "—",
-    energyEfficientItems: si.energyEfficientItems || "—",
-    garageCarport: si.garage || "—",
-    porchPatioDeck: si.porchPatioDeck || "—",
-    fireplace: si.fireplace || "—",
-    otherFeatures: si.otherFeatures || "—",
-    pricePerSqft: (v && g) ? ("$" + (v / g).toFixed(0) + "/sf") : "—",
-    netAdjustment: "—",
-    netAdjustmentPct: "—",
-    grossAdjustmentPct: "—",
-    adjustedValue: av,
-    dataSourceValue: "—",
-    effectiveDateSource: (result.appraiser && result.appraiser.effectiveDate) || "—"
-  };
-}
-
-function getAllFields() {
-  var allFields = [];
-  FIELD_GROUPS.forEach(function (g) {
-    g.fields.forEach(function (f) { allFields.push(f); });
-  });
-  return allFields;
-}
-
-function computeCompScore(comp, sv, allFields) {
-  var red = 0, yellow = 0, total = 0;
-  allFields.forEach(function (f) {
-    var s = sv[f.key] || "—";
-    var c = comp[f.key] || "—";
-    // Comp-only threshold fields must not be gated out by a blank subject
-    // placeholder — see the comment on COMP_ONLY_THRESHOLD_FIELDS above.
-    if (c === "—") return;
-    if (!COMP_ONLY_THRESHOLD_FIELDS[f.key] && s === "—") return;
-    total++;
-    var l = diffLevel(c, s, f.key);
-    if (l === "major") red++;
-    else if (l === "minor") yellow++;
-  });
-  var rp = total > 0 ? red / total : 0;
-  var yp = total > 0 ? yellow / total : 0;
-  var score = Math.round((rp * 150) + (yp * 50));
-  if (score < 0) score = 0;
-  if (score > 100) score = 100;
-  return { score: score, red: red, yellow: yellow, total: total, rp: rp, yp: yp };
-}
-
-export function computeScore(result) {
-  var comps = (result.salesComparison && result.salesComparison.comps) || [];
-  var sv = buildSubjectValues(result);
-  var allFields = getAllFields();
-
-  var compScores = comps.map(function (comp, i) {
-    var cs = computeCompScore(comp, sv, allFields);
-    cs.compNumber = comp.compNumber || (i + 1);
-    cs.address = comp.address || "";
-    return cs;
-  });
-
-  var validScores = compScores.filter(function (cs) { return cs.total > 0; });
-  var avgScore = 0;
-  if (validScores.length > 0) {
-    var sum = 0;
-    validScores.forEach(function (cs) { sum += cs.score; });
-    avgScore = Math.round(sum / validScores.length);
-  }
-
-  var totalRed = 0, totalYellow = 0, totalFields = 0;
-  compScores.forEach(function (cs) {
-    totalRed += cs.red;
-    totalYellow += cs.yellow;
-    totalFields += cs.total;
-  });
-  var rp = totalFields > 0 ? totalRed / totalFields : 0;
-  var yp = totalFields > 0 ? totalYellow / totalFields : 0;
-
-  var rec = recFromScore(avgScore) || "review";
-
-  return {
-    score: avgScore,
-    rec: rec,
-    red: totalRed,
-    yellow: totalYellow,
-    total: totalFields,
-    rp: rp,
-    yp: yp,
-    compScores: compScores
-  };
-}
-
-export function plainLanguageSummary(result) {
-  var sd = result._scoreDetail;
-  if (!sd) return "Analysis complete.";
-  // Backend's real shape uses .recommendation; the local fallback (see the
-  // "FALLBACK-ONLY SCORING LOGIC" comment above FIELD_GROUPS) uses .rec —
-  // read either, preferring the backend's real field name.
-  var rec = sd.recommendation || sd.rec;
-  if (rec === "approve" && (sd.red + sd.yellow) === 0) return "This appraisal looks solid, no issues found.";
-  if (rec === "approve") return "This appraisal looks mostly solid, with just a few small things noted.";
-  if (rec === "review") {
-    if (sd.red > 0) return "This appraisal looks okay overall, but " + sd.red + " thing" + (sd.red === 1 ? "" : "s") + " worth double-checking before moving forward.";
-    return "This appraisal looks mostly fine, but a handful of details differ from what's expected, worth a quick look.";
-  }
-  return "This appraisal has " + sd.red + " significant issue" + (sd.red === 1 ? "" : "s") + " and needs careful review before relying on it.";
-}
-
-export function plainLanguageIcon(rec) {
-  if (rec === "approve") return "✅";
-  if (rec === "review") return "⚠️";
-  return "🛑";
-}
-
-function FieldLabel(props) {
-  var label = props.label;
-  var tooltip = props.tooltip;
-  var stateHook = useState(false);
-  var open = stateHook[0];
-  var setOpen = stateHook[1];
-  var flipHook = useState(false);
-  var flipDown = flipHook[0];
-  var setFlipDown = flipHook[1];
-  var btnRef = React.useRef(null);
-
-  if (!tooltip) {
-    return <span>{label}</span>;
-  }
-
-  function handleOpen() {
-    if (btnRef.current) {
-      var rect = btnRef.current.getBoundingClientRect();
-      setFlipDown(rect.top < 220);
-    }
-    setOpen(true);
-  }
-
-  return (
-    <span style={{ position: "relative", display: "inline-flex", alignItems: "center", gap: 4 }}>
-      <span>{label}</span>
-      <span
-        ref={btnRef}
-        onMouseEnter={handleOpen}
-        onMouseLeave={function () { setOpen(false); }}
-        onClick={function (e) {
-          e.stopPropagation();
-          if (open) { setOpen(false); } else { handleOpen(); }
-        }}
-        style={{ display: "inline-flex", alignItems: "center", justifyContent: "center", width: 14, height: 14, borderRadius: "50%", background: "#D8DEE7", color: "#64748b", fontSize: 9.5, fontWeight: 700, cursor: "help", flexShrink: 0, position: "relative", zIndex: open ? 9999 : 1 }}
-      >
-        ?
-        {open ? (
-          <span style={{
-            position: "absolute",
-            left: 0,
-            zIndex: 9999,
-            top: flipDown ? "calc(100% + 6px)" : "auto",
-            bottom: flipDown ? "auto" : "calc(100% + 6px)",
-            background: "#0F1B2E",
-            color: "#fff",
-            padding: "8px 10px",
-            borderRadius: 6,
-            fontSize: 11.5,
-            fontWeight: 400,
-            lineHeight: 1.4,
-            width: 200,
-            maxWidth: "calc(100vw - 40px)",
-            whiteSpace: "normal",
-            boxShadow: "0 6px 20px rgba(0,0,0,0.35)",
-            pointerEvents: "none"
-          }}>
-            {tooltip}
-          </span>
-        ) : null}
-      </span>
-    </span>
-  );
-}
-
-export function kv(k, v) {
-  if (!v) return null;
-  return (
-    <div key={k} style={{ background: "#EEF2F7", borderRadius: 6, padding: "10px 14px" }}>
-      <div style={{ fontSize: 11, color: "#94a3b8", fontWeight: 600, textTransform: "uppercase" }}>{k.replace(/([A-Z])/g, " $1")}</div>
-      <div style={{ fontWeight: 600, marginTop: 2 }}>{v}</div>
-    </div>
-  );
-}
-
-export function kvTip(label, value, tooltip) {
-  if (!value) return null;
-  return (
-    <div key={label} style={{ background: "#EEF2F7", borderRadius: 6, padding: "10px 14px" }}>
-      <div style={{ fontSize: 11, color: "#94a3b8", fontWeight: 600, textTransform: "uppercase" }}>
-        <FieldLabel label={label} tooltip={tooltip} />
-      </div>
-      <div style={{ fontWeight: 600, marginTop: 2 }}>{value}</div>
-    </div>
-  );
-}
+var BR = radius;
 
 export function CompareTable(props) {
   var result = props.result;
@@ -814,14 +364,10 @@ function ResultView(props) {
   var sd = result._scoreDetail;
   var recParts = recBadge(result.recommendation);
   var recBg = recParts[0], recFg = recParts[1], recLabel = recParts[2];
-  var showDetailsState = useState(false);
-  var showDetails = showDetailsState[0];
-  var setShowDetails = showDetailsState[1];
+  var [showDetails, setShowDetails] = useState(false);
 
-  var downloadingState = useState(false);
-  var downloading = downloadingState[0], setDownloading = downloadingState[1];
-  var downloadErrorState = useState(null);
-  var downloadError = downloadErrorState[0], setDownloadError = downloadErrorState[1];
+  var [downloading, setDownloading] = useState(false);
+  var [downloadError, setDownloadError] = useState(null);
 
   function downloadReport() {
     if (!analysisId || !apiFetch || downloading) return;
@@ -1194,31 +740,29 @@ function clearAuthQueryParams() {
 var VALID_MODES_FROM_URL = ["single", "batch", "history", "connections", "teams", "account", "bulk"];
 
 export default function App() {
-  var modeState = useState(function () {
+  var [mode, setMode] = useState(function () {
     try {
       var urlMode = new URLSearchParams(window.location.search).get("mode");
       if (VALID_MODES_FROM_URL.indexOf(urlMode) !== -1) return urlMode;
-    } catch (e) {}
+    } catch { /* Optional browser state or refresh may be unavailable. */ }
     return "single";
   });
-  var mode = modeState[0], setMode = modeState[1];
   var resetTokenFromUrlState = useState(function () {
     try {
       return new URLSearchParams(window.location.hash.slice(1)).get("token")
         || new URLSearchParams(window.location.search).get("token") || null;
-    } catch (e) { return null; }
+    } catch { return null; }
   });
   var resetTokenFromUrl = resetTokenFromUrlState[0];
-  var authViewState = useState(function () {
+  var [authView, setAuthView] = useState(function () {
     try {
       if (resetTokenFromUrl) return "reset";
       var params = new URLSearchParams(window.location.search);
       if (params.get("signup") === "true") return "signup";
       if (params.get("signin") === "true") return "signin";
       return null;
-    } catch (e) { return null; }
+    } catch { return null; }
   });
-  var authView = authViewState[0], setAuthView = authViewState[1];
   // Plan pre-selection from the landing page — Individual/Team pricing
   // cards' "Start Free" buttons link to /?signup=true&plan=<id> so the
   // signup modal opens with the SAME plan already selected, instead of
@@ -1227,86 +771,85 @@ export default function App() {
   // nav bar's plain "Sign Up" button and the generic hero/bottom-CTA
   // buttons intentionally don't pass a plan, same as before — or an
   // unrecognized value).
-  var authFormState = useState(function () {
+  var [authForm, setAuthForm] = useState(function () {
     var plan = "individual";
     try {
       var urlPlan = new URLSearchParams(window.location.search).get("plan");
       if (urlPlan === "individual" || urlPlan === "team" || urlPlan === "enterprise") plan = urlPlan;
-    } catch (e) {}
+    } catch { /* Optional browser state or refresh may be unavailable. */ }
     return { email: "", password: "", orgName: "", plan: plan, termsAccepted: false };
   });
-  var authForm = authFormState[0], setAuthForm = authFormState[1];
-  var forgotEmailState = useState(""); var forgotEmail = forgotEmailState[0], setForgotEmail = forgotEmailState[1];
-  var resetPasswordFormState = useState({ password: "", confirmPassword: "" }); var resetPasswordForm = resetPasswordFormState[0], setResetPasswordForm = resetPasswordFormState[1];
-  var authMessageState = useState(null); var authMessage = authMessageState[0], setAuthMessage = authMessageState[1];
-  var fakeUserState = useState(null); var fakeUser = fakeUserState[0], setFakeUser = fakeUserState[1];
+  var [forgotEmail, setForgotEmail] = useState("");
+  var [resetPasswordForm, setResetPasswordForm] = useState({ password: "", confirmPassword: "" });
+  var [authMessage, setAuthMessage] = useState(null);
+  var [fakeUser, setFakeUser] = useState(null);
   // Plan-gating only (e.g. hiding Bulk Upload for Individual accounts below)
   // — not a general account-data store. AccountTab.jsx still fetches its
   // own copy independently for the Account tab's full display.
-  var currentAccountState = useState(null); var currentAccount = currentAccountState[0], setCurrentAccount = currentAccountState[1];
-  var authErrorState = useState(null); var authError = authErrorState[0], setAuthError = authErrorState[1];
-  var authSubmittingState = useState(false); var authSubmitting = authSubmittingState[0], setAuthSubmitting = authSubmittingState[1];
-  var showAuthPasswordState = useState(false); var showAuthPassword = showAuthPasswordState[0], setShowAuthPassword = showAuthPasswordState[1];
-  var showResetNewPasswordState = useState(false); var showResetNewPassword = showResetNewPasswordState[0], setShowResetNewPassword = showResetNewPasswordState[1];
-  var showResetConfirmPasswordState = useState(false); var showResetConfirmPassword = showResetConfirmPasswordState[0], setShowResetConfirmPassword = showResetConfirmPasswordState[1];
-  var enterpriseConfirmedState = useState(false); var enterpriseConfirmed = enterpriseConfirmedState[0], setEnterpriseConfirmed = enterpriseConfirmedState[1];
-  var fileState = useState(null); var file = fileState[0], setFile = fileState[1];
-  var loadingState = useState(false); var loading = loadingState[0], setLoading = loadingState[1];
-  var resultState = useState(null); var result = resultState[0], setResult = resultState[1];
-  var errorState = useState(null); var error = errorState[0], setError = errorState[1];
+  var [currentAccount, setCurrentAccount] = useState(null);
+  var [authError, setAuthError] = useState(null);
+  var [authSubmitting, setAuthSubmitting] = useState(false);
+  var [showAuthPassword, setShowAuthPassword] = useState(false);
+  var [showResetNewPassword, setShowResetNewPassword] = useState(false);
+  var [showResetConfirmPassword, setShowResetConfirmPassword] = useState(false);
+  var [enterpriseConfirmed, setEnterpriseConfirmed] = useState(false);
+  var [file, setFile] = useState(null);
+  var [loading, setLoading] = useState(false);
+  var [result, setResult] = useState(null);
+  var [error, setError] = useState(null);
   // Distinct from `error` above — carries the backend's 402
   // insufficient_upload_capacity response ({message, creditPackUrl}) so the
   // UI can render a message + "Buy Credit Pack" action instead of plain red
   // text. Kept separate rather than overloading `error` with a shape check
   // at render time.
-  var capacityErrorState = useState(null); var capacityError = capacityErrorState[0], setCapacityError = capacityErrorState[1];
-  var activeTabState = useState("summary"); var activeTab = activeTabState[0], setActiveTab = activeTabState[1];
-  var dragOverState = useState(false); var dragOver = dragOverState[0], setDragOver = dragOverState[1];
-  var uadDragOverState = useState(false); var uadDragOver = uadDragOverState[0], setUadDragOver = uadDragOverState[1];
+  var [capacityError, setCapacityError] = useState(null);
+  var [activeTab, setActiveTab] = useState("summary");
+  var [dragOver, setDragOver] = useState(false);
+  var [uadDragOver, setUadDragOver] = useState(false);
 
-  var batchFilesState = useState([]); var batchFiles = batchFilesState[0], setBatchFiles = batchFilesState[1];
-  var batchDragOverState = useState(false); var batchDragOver = batchDragOverState[0], setBatchDragOver = batchDragOverState[1];
-  var selectedBatchIdState = useState(null); var selectedBatchId = selectedBatchIdState[0], setSelectedBatchId = selectedBatchIdState[1];
+  var [batchFiles, setBatchFiles] = useState([]);
+  var [batchDragOver, setBatchDragOver] = useState(false);
+  var [selectedBatchId, setSelectedBatchId] = useState(null);
 
   // Multiple UAD 3.6 ZIPs selected/dropped at once on the Single Upload UAD
   // card — same {id,name,status,result,error} entry shape as batchFiles, so
   // it can reuse the same results-table/detail-nav rendering (see
   // renderBatchPanel below) instead of a third copy of that UI.
-  var uadBatchFilesState = useState([]); var uadBatchFiles = uadBatchFilesState[0], setUadBatchFiles = uadBatchFilesState[1];
-  var selectedUadBatchIdState = useState(null); var selectedUadBatchId = selectedUadBatchIdState[0], setSelectedUadBatchId = selectedUadBatchIdState[1];
+  var [uadBatchFiles, setUadBatchFiles] = useState([]);
+  var [selectedUadBatchId, setSelectedUadBatchId] = useState(null);
 
   // Results from a Bulk Upload ZIP that turned out to contain UAD 3.6
   // sub-ZIPs (POST /bulk responding with { mode: 'uad-subzips', results }
   // instead of the usual { id } job-tracking shape) — same entry shape as
   // uadBatchFiles/batchFiles, rendered via the same BatchResultsPanel.
-  var uadSubZipEntriesState = useState([]); var uadSubZipEntries = uadSubZipEntriesState[0], setUadSubZipEntries = uadSubZipEntriesState[1];
-  var selectedUadSubZipIdState = useState(null); var selectedUadSubZipId = selectedUadSubZipIdState[0], setSelectedUadSubZipId = selectedUadSubZipIdState[1];
+  var [uadSubZipEntries, setUadSubZipEntries] = useState([]);
+  var [selectedUadSubZipId, setSelectedUadSubZipId] = useState(null);
 
-  var historyEntriesState = useState([]); var historyEntries = historyEntriesState[0], setHistoryEntries = historyEntriesState[1];
-  var sharedEntriesState = useState([]); var sharedEntries = sharedEntriesState[0], setSharedEntries = sharedEntriesState[1];
-  var historyLoadedState = useState(false); var historyLoaded = historyLoadedState[0], setHistoryLoaded = historyLoadedState[1];
-  var historyErrorState = useState(null); var historyError = historyErrorState[0], setHistoryError = historyErrorState[1];
-  var selectedHistoryIdState = useState(null); var selectedHistoryId = selectedHistoryIdState[0], setSelectedHistoryId = selectedHistoryIdState[1];
-  var historyFilterState = useState("mine"); var historyFilter = historyFilterState[0], setHistoryFilter = historyFilterState[1];
-  var historySearchState = useState(""); var historySearch = historySearchState[0], setHistorySearch = historySearchState[1];
-  var historyRecFilterState = useState("all"); var historyRecFilter = historyRecFilterState[0], setHistoryRecFilter = historyRecFilterState[1];
-  var historyPageState = useState(1); var historyPage = historyPageState[0], setHistoryPage = historyPageState[1];
-  var historyPageSizeState = useState(25); var historyPageSize = historyPageSizeState[0], setHistoryPageSize = historyPageSizeState[1];
-  var favoritesOnlyState = useState(false); var favoritesOnly = favoritesOnlyState[0], setFavoritesOnly = favoritesOnlyState[1];
-  var exportingCsvState = useState(false); var exportingCsv = exportingCsvState[0], setExportingCsv = exportingCsvState[1];
-  var csvExportErrorState = useState(null); var csvExportError = csvExportErrorState[0], setCsvExportError = csvExportErrorState[1];
+  var [historyEntries, setHistoryEntries] = useState([]);
+  var [sharedEntries, setSharedEntries] = useState([]);
+  var [historyLoaded, setHistoryLoaded] = useState(false);
+  var [historyError, setHistoryError] = useState(null);
+  var [selectedHistoryId, setSelectedHistoryId] = useState(null);
+  var [historyFilter, setHistoryFilter] = useState("mine");
+  var [historySearch, setHistorySearch] = useState("");
+  var [historyRecFilter, setHistoryRecFilter] = useState("all");
+  var [historyPage, setHistoryPage] = useState(1);
+  var [historyPageSize, setHistoryPageSize] = useState(25);
+  var [favoritesOnly, setFavoritesOnly] = useState(false);
+  var [exportingCsv, setExportingCsv] = useState(false);
+  var [csvExportError, setCsvExportError] = useState(null);
 
-  var confirmDeleteState = useState(null); var confirmDelete = confirmDeleteState[0], setConfirmDelete = confirmDeleteState[1];
-  var requestTargetState = useState(null); var requestTarget = requestTargetState[0], setRequestTarget = requestTargetState[1];
+  var [confirmDelete, setConfirmDelete] = useState(null);
+  var [requestTarget, setRequestTarget] = useState(null);
 
-  var recipientsState = useState([]); var recipients = recipientsState[0], setRecipients = recipientsState[1];
-  var recipientsLoadingState = useState(false); var recipientsLoading = recipientsLoadingState[0], setRecipientsLoading = recipientsLoadingState[1];
-  var recipientEmailInputState = useState(""); var recipientEmailInput = recipientEmailInputState[0], setRecipientEmailInput = recipientEmailInputState[1];
-  var recipientErrorState = useState(null); var recipientError = recipientErrorState[0], setRecipientError = recipientErrorState[1];
+  var [recipients, setRecipients] = useState([]);
+  var [recipientsLoading, setRecipientsLoading] = useState(false);
+  var [recipientEmailInput, setRecipientEmailInput] = useState("");
+  var [recipientError, setRecipientError] = useState(null);
 
   // Connections (team + external contacts) used to power autosuggest in the Manage Access modal.
-  var networkContactsState = useState([]); var networkContacts = networkContactsState[0], setNetworkContacts = networkContactsState[1];
-  var networkLoadedState = useState(false); var networkLoaded = networkLoadedState[0], setNetworkLoaded = networkLoadedState[1];
+  var [networkContacts, setNetworkContacts] = useState([]);
+  var [networkLoaded, setNetworkLoaded] = useState(false);
 
   var apiFetch = useCallback(function (path, options) {
     options = options || {};
@@ -1328,7 +871,7 @@ export default function App() {
         var resp = await apiFetch("/account");
         var data = await resp.json();
         if (resp.ok) setCurrentAccount(data);
-      } catch (e) { /* silent — plan-gating just won't apply if this fails */ }
+      } catch { /* silent — plan-gating just won't apply if this fails */ }
     })();
   }, [fakeUser, apiFetch, setCurrentAccount]);
 
@@ -1359,7 +902,7 @@ export default function App() {
   useEffect(function () {
     var active = true;
     // Remove credentials left behind by the previous localStorage flow.
-    try { localStorage.removeItem("appraisal_auth_token"); } catch (e) {}
+    try { localStorage.removeItem("appraisal_auth_token"); } catch { /* Optional browser state or refresh may be unavailable. */ }
     if (resetTokenFromUrl) {
       var cleanUrl = new URL(window.location.href);
       cleanUrl.searchParams.delete("token");
@@ -1417,7 +960,7 @@ export default function App() {
         var rows = await resp.json();
         if (!resp.ok) throw new Error(rows.error || "Could not load shared history.");
         setSharedEntries(rows.map(mapBackendRow));
-      } catch (e) {}
+      } catch { /* Optional browser state or refresh may be unavailable. */ }
     })();
   }, [apiFetch]);
 
@@ -1480,7 +1023,7 @@ export default function App() {
         var team = (data.team || []).map(function (u) { return { email: u.email, label: u.org_name || "Teammate" }; });
         var contacts = (data.contacts || []).map(function (c) { return { email: c.contact_email, label: c.contact_org || "Contact" }; });
         setNetworkContacts(team.concat(contacts));
-      } catch (e) { /* silently ignore — autosuggest is a nice-to-have, not critical */ }
+      } catch { /* silently ignore — autosuggest is a nice-to-have, not critical */ }
     })();
   }, [apiFetch]);
 
@@ -1519,6 +1062,11 @@ export default function App() {
     })();
   }, [apiFetch, loadRecipients]);
 
+  var openHistory = useCallback(function () {
+    setMode("history");
+    if (!historyLoaded) { loadHistory(); loadShared(); setHistoryLoaded(true); }
+  }, [historyLoaded, loadHistory, loadShared]);
+
   // Shared by both ingestion paths (PDF -> /analyze, UAD 3.6 ZIP -> /uad) —
   // both endpoints return the identical { id, status } shape and are
   // pollable through the same GET /analyze/:id endpoint, so the poll loop
@@ -1556,7 +1104,7 @@ export default function App() {
       openHistory();
       throw new Error("Analysis is taking longer than expected — switching to History where your result will appear automatically when ready.");
     })();
-  }, [apiFetch]);
+  }, [apiFetch, openHistory]);
 
   // Shared by analyzeOne/analyzeUadZip below — the backend's 402 response
   // ({error: 'insufficient_upload_capacity', message, creditPackUrl}) needs
@@ -1586,7 +1134,7 @@ export default function App() {
 
       return pollAnalysis(enqueueData.id);
     })();
-  }, [pollAnalysis]);
+  }, [pollAnalysis, apiFetch]);
 
   // UAD 3.6 ZIP path — mapping is fast/deterministic (no AI call), but the
   // backend still returns { id, status:'pending' } for a consistent contract,
@@ -1603,7 +1151,7 @@ export default function App() {
 
       return pollAnalysis(enqueueData.id);
     })();
-  }, [pollAnalysis]);
+  }, [pollAnalysis, apiFetch]);
 
   function isZipFile(f) {
     return /\.zip$/i.test(f.name) || f.type === "application/zip" || f.type === "application/x-zip-compressed" || f.type === "application/x-zip";
@@ -1614,7 +1162,7 @@ export default function App() {
   // upload controls, not one auto-detecting zone — see 2026-07-12 UX
   // revision below) share the same loading/error/history-refresh handling
   // without duplicating it.
-  function runUpload(f, analyzeFn) {
+  var runUpload = useCallback(function (f, analyzeFn) {
     return (async function () {
       setFile(f); setResult(null); setError(null); setCapacityError(null); setLoading(true);
       try {
@@ -1642,7 +1190,7 @@ export default function App() {
         setLoading(false);
       }
     })();
-  }
+  }, [loadHistory]);
 
   // Explicit, separately-labeled entry points, not auto-detection. Real
   // usage showed auto-detecting PDF vs. ZIP wasn't enough — a UAD 3.6 ZIP
@@ -1653,8 +1201,8 @@ export default function App() {
   // Bulk Upload tab. Two distinct, clearly-labeled zones (PDF / UAD 3.6
   // ZIP) plus an inline link to Bulk Upload fixes this at the label level
   // instead of the error-message level.
-  var processFile = useCallback(function (f) { return runUpload(f, analyzeOne); }, [analyzeOne, loadHistory]);
-  var processUadFile = useCallback(function (f) { return runUpload(f, analyzeUadZip); }, [analyzeUadZip, loadHistory]);
+  var processFile = useCallback(function (f) { return runUpload(f, analyzeOne); }, [analyzeOne, runUpload]);
+  var processUadFile = useCallback(function (f) { return runUpload(f, analyzeUadZip); }, [analyzeUadZip, runUpload]);
 
   var processBatch = useCallback(function (files) {
     return (async function () {
@@ -1777,17 +1325,17 @@ export default function App() {
   // several). A single ZIP keeps the existing full-page single-result flow;
   // 2+ route to the capped-concurrency batch runner, rendered via the same
   // renderBatchResultsPanel table used by PDF Batch Mode.
-  function handleUadFiles(fileList) {
+  var handleUadFiles = useCallback(function (fileList) {
     var files = Array.from(fileList || []).filter(isZipFile);
     if (files.length === 0) { setError("Please upload one or more UAD 3.6 ZIP exports."); return; }
     if (files.length === 1) { processUadFile(files[0]); return; }
     processUadBatch(files);
-  }
+  }, [processUadFile, processUadBatch]);
 
   var onUadDrop = useCallback(function (e) {
     e.preventDefault(); setUadDragOver(false);
     handleUadFiles(e.dataTransfer.files);
-  }, [processUadFile, processUadBatch]);
+  }, [handleUadFiles]);
 
   var onBatchDrop = useCallback(function (e) {
     e.preventDefault(); setBatchDragOver(false);
@@ -1795,10 +1343,6 @@ export default function App() {
     if (fs.length) processBatch(fs);
   }, [processBatch]);
 
-  function openHistory() {
-    setMode("history");
-    if (!historyLoaded) { loadHistory(); loadShared(); setHistoryLoaded(true); }
-  }
   function setHF(v) { setHistoryFilter(v); setHistoryPage(1); }
   function setHS(v) { setHistorySearch(v); setHistoryPage(1); }
   function setHR(v) { setHistoryRecFilter(v); setHistoryPage(1); }

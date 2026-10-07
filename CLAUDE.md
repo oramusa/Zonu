@@ -13,8 +13,11 @@ password atomically consumes links and increments `users.auth_version`, rejectin
 all old sessions. Apply `backend/db/migrations/20261007_auth_version.sql` before
 deploying this backend, and deploy the cookie-aware frontend alongside it.
 
-Verified: 218 backend tests, frontend build and synthetic Chromium auth smoke
-test. Existing frontend lint issues remain. No live migration, sender setup,
+Verified: 234 backend tests, clean frontend lint/build, synthetic Chromium auth
+smoke and print/PDF rendering. ZIP containment/expansion limits, CSV formula
+protection, bounded successful signups and recipient-only legacy sharing are
+covered by regression tests. Dependency audits report zero known vulnerabilities.
+Use Node >=22.12 (Node 24 recommended); bcrypt/Multer/Puppeteer are updated. No live migration, sender setup,
 real email delivery or production deployment was performed. Deployment steps
 and compatibility details: `docs/auth-security.md`.
 

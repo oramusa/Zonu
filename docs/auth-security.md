@@ -32,6 +32,21 @@ credential exposure, reset delivery, session revocation and browser storage.
   details and use the same generic response body. Response timing is not
   guaranteed to be identical for registered and unregistered addresses.
 
+## Additional hardening and lint cleanup
+
+- Legacy `/history/shared` now honors explicit recipient grants, matching
+  `/history/shared-with-me`. A `shared` flag alone grants no cross-account access.
+- ZIP extraction rejects traversal, absolute paths, symlinks, duplicate file
+  targets and overwrites. Limits are 10,000 entries, 2 GiB per expanded file
+  and 4 GiB total, counted from actual streams as well as metadata.
+- CSV exports prefix formula-like text with an apostrophe; numeric values
+  remain numeric. Successful signups count toward a separate 10-per-15-minute
+  IP limit. Login rejects malformed credential types.
+- Shared report helpers and tooltip components now live in their own modules.
+  Hook setters use native destructuring and callback dependencies are complete.
+- Security updates include bcrypt 6, Multer 2.4 and Puppeteer 25.12, plus
+  compatible lockfile updates. Use Node **22.12 or newer**; Node 24 is recommended.
+
 ## Deployment order
 
 1. Apply the additive migration **before deploying the backend**:
@@ -39,6 +54,10 @@ credential exposure, reset delivery, session revocation and browser storage.
    ```bash
    psql "$DATABASE_URL" -v ON_ERROR_STOP=1 -f backend/db/migrations/20261007_auth_version.sql
    ```
+
+   Alternatively, from `backend/`, with `DATABASE_URL` set in your environment
+   or local `.env`, run `npm run db:migrate:auth`. The script refuses to run
+   without an explicitly configured database URL.
 
    It adds `users.auth_version INTEGER NOT NULL DEFAULT 0`; it does not replace
    passwords or delete account data. Fresh databases get the column from
@@ -80,24 +99,29 @@ PUPPETEER_SKIP_DOWNLOAD=true npm ci
 JWT_SECRET=test-only-secret-for-auth-regressions npm test
 cd ../frontend
 npm ci
+npm run lint
 npm run build
 cd ../backend
 npx puppeteer browsers install chrome-headless-shell
 npm run test:auth-browser
 ```
 
-- All 218 backend tests pass, including 13 new auth-security tests.
+- All 234 backend tests pass, including authentication, sharing, adversarial ZIP,
+  CSV and memory/disk multipart-upload regression coverage.
 - New database tests run actual PostgreSQL SQL and transactions in isolated
   PGlite. The serialized pool adapter tests one-time consumption for racing
   calls, but does not emulate competing independent PostgreSQL connections.
 - Chromium smoke verification exercises the built React UI against real auth
   routes with synthetic users: login, HttpOnly isolation, reload, localStorage
   cleanup, landing-page recognition/logout, fragment reset, new login and app
-  logout. No external email, Stripe, AI or customer database is used.
-- Production frontend build passes. Frontend lint still fails on existing
-  issues (44 errors, 28 warnings versus the upstream baseline's 45 errors,
-  29 warnings); no new rule/severity counts were introduced. A complete
-  frontend lint cleanup is outside this authentication change.
+  logout, plus print-page rendering and a substantive PDF. No external email,
+  Stripe, AI or customer database is used. The current smoke run used Chromium
+  153 via `PUPPETEER_EXECUTABLE_PATH`, because the environment could not download
+  Puppeteer's pinned Chromium 154 build.
+- Production frontend build and lint pass: zero lint errors or warnings.
+- Backend and frontend `npm audit` report zero known vulnerabilities at the
+  time of verification. This is a dependency advisory check, not a guarantee
+  that the application has no vulnerabilities.
 - Live database migration, real email delivery and production deployment have
   **not** been performed or verified.
 

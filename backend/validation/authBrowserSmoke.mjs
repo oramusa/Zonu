@@ -49,6 +49,11 @@ try {
   // The account card is unrelated to authentication; keep its synthetic data
   // minimal instead of starting Redis, Stripe or analysis workers for this test.
   app.get('/api/account', (req, res) => res.json({ plan: 'individual', subscription_status: null }));
+  app.get('/api/report/:id/print-data', (req, res) => res.json({
+    status: 'done', quality_score: 0, recommendation: 'approve',
+    result_json: { subject: { address: 'Synthetic smoke-test home' }, salesComparison: { comps: [] },
+      _scoreDetail: { score: 0, recommendation: 'approve', red: 0, yellow: 0, compScores: [], flags: [] } },
+  }));
   app.use(express.static(dist));
   app.get('*', (req, res) => res.sendFile(dist + 'index.html'));
   server = await new Promise(resolve => { const s = app.listen(0, '127.0.0.1', () => resolve(s)); });
@@ -78,6 +83,14 @@ try {
   assert.equal(await page.evaluate(() => localStorage.getItem('appraisal_auth_token')), null);
   assert.equal(await page.evaluate(async () => (await fetch('/api/auth/me', { credentials: 'include' })).status), 200);
   console.log('PASS: login, HttpOnly cookie isolation, legacy-token cleanup and page reload');
+  const printPage = await context.newPage();
+  await printPage.goto(config.frontendUrl + '/report/synthetic/print?token=synthetic');
+  await printPage.waitForFunction(() => document.body.textContent.includes('Synthetic smoke-test home'));
+  const pdf = await printPage.pdf({ format: 'Letter', printBackground: true });
+  assert.ok(pdf.byteLength > 5000, 'Report rendering must produce a substantive PDF');
+  await printPage.close();
+  console.log('PASS: shared report helpers render the print page and PDF');
+
 
   await page.goto(config.frontendUrl + '/landing.html');
   await page.waitForFunction(() => document.getElementById('navSignUp').textContent === 'Go to Dashboard');

@@ -1,7 +1,7 @@
 import { Router } from 'express';
 import { hashPassword, verifyPassword, signToken, verifyToken, requireAuth, generateResetToken, hashResetToken } from '../auth.js';
 import { validatePasswordStrength } from '../passwordPolicy.js';
-import { authLimiter, passwordResetLimiter } from '../middleware/rateLimit.js';
+import { authLimiter, signupLimiter, passwordResetLimiter } from '../middleware/rateLimit.js';
 import { asyncHandler } from '../middleware/asyncHandler.js';
 import { config } from '../config.js';
 import { setSessionCookie, clearSessionCookie } from '../sessionCookie.js';
@@ -15,9 +15,9 @@ import {
 
 export const authRouter = Router();
 
-const isValidEmail = (e) => /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(e);
+const isValidEmail = (e) => typeof e === 'string' && e.length <= 254 && /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(e);
 
-authRouter.post('/auth/signup', authLimiter, async (req, res, next) => {
+authRouter.post('/auth/signup', signupLimiter, async (req, res, next) => {
   try {
     const { email, password, orgName, plan, termsAccepted } = req.body;
     if (!email || !isValidEmail(email)) return res.status(400).json({ error: 'Valid email is required' });
@@ -66,7 +66,7 @@ authRouter.post('/auth/signup', authLimiter, async (req, res, next) => {
 authRouter.post('/auth/login', authLimiter, async (req, res, next) => {
   try {
     const { email, password } = req.body;
-    if (!email || !password) return res.status(400).json({ error: 'Email and password are required' });
+    if (!isValidEmail(email) || typeof password !== 'string' || !password || Buffer.byteLength(password) > 72) return res.status(400).json({ error: 'Email and password are required' });
 
     const user = await findUserByEmail(email);
     if (!user) return res.status(401).json({ error: 'Invalid email or password' });

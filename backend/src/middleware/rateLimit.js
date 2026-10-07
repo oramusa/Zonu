@@ -20,6 +20,15 @@ export const authLimiter = rateLimit({
   skipSuccessfulRequests: true,
 });
 
+// Count successful registrations too, so creating accounts cannot bypass throttling.
+export const signupLimiter = rateLimit({
+  windowMs: 15 * 60 * 1000,
+  max: 10,
+  standardHeaders: true,
+  legacyHeaders: false,
+  message: { error: 'Too many attempts. Please try again in 15 minutes.' },
+});
+
 // Looser but still bounded limit for routes that call the Anthropic API
 // (routes/analyze.js, routes/bulk.js's PDF/Batch-API path) — protects
 // against runaway API spend from a single account, not just abuse.
