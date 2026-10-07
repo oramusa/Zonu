@@ -1,21 +1,23 @@
 import { Router } from 'express';
-import { hashPassword, verifyPassword, signToken, requireAuth, generateResetToken, hashResetToken } from '../auth.js';
+import { hashPassword, verifyPassword, signToken, verifyToken, requireAuth, generateResetToken, hashResetToken } from '../auth.js';
 import { validatePasswordStrength } from '../passwordPolicy.js';
-import { authLimiter, passwordResetLimiter } from '../middleware/rateLimit.js';
+import { authLimiter, signupLimiter, passwordResetLimiter } from '../middleware/rateLimit.js';
 import { asyncHandler } from '../middleware/asyncHandler.js';
 import { config } from '../config.js';
+import { setSessionCookie, clearSessionCookie } from '../sessionCookie.js';
+import { passwordResetEmailConfigured, sendPasswordResetEmail } from '../authEmail.js';
 import {
   createUser, findUserByEmail, findUserById, createIndividualAccountForUser,
   upgradeToTeamPlan, recordEnterpriseLead,
-  createPasswordReset, findValidPasswordReset, markPasswordResetUsed,
-  invalidateOtherPasswordResets, updateUserPassword, revokeToken,
+  createPasswordReset, findValidPasswordReset, resetPasswordWithToken,
+  invalidateOtherPasswordResets, revokeToken,
 } from '../db.js';
 
 export const authRouter = Router();
 
-const isValidEmail = (e) => /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(e);
+const isValidEmail = (e) => typeof e === 'string' && e.length <= 254 && /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(e);
 
-authRouter.post('/auth/signup', authLimiter, async (req, res, next) => {
+authRouter.post('/auth/signup', signupLimiter, async (req, res, next) => {
   try {
     const { email, password, orgName, plan, termsAccepted } = req.body;
     if (!email || !isValidEmail(email)) return res.status(400).json({ error: 'Valid email is required' });
@@ -50,9 +52,9 @@ authRouter.post('/auth/signup', authLimiter, async (req, res, next) => {
     }
 
     const token = signToken(user);
+    setSessionCookie(res, token, verifyToken(token).exp);
 
     res.status(201).json({
-      token,
       user: { id: user.id, email: user.email, orgName: user.org_name, role: user.role },
       requestedEnterprise,
     });
@@ -64,7 +66,7 @@ authRouter.post('/auth/signup', authLimiter, async (req, res, next) => {
 authRouter.post('/auth/login', authLimiter, async (req, res, next) => {
   try {
     const { email, password } = req.body;
-    if (!email || !password) return res.status(400).json({ error: 'Email and password are required' });
+    if (!isValidEmail(email) || typeof password !== 'string' || !password || Buffer.byteLength(password) > 72) return res.status(400).json({ error: 'Email and password are required' });
 
     const user = await findUserByEmail(email);
     if (!user) return res.status(401).json({ error: 'Invalid email or password' });
@@ -73,13 +75,15 @@ authRouter.post('/auth/login', authLimiter, async (req, res, next) => {
     if (!valid) return res.status(401).json({ error: 'Invalid email or password' });
 
     const token = signToken(user);
-    res.json({ token, user: { id: user.id, email: user.email, orgName: user.org_name, role: user.role } });
+    setSessionCookie(res, token, verifyToken(token).exp);
+    res.json({ user: { id: user.id, email: user.email, orgName: user.org_name, role: user.role } });
   } catch (err) {
     next(err);
   }
 });
 
 authRouter.get('/auth/me', requireAuth, asyncHandler(async (req, res) => {
+  res.set('Cache-Control', 'no-store');
   res.json({ user: { id: req.user.id, email: req.user.email, orgName: req.user.org_name, role: req.user.role } });
 }));
 
@@ -88,7 +92,11 @@ authRouter.get('/auth/me', requireAuth, asyncHandler(async (req, res) => {
 // 7-day expiry. Tokens issued before the jti claim existed have none to
 // revoke — logout for those is client-side-only (discarding the token),
 // same as before this endpoint existed.
-authRouter.post('/auth/logout', requireAuth, async (req, res, next) => {
+authRouter.post('/auth/logout', (req, res, next) => {
+  // Clear the browser cookie even when the session is expired or already revoked.
+  clearSessionCookie(res);
+  next();
+}, requireAuth, async (req, res, next) => {
   try {
     const { jti, exp } = req.tokenPayload || {};
     if (jti && exp) {
@@ -111,6 +119,12 @@ authRouter.post('/auth/forgot-password', passwordResetLimiter, async (req, res, 
   try {
     const { email } = req.body;
     if (!email || !isValidEmail(email)) return res.status(400).json({ error: 'Valid email is required' });
+    res.set('Cache-Control', 'no-store');
+    // Same availability response for every email, with no reset credentials
+    // created or exposed when the sending service has not been configured.
+    if (!passwordResetEmailConfigured()) {
+      return res.status(503).json({ error: 'Password reset is temporarily unavailable. Please try again later.' });
+    }
 
     const user = await findUserByEmail(email);
     if (user) {
@@ -123,20 +137,22 @@ authRouter.post('/auth/forgot-password', passwordResetLimiter, async (req, res, 
       const expiresAt = new Date(Date.now() + RESET_TOKEN_TTL_MS);
       await createPasswordReset(user.id, tokenHash, expiresAt);
 
-      const resetLink = `${config.frontendUrl}/reset-password?token=${rawToken}`;
+      // URL fragments are not sent to web servers or in Referer headers.
+      const resetUrl = new URL('/reset-password', config.frontendUrl);
+      resetUrl.hash = `token=${rawToken}`;
+      const resetLink = resetUrl.toString();
 
-      // TODO before production: replace this console.log with a real email
-      // send (SendGrid/SES/Postmark/SMTP via nodemailer). Right now this is
-      // a dev-only stub — see config.isProduction below.
-      console.log(`[password reset] ${email} -> ${resetLink} (expires in 1h)`);
-
-      const devResponse = config.isProduction ? {} : { devResetLink: resetLink };
-      return res.json({ message: GENERIC_FORGOT_MESSAGE, ...devResponse });
+      try {
+        await sendPasswordResetEmail(user.email, resetLink);
+      } catch {
+        // Avoid exposing the provider's error/message body or account existence.
+        console.error('Password reset email delivery failed. Check email service configuration.');
+      }
+      return res.json({ message: GENERIC_FORGOT_MESSAGE });
     }
 
-    // No such user — still return the generic message, after the same rough
-    // amount of work either branch takes, so response timing doesn't leak
-    // whether the email exists either.
+    // Same response body for unknown addresses. Delivery is asynchronous from
+    // the user's perspective; the provider's timing is not an account check.
     res.json({ message: GENERIC_FORGOT_MESSAGE });
   } catch (err) {
     next(err);
@@ -147,7 +163,10 @@ authRouter.post('/auth/forgot-password', passwordResetLimiter, async (req, res, 
 authRouter.post('/auth/reset-password', passwordResetLimiter, async (req, res, next) => {
   try {
     const { token, newPassword } = req.body;
-    if (!token) return res.status(400).json({ error: 'Reset token is required' });
+    res.set('Cache-Control', 'no-store');
+    if (typeof token !== 'string' || !/^[a-f0-9]{64}$/.test(token)) {
+      return res.status(400).json({ error: 'This reset link is invalid or has expired. Please request a new one.' });
+    }
 
     const tokenHash = hashResetToken(token);
     const resetRow = await findValidPasswordReset(tokenHash);
@@ -158,12 +177,9 @@ authRouter.post('/auth/reset-password', passwordResetLimiter, async (req, res, n
     if (!strength.valid) return res.status(400).json({ error: strength.error });
 
     const passwordHash = await hashPassword(newPassword);
-    await updateUserPassword(resetRow.user_id, passwordHash);
-    await markPasswordResetUsed(resetRow.id);
-    // Also kill any other outstanding links for this user (e.g. if multiple
-    // reset emails were requested) — a successful reset should invalidate
-    // all of them, not just the one that was used.
-    await invalidateOtherPasswordResets(resetRow.user_id);
+    const changed = await resetPasswordWithToken(tokenHash, passwordHash);
+    if (!changed) return res.status(400).json({ error: 'This reset link is invalid or has expired. Please request a new one.' });
+    clearSessionCookie(res);
 
     res.json({ message: 'Password has been reset. You can now log in with your new password.' });
   } catch (err) {

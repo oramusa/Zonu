@@ -11,7 +11,7 @@ export async function createUser({ email, passwordHash, orgName, termsAccepted }
   const { rows } = await pool.query(
     `INSERT INTO users (email, password_hash, org_name, terms_accepted_at)
      VALUES ($1, $2, $3, ${termsAccepted ? 'now()' : 'NULL'})
-     RETURNING id, email, org_name, role, created_at, terms_accepted_at`,
+     RETURNING id, email, org_name, role, created_at, terms_accepted_at, auth_version`,
     [email.toLowerCase().trim(), passwordHash, orgName || null]
   );
   return rows[0];
@@ -24,7 +24,7 @@ export async function findUserByEmail(email) {
 
 export async function findUserById(id) {
   const { rows } = await pool.query(
-    `SELECT id, email, org_name, role, created_at FROM users WHERE id = $1`,
+    `SELECT id, email, org_name, role, created_at, auth_version FROM users WHERE id = $1`,
     [id]
   );
   return rows[0] || null;
@@ -77,7 +77,42 @@ export async function invalidateOtherPasswordResets(userId) {
 }
 
 export async function updateUserPassword(userId, passwordHash) {
-  await pool.query(`UPDATE users SET password_hash = $1 WHERE id = $2`, [passwordHash, userId]);
+  await pool.query(`UPDATE users SET password_hash = $1, auth_version = auth_version + 1 WHERE id = $2`, [passwordHash, userId]);
+}
+
+// Lock the user first to serialize resets for the same account. Recheck the
+// one-time token inside the transaction, then change the password, revoke all
+// sessions and consume outstanding links together. No partial reset on failure.
+export async function resetPasswordWithToken(tokenHash, passwordHash) {
+  const client = await pool.connect();
+  try {
+    await client.query('BEGIN');
+    const { rows: users } = await client.query(
+      `SELECT u.id FROM users u JOIN password_resets r ON r.user_id = u.id
+       WHERE r.token_hash = $1 FOR UPDATE OF u`, [tokenHash]
+    );
+    if (!users.length) { await client.query('ROLLBACK'); return false; }
+    const userId = users[0].id;
+    const { rows: resets } = await client.query(
+      `SELECT id FROM password_resets WHERE token_hash = $1
+       AND used_at IS NULL AND expires_at > now() FOR UPDATE`, [tokenHash]
+    );
+    if (!resets.length) { await client.query('ROLLBACK'); return false; }
+    await client.query(
+      `UPDATE users SET password_hash = $1, auth_version = auth_version + 1 WHERE id = $2`,
+      [passwordHash, userId]
+    );
+    await client.query(
+      `UPDATE password_resets SET used_at = now() WHERE user_id = $1 AND used_at IS NULL`, [userId]
+    );
+    await client.query('COMMIT');
+    return true;
+  } catch (err) {
+    await client.query('ROLLBACK');
+    throw err;
+  } finally {
+    client.release();
+  }
 }
 
 export async function createAnalysisRow({ userId, fileName }) {
@@ -148,22 +183,6 @@ export async function listByBiasRiskLevel(riskLevel, { userId, limit = 200 } = {
   return rows;
 }
 
-export async function listSharedHistory({ search } = {}) {
-  if (search) {
-    const { rows } = await pool.query(
-      `SELECT * FROM analyses WHERE shared = true
-       AND (file_name ILIKE $1 OR result_json::text ILIKE $1)
-       ORDER BY created_at DESC LIMIT 200`,
-      [`%${search}%`]
-    );
-    return rows;
-  }
-  const { rows } = await pool.query(
-    `SELECT * FROM analyses WHERE shared = true ORDER BY created_at DESC LIMIT 200`
-  );
-  return rows;
-}
-
 export async function setShared(id, userId, shared) {
   await pool.query(
     `UPDATE analyses SET shared = $3 WHERE id = $1 AND user_id = $2`,
@@ -221,13 +240,14 @@ export async function listRecipients(analysisId, ownerUserId) {
 }
 
 // List every report that has been shared TO this user's email (their "Shared With Me" view).
-export async function listReceivedShares(recipientEmail) {
+export async function listReceivedShares(recipientEmail, { search = null } = {}) {
   const { rows } = await pool.query(
     `SELECT a.* FROM analyses a
      JOIN analysis_recipients r ON r.analysis_id = a.id
      WHERE r.recipient_email = $1
+       AND ($2::text IS NULL OR a.file_name ILIKE $2 OR a.result_json::text ILIKE $2)
      ORDER BY a.created_at DESC LIMIT 200`,
-    [recipientEmail.toLowerCase().trim()]
+    [recipientEmail.toLowerCase().trim(), search ? `%${search}%` : null]
   );
   return rows;
 }

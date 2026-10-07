@@ -44,10 +44,10 @@ export default function CapacityModal(props) {
   var apiFetch = props.apiFetch;
   var onClose = props.onClose;
 
-  var subscribingState = useState(false); var subscribing = subscribingState[0], setSubscribing = subscribingState[1];
-  var buyingCreditsState = useState(false); var buyingCredits = buyingCreditsState[0], setBuyingCredits = buyingCreditsState[1];
-  var actionErrorState = useState(null); var actionError = actionErrorState[0], setActionError = actionErrorState[1];
-  var customCreditAmountState = useState(""); var customCreditAmount = customCreditAmountState[0], setCustomCreditAmount = customCreditAmountState[1];
+  var [subscribing, setSubscribing] = useState(false);
+  var [buyingCredits, setBuyingCredits] = useState(false);
+  var [actionError, setActionError] = useState(null);
+  var [customCreditAmount, setCustomCreditAmount] = useState("");
 
   if (!capacityError) return null;
 

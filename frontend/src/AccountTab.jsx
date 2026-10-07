@@ -10,8 +10,8 @@
 //   <button onClick={() => setMode("account")}>Account</button>
 //   {mode === "account" ? <AccountTab apiFetch={apiFetch} /> : null}
 
-import React, { useState, useCallback, useEffect } from "react";
-import { colors, fonts, radius } from "./theme";
+import { useState, useCallback, useEffect } from "react";
+import { radius } from "./theme";
 
 // Minimum is $6, not $5 (found 2026-08-06) — matches OVERAGE_CREDIT_COST_CENTS
 // (backend/src/db.js) exactly, the real per-upload overage rate. A $5
@@ -25,20 +25,20 @@ var CREDIT_PACK_MIN_USD = 6;
 export default function AccountTab(props) {
   var apiFetch = props.apiFetch;
 
-  var accountState = useState(null); var account = accountState[0], setAccount = accountState[1];
-  var loadingState = useState(true); var loading = loadingState[0], setLoading = loadingState[1];
-  var errorState = useState(null); var error = errorState[0], setError = errorState[1];
+  var [account, setAccount] = useState(null);
+  var [loading, setLoading] = useState(true);
+  var [error, setError] = useState(null);
 
-  var addEmailState = useState(""); var addEmail = addEmailState[0], setAddEmail = addEmailState[1];
-  var addErrorState = useState(null); var addError = addErrorState[0], setAddError = addErrorState[1];
+  var [addEmail, setAddEmail] = useState("");
+  var [addError, setAddError] = useState(null);
 
-  var subscribingState = useState(false); var subscribing = subscribingState[0], setSubscribing = subscribingState[1];
-  var subscribeErrorState = useState(null); var subscribeError = subscribeErrorState[0], setSubscribeError = subscribeErrorState[1];
-  var buyingCreditsState = useState(false); var buyingCredits = buyingCreditsState[0], setBuyingCredits = buyingCreditsState[1];
-  var buyCreditsErrorState = useState(null); var buyCreditsError = buyCreditsErrorState[0], setBuyCreditsError = buyCreditsErrorState[1];
-  var customCreditAmountState = useState(""); var customCreditAmount = customCreditAmountState[0], setCustomCreditAmount = customCreditAmountState[1];
-  var openingPortalState = useState(false); var openingPortal = openingPortalState[0], setOpeningPortal = openingPortalState[1];
-  var portalErrorState = useState(null); var portalError = portalErrorState[0], setPortalError = portalErrorState[1];
+  var [subscribing, setSubscribing] = useState(false);
+  var [subscribeError, setSubscribeError] = useState(null);
+  var [buyingCredits, setBuyingCredits] = useState(false);
+  var [buyCreditsError, setBuyCreditsError] = useState(null);
+  var [customCreditAmount, setCustomCreditAmount] = useState("");
+  var [openingPortal, setOpeningPortal] = useState(false);
+  var [portalError, setPortalError] = useState(null);
 
   var loadAccount = useCallback(function () {
     return (async function () {

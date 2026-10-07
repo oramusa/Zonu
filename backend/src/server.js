@@ -13,9 +13,11 @@ import { uadRouter } from './routes/uad.js';
 import { billingRouter, billingWebhookRouter } from './routes/billing.js';
 import { closeBrowser } from './reportExport.js';
 import { errorHandler } from './middleware/errorHandler.js';
+import { requireTrustedOrigin } from './sessionCookie.js';
 
 const app = express();
-app.use(cors());
+app.use(cors({ origin: new URL(config.frontendUrl).origin, credentials: true }));
+app.use('/api', requireTrustedOrigin);
 
 // billingWebhookRouter's POST /api/billing/webhook MUST be mounted here,
 // BEFORE app.use(express.json()) below — Stripe's signature verification
