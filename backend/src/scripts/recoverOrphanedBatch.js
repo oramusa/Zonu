@@ -10,7 +10,7 @@
 //   node src/scripts/recoverOrphanedBatch.js <bulkJobId> <anthropicBatchId>
 
 import { getBatchResults } from '../aiAnalysis.js';
-import { computeScore, buildBiasAnalysis } from '../scoring.js';
+import { finalizePdfAnalysis } from '../pdfAnalysisResult.js';
 import { saveResult, markError, pool } from '../db.js';
 
 async function run() {
@@ -43,14 +43,8 @@ async function run() {
     if (result.ok) {
       try {
         const parsed = result.data;
-        const scoreDetail = computeScore(parsed);
-        parsed.qualityScore = scoreDetail.score;
-        parsed.recommendation = scoreDetail.recommendation;
-        parsed._scoreDetail = scoreDetail;
-        // Same merge queue.js/bulkPoller.js do for their paths — the AI always
-        // leaves biasAnalysis at riskLevel:"none", so without this, recovered
-        // batches would never surface real Fair Housing findings.
-        parsed.biasAnalysis = buildBiasAnalysis(scoreDetail);
+        finalizePdfAnalysis(parsed);
+        const scoreDetail = parsed._scoreDetail;
         await saveResult(analysis.id, {
           resultJson: parsed,
           qualityScore: scoreDetail.score,

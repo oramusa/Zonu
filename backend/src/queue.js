@@ -8,11 +8,11 @@
  * frontend polls (or gets a webhook/SSE) for status. This also gives you
  * automatic retries if the AI API call fails.
  * ============================================================================ */
-import { Queue, Worker } from 'bullmq';
+import { Queue, Worker, UnrecoverableError } from 'bullmq';
 import IORedis from 'ioredis';
 import { config } from './config.js';
 import { analyzeAppraisalPdf } from './aiAnalysis.js';
-import { computeScore, buildBiasAnalysis } from './scoring.js';
+import { finalizePdfAnalysis } from './pdfAnalysisResult.js';
 import { markProcessing, saveResult, markError } from './db.js';
 
 const connection = new IORedis(config.redisUrl, { maxRetriesPerRequest: null });
@@ -83,16 +83,8 @@ export const worker = new Worker(
     await markProcessing(analysisId);
     try {
       const parsed = await analyzeAppraisalPdf(base64Pdf);
-      const scoreDetail = computeScore(parsed);
-      parsed.qualityScore = scoreDetail.score;
-      parsed.recommendation = scoreDetail.recommendation;
-      parsed._scoreDetail = scoreDetail;
-
-      // Merge Fair Housing findings from the deterministic scoring engine
-      // back into biasAnalysis so the frontend can find them in the expected
-      // location. The AI no longer generates these — scoring.js does.
-      // buildBiasAnalysis is shared with bulkPoller.js — do not duplicate this logic.
-      parsed.biasAnalysis = buildBiasAnalysis(scoreDetail);
+      finalizePdfAnalysis(parsed);
+      const scoreDetail = parsed._scoreDetail;
 
       await saveResult(analysisId, {
         resultJson: parsed,
@@ -102,6 +94,8 @@ export const worker = new Worker(
       });
     } catch (err) {
       await markError(analysisId, err.message || 'Analysis failed');
+      // Contradictory extraction needs source review, not paid automatic retries.
+      if (err.code === 'PDF_EXTRACTION_UNVERIFIED') throw new UnrecoverableError(err.message);
       throw err;
     }
   },

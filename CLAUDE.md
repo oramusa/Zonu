@@ -2,6 +2,23 @@
 
 **Role:** Coding Agent for CompCheck. This file is auto-loaded by Claude Code — keep it current as the codebase evolves.
 
+## PDF consistency guard (2026-10-07)
+
+Real source review found PDF Site/GLA confusion. PDF extraction now requires
+sale price / GLA to agree with the independently copied printed price per sq ft;
+inconsistent or missing critical values fail before scoring, without silent repair
+or automatic paid retries. Worker, batch poller, recovery and validation harness
+share pdfAnalysisResult.js. Displayed PDF flags use the existing scoring engine
+plus a display-only listing-status check. Weights and UAD ingestion are unchanged.
+This is arithmetic consistency, NOT independent source verification: mutually
+consistent model errors can pass. 256 backend tests pass. Subject energy grid reference takes precedence for
+comparison; screen/print Fair Housing disclosures now match existing penalty behavior. Field-type scoring no longer concatenates date/packed-code
+digits into quantities; subject grid references replace unrelated baselines. Unused blank comparable columns (including printed zero totals)
+are omitted conservatively; partially populated properties still fail verification. Live user-PDF
+re-extraction is unverified because no Anthropic credentials are available here.
+Old saved results are untouched and require a new upload. Details:
+docs/pdf-extraction-consistency.md.
+
 ## Authentication security update (2026-10-07)
 
 Browser auth now uses an HttpOnly cookie and same-origin `/api` requests,

@@ -34,3 +34,10 @@ For each file, open the source PDF next to its matching JSON and check:
 Track mismatches in whatever format works for you (a copy of `_summary.md`
 with a "correct/incorrect" column works fine) — no PII from that tracking
 sheet should leave this gitignored folder either.
+
+## PDF consistency update (2026-10-07)
+
+See `../../docs/pdf-extraction-consistency.md`. The harness shares the validated
+finalizer with the worker/batch poller. Arithmetic consistency is not independent
+PDF verification. Existing outputs are skipped; move old output JSON out of the
+ignored output folder before an explicit paid re-extraction.

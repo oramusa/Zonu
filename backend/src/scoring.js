@@ -449,6 +449,19 @@ const parseDollar = (s) => parseFloat((s || '').toString().replace(/[^0-9.]/g, '
 const parseSqft   = (s) => parseFloat((s || '').toString().replace(/[^0-9.]/g, '')) || 0;
 const parsePct    = (s) => parseFloat((s || '').toString().replace(/[^0-9.]/g, '')) / 100 || 0;
 
+// Only scalar quantities may enter percentage arithmetic. Dates and packed
+// UAD codes are not numbers simply because they contain digits.
+const NUMERIC_COMPARISON_FIELDS = new Set(['salePrice', 'site', 'roomCountTotal',
+  'aboveGradeBedrooms', 'aboveGradeBaths', 'grossLivingArea', 'pricePerSqft',
+  'netAdjustment', 'adjustedValue']);
+function scalarQuantity(value) {
+  const match = String(value).trim().match(/^\$?\s*([+-]?(?:\d{1,3}(?:,\d{3})+|\d+)(?:\.\d+)?)\s*(?:sq\.?\s*ft\.?|sqft|sf|\/sf)?$/i);
+  return match ? Number(match[1].replaceAll(',', '')) : null;
+}
+function noFireplace(value) {
+  return /^(?:0(?:\.0+)?|none|no|no fireplaces?)$/i.test(String(value).trim());
+}
+
 // Unlike parseDollar (which strips sign along with $/,/etc, for magnitude-only
 // comparisons), this preserves the sign — needed for arithmetic that actually
 // depends on direction, e.g. salePrice + netAdjustment = adjustedValue. Also
@@ -483,11 +496,12 @@ export const diffLevel = (compVal, compRaw, subVal, subRaw, fieldKey) => {
   // compared against a fixed regulatory %, not the subject value — see the
   // CRITICAL BUG note on computeCompScore. A blank/placeholder subVal must
   // not gate them out here, same reasoning as computeCompScore's own guard.
-  if (!compVal || compVal === '—') return 'none';
-  if (!COMP_ONLY_THRESHOLD_FIELDS.has(fieldKey) && (!subVal || subVal === '—')) return 'none';
+  if (compVal == null || compVal === '' || compVal === '—') return 'none';
+  if (!COMP_ONLY_THRESHOLD_FIELDS.has(fieldKey) && (subVal == null || subVal === '' || subVal === '—')) return 'none';
 
   const norm = (s) => String(s).toLowerCase().replace(/[^a-z0-9]/g, '');
   if (norm(compVal) === norm(subVal)) return 'none';
+  if (fieldKey === 'fireplace' && noFireplace(compVal) && noFireplace(subVal)) return 'none';
 
   // Categorical — any mismatch = major
   if (CATEGORICAL_MAJOR_KEYS.has(fieldKey)) return 'major';
@@ -532,9 +546,9 @@ export const diffLevel = (compVal, compRaw, subVal, subRaw, fieldKey) => {
   }
 
   // Numeric fields — percentage difference from subject
-  const numC = parseDollar(String(compVal));
-  const numS = parseDollar(String(subVal));
-  if (!isNaN(numC) && !isNaN(numS) && numS > 0) {
+  const numC = NUMERIC_COMPARISON_FIELDS.has(fieldKey) ? scalarQuantity(compVal) : null;
+  const numS = NUMERIC_COMPARISON_FIELDS.has(fieldKey) ? scalarQuantity(subVal) : null;
+  if (numC !== null && numS !== null && numS > 0) {
     const diff = Math.abs(numC - numS) / numS;
     const thresholds = NUMERIC_THRESHOLDS[fieldKey] || DEFAULT_NUMERIC_THRESHOLD;
     if (diff >= thresholds.major) return 'major';
@@ -772,7 +786,7 @@ function buildSubjectValues(result) {
     salePrice: av,
     dataSource: '—', verificationSource: '—', saleOrFinancingConcessions: '—',
     dateOfSale: result.appraiser?.effectiveDate || '—', timeAdjustment: '—',
-    location: result.marketConditions?.neighborhoodName || '—',
+    location: result.salesComparison?.subjectLocation || '—',
     leasehold: '—', feeSimple: result.subject?.propertyRights || '—',
     site: si.lotSize || '—', view: '—', designStyle: '—',
     qualityOfConstruction: si.quality || '—', condition: si.condition || '—',
@@ -781,19 +795,19 @@ function buildSubjectValues(result) {
     actualAge: si.actualAge || '—',
     roomCountTotal: si.roomCountTotal || '—',
     aboveGradeBedrooms: si.bedrooms || '—', aboveGradeBaths: si.bathrooms || '—',
-    grossLivingArea: gl, basementFinished: si.basement || '—',
+    grossLivingArea: gl, basementFinished: result.salesComparison?.subjectBasementFinished || si.basement || '—',
     roomsBelowGrade: si.roomsBelowGrade || '—',
     functionalUtility: si.functionalUtility || '—',
     heatingCooling: si.heatingCooling || '—',
-    energyEfficientItems: si.energyEfficientItems || '—',
+    energyEfficientItems: result.salesComparison?.subjectEnergyEfficientItems || si.energyEfficientItems || '—',
     garageCarport: si.garage || '—',
     porchPatioDeck: si.porchPatioDeck || '—',
-    fireplace: si.fireplace || '—',
+    fireplace: si.fireplace ?? '—',
     otherFeatures: si.otherFeatures || '—',
     pricePerSqft: (v && g) ? `$${(v / g).toFixed(0)}/sf` : '—',
     netAdjustment: '—', netAdjustmentPct: '—', grossAdjustmentPct: '—',
     adjustedValue: av, dataSourceValue: '—',
-    effectiveDateSource: result.appraiser?.effectiveDate || '—',
+    effectiveDateSource: result.salesComparison?.subjectEffectiveDateSource || '—',
   };
 }
 
@@ -881,16 +895,16 @@ export function computeCompScore(comp, subjectValues, allFields) {
   const flags = [];
 
   for (const f of allFields) {
-    const s = subjectValues[f.key] || '—';
-    const c = comp[f.key] || '—';
+    const s = subjectValues[f.key] ?? '—';
+    const c = comp[f.key] ?? '—';
     // Comp-only threshold fields (netAdjustmentPct/grossAdjustmentPct) are
     // compared against a fixed regulatory %, not the subject value — a
     // blank subject placeholder must not gate them out. Every other field
     // is a genuine bilateral comp-vs-subject comparison and still requires
     // both sides present.
     const isCompOnlyThresholdField = COMP_ONLY_THRESHOLD_FIELDS.has(f.key);
-    if (c === '—') continue;
-    if (!isCompOnlyThresholdField && s === '—') continue;
+    if (c === '—' || c === '') continue;
+    if (!isCompOnlyThresholdField && (s === '—' || s === '')) continue;
     total++;
 
     const level = diffLevelCompat(c, s, f.key);
@@ -959,9 +973,16 @@ function buildFieldExplanation(fieldKey, fieldLabel, subjectVal, compVal, level)
   if (CATEGORICAL_MAJOR_KEYS.has(fieldKey)) {
     return `${severity}: ${fieldLabel} mismatch — subject is ${subjectVal}, comparable is ${compVal}. This type of mismatch requires explicit explanation in the appraisal report.`;
   }
+  if (fieldKey === 'actualAge') {
+    const gap = Math.abs(parseInt(String(compVal), 10) - parseInt(String(subjectVal), 10));
+    return `${severity}: Actual age differs by ${gap} years (${subjectVal} vs. ${compVal}). Threshold: yellow ≥ ${AGE_DIFF_THRESHOLDS.minor} years, red ≥ ${AGE_DIFF_THRESHOLDS.major} years.`;
+  }
+  if (fieldKey === 'dateOfSale' || fieldKey === 'effectiveDateSource') {
+    return `${severity}: ${fieldLabel} — subject reference is "${subjectVal}", comparable is "${compVal}". Review the source dates/status; no percentage difference or sale-age threshold is inferred.`;
+  }
   // Numeric — compute and report the percentage difference
-  const numS = parseDollar(String(subjectVal));
-  const numC = parseDollar(String(compVal));
+  const numS = NUMERIC_COMPARISON_FIELDS.has(fieldKey) ? scalarQuantity(subjectVal) : null;
+  const numC = NUMERIC_COMPARISON_FIELDS.has(fieldKey) ? scalarQuantity(compVal) : null;
   if (numS > 0 && numC > 0) {
     const diff = Math.round(Math.abs(numC - numS) / numS * 100);
     const t = NUMERIC_THRESHOLDS[fieldKey] || DEFAULT_NUMERIC_THRESHOLD;
