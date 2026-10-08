@@ -1,0 +1,51 @@
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { computeScore, diffLevelCompat, buildFieldExplanation } from '../src/scoring.js';
+
+test('date and packed-code digits never become percentage quantities', () => {
+  for (const [key, comp, subject] of [
+    ['dateOfSale', 's04/22;c01/22', '01/03/2023'],
+    ['effectiveDateSource', '12/04/2023', '01/03/2023'],
+    ['basementFinished', '448sf224sfwo', 'Full Basement; Area 454 sf; Basement Finish 75%'],
+    ['roomsBelowGrade', '1rr0br0.0ba0o', '2rr1br1.0ba0o'],
+  ]) {
+    assert.equal(diffLevelCompat(comp, subject, key), 'minor');
+    const text = buildFieldExplanation(key, key, subject, comp, 'minor');
+    assert.doesNotMatch(text, /differs by \d+%/);
+    assert.ok(text.includes(comp));
+  }
+});
+test('absence aliases for fireplaces match without suppressing real count differences', () => {
+  for (const zero of ['0', 0, '0.0', 'None', 'No']) {
+    assert.equal(diffLevelCompat('None', zero, 'fireplace'), 'none');
+  }
+  assert.equal(diffLevelCompat('1', 'None', 'fireplace'), 'minor');
+});
+test('actual age explanation uses existing absolute year thresholds', () => {
+  assert.equal(diffLevelCompat('114', '83', 'actualAge'), 'major');
+  assert.match(buildFieldExplanation('actualAge', 'Age', '83', '114', 'major'), /31 years/);
+});
+test('scalar price and GLA comparisons retain existing thresholds and real zero differences', () => {
+  assert.equal(diffLevelCompat('1132 sq. ft.', '879', 'grossLivingArea'), 'major');
+  assert.equal(diffLevelCompat('1049 sq. ft.', '879', 'grossLivingArea'), 'minor');
+  assert.equal(diffLevelCompat('23.6%', '—', 'grossAdjustmentPct'), 'minor');
+  assert.equal(diffLevelCompat('25%', '—', 'grossAdjustmentPct'), 'major');
+  assert.equal(diffLevelCompat(0, '100000', 'salePrice'), 'major');
+  assert.match(buildFieldExplanation('grossLivingArea', 'GLA', '879', '1132', 'major'), /29%/);
+});
+test('subject grid references replace unrelated neighborhood/effective-date baselines', () => {
+  const input = { appraiser: { effectiveDate: '01/03/2023' }, marketConditions: { neighborhoodName: 'Synthetic district' },
+    siteAndImprovements: { fireplace: 0, basement: 'Narrative basement', grossLivingArea: '879' },
+    salesComparison: { appraisedValue: '100000', subjectLocation: 'N;Res;', subjectBasementFinished: '454sf340sfwo',
+      subjectEffectiveDateSource: '12/04/2023', comps: [{ compNumber: 1, location: 'N;Res;',
+        basementFinished: '454sf340sfwo', effectiveDateSource: '12/04/2023', fireplace: 'None' }] } };
+  const score = computeScore(input);
+  assert.equal(score.subjectValues.location, 'N;Res;');
+  assert.equal(score.subjectValues.basementFinished, '454sf340sfwo');
+  assert.equal(score.subjectValues.effectiveDateSource, '12/04/2023');
+  assert.equal(score.flags.length, 0);
+  delete input.salesComparison.subjectLocation; delete input.salesComparison.subjectEffectiveDateSource;
+  const missing = computeScore(input);
+  assert.equal(missing.subjectValues.location, '—');
+  assert.equal(missing.subjectValues.effectiveDateSource, '—');
+});

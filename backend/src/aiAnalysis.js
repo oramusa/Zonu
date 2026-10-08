@@ -37,6 +37,7 @@ export const SYSTEM_PROMPT = `You are an expert mortgage underwriter and apprais
   "siteAndImprovements": { "lotSize": "", "zoning": "", "utilities": "", "yearBuilt": "", "actualAge": "", "effectiveAge": "", "grossLivingArea": "", "bedrooms": "", "bathrooms": "", "condition": "", "quality": "", "basement": "", "garage": "", "roomCountTotal": "", "roomsBelowGrade": "", "functionalUtility": "", "heatingCooling": "", "energyEfficientItems": "", "porchPatioDeck": "", "fireplace": "", "otherFeatures": "" },
   "salesComparison": {
     "appraisedValue": "",
+    "subjectLocation": "", "subjectBasementFinished": "", "subjectEffectiveDateSource": "",
     "comps": [ { "compNumber": 1, "page": "", "address": "", "proximity": "", "salePrice": "", "grossLivingArea": "", "actualAge": "", "dataSource": "", "verificationSource": "", "saleOrFinancingConcessions": "", "dateOfSale": "", "timeAdjustment": "", "location": "", "leasehold": "", "feeSimple": "", "site": "", "view": "", "designStyle": "", "qualityOfConstruction": "", "condition": "", "roomCountTotal": "", "aboveGradeBedrooms": "", "aboveGradeBaths": "", "basementFinished": "", "roomsBelowGrade": "", "functionalUtility": "", "heatingCooling": "", "energyEfficientItems": "", "garageCarport": "", "porchPatioDeck": "", "fireplace": "", "otherFeatures": "", "pricePerSqft": "", "netAdjustment": "", "netAdjustmentPct": "", "grossAdjustmentPct": "", "adjustedValue": "", "dataSourceValue": "", "effectiveDateSource": "" } ],
     "netAdjustmentRange": "", "grossAdjustmentRange": ""
   },
@@ -62,6 +63,8 @@ EXTRACTION RULES:
 
 2. SUBJECT PROPERTY: Extract these fields from the Improvements section: roomCountTotal (total room count, e.g. "6", NOT a bed/bath combo), roomsBelowGrade, functionalUtility, heatingCooling, energyEfficientItems, porchPatioDeck, fireplace, otherFeatures.
    - actualAge and effectiveAge: read from the Improvements section (e.g. "Actual Age" and "Effective Age" fields). These are almost always present on a 1004 — if you cannot find them, double-check before leaving them blank.
+
+2c. SUBJECT GRID REFERENCES: Copy subjectLocation, subjectBasementFinished and subjectEffectiveDateSource verbatim from the Sales Comparison SUBJECT column Location, Basement & Finished and Effective Date of Data Source(s) rows. Never substitute the neighborhood name for the Location code or the appraisal effective date for a data-source date. Preserve the subject basement packed code separately from the Improvements narrative. Leave absent reference fields empty.
 
 2a. SITE / GROSS LIVING AREA — CRITICAL ROW SEPARATION:
    - site is ONLY the Site (land/lot area) row. grossLivingArea is ONLY the Gross Living Area row beneath Above Grade room counts. Never copy Site into GLA. Follow the same comparable column vertically; do not shift columns.

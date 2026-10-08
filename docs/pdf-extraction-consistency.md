@@ -62,3 +62,21 @@ nonzero amount retains the row and its required-field checks. Original comparabl
 numbers are preserved. All-blank output still fails. 250 backend tests pass,
 including single/batch extraction and scoring-equivalence regression coverage.
 The live source-PDF retest remains pending.
+
+## Field-type scoring follow-up
+
+The live four-comparable retest confirmed correct GLA values and removed the
+false 23.6%-exceeds-25% claim, but surfaced existing scoring-type errors.
+Only scalar quantity fields now enter relative-percentage arithmetic; dates,
+packed basement/room codes and other categorical strings retain contextual
+mismatch handling, with no fabricated numerical percentage. Date mismatches
+remain minor source-review notes, not a new elapsed-sale-age policy. Age
+explanations use the existing absolute year gaps. Fireplace zero/None aliases
+match, while positive counts remain distinct. Zero numeric values are preserved.
+Subject Location and Effective Date of Data Source(s) must come from their
+actual subject grid references, rather than a neighborhood name or appraisal
+effective date. Missing references are not invented. Subject packed basement
+can be copied separately from the Improvements narrative. Weights and numeric
+thresholds are unchanged; corrected field handling can change resulting scores.
+255 backend tests pass. Live re-extraction with these new reference fields is
+still pending. Historic saved scores/results are unchanged.
