@@ -80,3 +80,23 @@ can be copied separately from the Improvements narrative. Weights and numeric
 thresholds are unchanged; corrected field handling can change resulting scores.
 255 backend tests pass. Live re-extraction with these new reference fields is
 still pending. Historic saved scores/results are unchanged.
+
+## Energy grid reference and Fair Housing disclosure follow-up
+
+The next live test confirmed scalar/date/code fixes but the Improvements energy
+value still differed from the source subject grid. PDF extraction now copies
+subjectEnergyEfficientItems independently from the subject Sales Comparison
+grid. That reference takes precedence for grid comparison without overwriting
+the separately extracted Improvements value or hardcoding a customer value.
+Absent grid references retain the legacy fallback; live extraction accuracy
+remains to be checked.
+
+Screen and printed reports now explain that language indicators can add risk
+penalty points and direct users to Summary for applied points. The universal
+no-match disclosure is replaced with wording applicable to either matched or
+unmatched text. This changes presentation only, not Fair Housing weights,
+thresholds, detection or decision policy.
+
+Validation: 256 backend tests, frontend lint/build and synthetic Chromium
+authentication/print/PDF smoke checks pass. No real PDF/API extraction was
+performed from this workspace. A fresh user upload is still required.

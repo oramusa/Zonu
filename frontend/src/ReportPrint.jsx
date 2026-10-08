@@ -322,14 +322,14 @@ function ReportPrintContent() {
           <div style={section}>
             <h3 style={{ ...sectionTitle, marginBottom: 4 }}>Fair Housing Language Review</h3>
             <p style={{ color: "#94a3b8", fontSize: 12, margin: "0 0 16px" }}>
-              Scans narrative comments and descriptions for language that may raise Fair Housing Act concerns. This is informational only and does not affect the Risk Score. Always use independent professional judgment, this is not legal advice.
+              Scans narrative comments and descriptions for language that may raise Fair Housing Act concerns. Detected language indicators can add penalty points to the Risk Score under the scoring methodology; the Summary shows the applied points. Always use independent professional judgment, this is not legal advice.
             </p>
             <div style={{ display: "inline-block", background: levelBg, color: levelColor, padding: "6px 14px", borderRadius: 6, fontWeight: 700, fontSize: 13, marginBottom: 16 }}>
               {levelLabel}
             </div>
             {ba.summary ? <p style={{ color: "#5b6b80", lineHeight: 1.7, margin: "0 0 18px" }}>{ba.summary}</p> : null}
             <div className="fh-disclosure" style={{ background: "rgba(13,148,136,0.1)", border: "1px solid rgba(13,148,136,0.3)", borderRadius: 6, padding: "10px 14px", fontSize: 11.5, color: "#7a5c1e", lineHeight: 1.6, marginBottom: 18 }}>
-              This result reflects only that CompCheck's defined term and pattern list did not match the narrative text provided — it is not a certification or legal determination of Fair Housing Act compliance and does not substitute for review by qualified legal counsel or a compliance professional. See the AI & Fair Housing Disclaimer for the full disclosure.
+              This review checks only the narrative text provided against CompCheck's defined term and pattern list — it is not a certification or legal determination of Fair Housing Act compliance and does not substitute for review by qualified legal counsel or a compliance professional. See the AI & Fair Housing Disclaimer for the full disclosure.
             </div>
             {ba.findings && ba.findings.length > 0 ? (
               <div>

@@ -641,7 +641,7 @@ function ResultView(props) {
             <div>
               <h3 style={{ margin: "0 0 4px", color: "#0F1B2E" }}>Fair Housing Language Review</h3>
               <p style={{ color: "#94a3b8", fontSize: 12, margin: "0 0 16px" }}>
-                Scans narrative comments and descriptions for language that may raise Fair Housing Act concerns. This is informational only and does not affect the Risk Score. Always use independent professional judgment, this is not legal advice.
+                Scans narrative comments and descriptions for language that may raise Fair Housing Act concerns. Detected language indicators can add penalty points to the Risk Score under the scoring methodology; the Summary shows the applied points. Always use independent professional judgment, this is not legal advice.
               </p>
               <div style={{ display: "inline-block", background: levelBg, color: levelColor, padding: "6px 14px", borderRadius: BR, fontWeight: 700, fontSize: 13, marginBottom: 16 }}>
                 {levelLabel}
@@ -650,7 +650,7 @@ function ResultView(props) {
               <div className="fh-disclosure" style={{ background: colors.brassSoft, border: "1px solid rgba(13,148,136,0.3)", borderRadius: BR, padding: "10px 14px", display: "flex", alignItems: "flex-start", gap: 8, fontSize: 12, color: "#7a5c1e", fontFamily: fonts.mono, lineHeight: 1.6, marginBottom: 18 }}>
                 <span>⚠️</span>
                 <span>
-                  This result reflects only that CompCheck's defined term and pattern list did not match the narrative text provided — it is not a certification or legal determination of Fair Housing Act compliance and does not substitute for review by qualified legal counsel or a compliance professional.{" "}
+                  This review checks only the narrative text provided against CompCheck's defined term and pattern list — it is not a certification or legal determination of Fair Housing Act compliance and does not substitute for review by qualified legal counsel or a compliance professional.{" "}
                   <a href="/disclaimer" target="_blank" rel="noopener noreferrer" style={{ color: "#7a5c1e", fontWeight: 700, textDecoration: "underline" }}>Read the full disclosure</a>
                 </span>
               </div>

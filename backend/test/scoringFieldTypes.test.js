@@ -49,3 +49,18 @@ test('subject grid references replace unrelated neighborhood/effective-date base
   assert.equal(missing.subjectValues.location, '—');
   assert.equal(missing.subjectValues.effectiveDateSource, '—');
 });
+
+
+test('subject energy grid value takes precedence without overwriting independently extracted values', () => {
+  const input = { siteAndImprovements: { energyEfficientItems: 'None' },
+    salesComparison: { subjectEnergyEfficientItems: 'Standard', comps: [
+      { compNumber: 1, energyEfficientItems: 'Standard' },
+      { compNumber: 2, energyEfficientItems: 'Solar panels' },
+    ] } };
+  const score = computeScore(input);
+  assert.equal(score.subjectValues.energyEfficientItems, 'Standard');
+  assert.equal(input.siteAndImprovements.energyEfficientItems, 'None');
+  assert.equal(score.flags.filter(f => f.fieldKey === 'energyEfficientItems').length, 1);
+  delete input.salesComparison.subjectEnergyEfficientItems;
+  assert.equal(computeScore(input).subjectValues.energyEfficientItems, 'None');
+});

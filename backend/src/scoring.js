@@ -799,7 +799,7 @@ function buildSubjectValues(result) {
     roomsBelowGrade: si.roomsBelowGrade || '—',
     functionalUtility: si.functionalUtility || '—',
     heatingCooling: si.heatingCooling || '—',
-    energyEfficientItems: si.energyEfficientItems || '—',
+    energyEfficientItems: result.salesComparison?.subjectEnergyEfficientItems || si.energyEfficientItems || '—',
     garageCarport: si.garage || '—',
     porchPatioDeck: si.porchPatioDeck || '—',
     fireplace: si.fireplace ?? '—',
