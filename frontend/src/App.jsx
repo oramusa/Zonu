@@ -606,7 +606,7 @@ function ResultView(props) {
         {activeTab === "flags" ? (
           <div>
             <h3 style={{ margin: "0 0 4px", color: "#0F1B2E" }}>Review Flags</h3>
-            <p style={{ color: "#94a3b8", fontSize: 12, margin: "0 0 16px" }}>Contextual AI notes. The Risk Score is calculated separately from the red/yellow field differences in Compare Homes.</p>
+            <p style={{ color: "#94a3b8", fontSize: 12, margin: "0 0 16px" }}>{result._pdfValidation ? "Arithmetic consistency checks and field differences from the scoring engine. Listing-status checks do not add scoring points." : "Contextual AI notes. The Risk Score is calculated separately from the red/yellow field differences in Compare Homes."}</p>
             {sortedFlags.length === 0 ? (
               <div style={{ textAlign: "center", padding: 32, color: "#16a34a", fontWeight: 600 }}>No flags found, appraisal looks clean!</div>
             ) : (

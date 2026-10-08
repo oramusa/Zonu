@@ -289,7 +289,7 @@ function ReportPrintContent() {
 
       <div style={{ ...section, pageBreakBefore: "always" }}>
         <h3 style={{ ...sectionTitle, marginBottom: 4 }}>Review Flags</h3>
-        <p style={{ color: "#94a3b8", fontSize: 12, margin: "0 0 16px" }}>Contextual notes. The Risk Score is calculated separately from the red/yellow field differences in Compare Homes.</p>
+        <p style={{ color: "#94a3b8", fontSize: 12, margin: "0 0 16px" }}>{result._pdfValidation ? "Arithmetic consistency checks and field differences from the scoring engine. Listing-status checks do not add scoring points." : "Contextual notes. The Risk Score is calculated separately from the red/yellow field differences in Compare Homes."}</p>
         {sortedFlags.length === 0 ? (
           <div style={{ textAlign: "center", padding: 32, color: "#16a34a", fontWeight: 600 }}>No flags found, appraisal looks clean!</div>
         ) : (
