@@ -20,9 +20,26 @@ function positiveNumber(value) {
   return number > 0 && Number.isFinite(number) ? number : null;
 }
 
+const blankZeroFields = new Set(['salePrice', 'grossLivingArea', 'pricePerSqft',
+  'netAdjustment', 'netAdjustmentPct', 'grossAdjustmentPct', 'adjustedValue']);
+
+// Unused form columns can contain printed zero totals. Never discard a row
+// with an address, property details, an unknown value or a nonzero amount.
+function isBlankFormColumn(comp) {
+  if (!comp || typeof comp !== 'object' || Array.isArray(comp)) return false;
+  return Object.entries(comp).every(([key, value]) => {
+    if (key === 'compNumber' || key === 'page') return true;
+    if (value == null || (typeof value === 'string' && value.trim() === '')) return true;
+    if (!blankZeroFields.has(key)) return false;
+    return value === 0 || (typeof value === 'string' && /^\$?\s*[+-]?0+(?:\.0+)?\s*(?:%|sq\.?\s*ft\.?|sqft|sf)?$/i.test(value.trim()));
+  });
+}
+
 export function validatePdfExtraction(parsed) {
   const issues = [];
-  const comps = parsed?.salesComparison?.comps;
+  const extractedComps = parsed?.salesComparison?.comps;
+  const comps = Array.isArray(extractedComps) ? extractedComps.filter(comp => !isBlankFormColumn(comp)) : extractedComps;
+  if (Array.isArray(comps)) parsed.salesComparison.comps = comps;
   if (!Array.isArray(comps) || comps.length === 0) issues.push('No comparable rows were extracted.');
   const subjectGla = positiveNumber(parsed?.siteAndImprovements?.grossLivingArea);
   if (!subjectGla) issues.push('Subject gross living area is missing or ambiguous.');

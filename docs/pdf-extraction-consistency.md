@@ -51,3 +51,14 @@ original PDF. Compare each comp's Site, GLA, sale price, price/sq ft and adjustm
 with its source column. If extraction contradicts the source, stop; do not call it
 verified. Download the new report and check the same values/flags there. Keep real
 PDFs and extracted JSON in the ignored backend/validation/fixtures and output paths.
+
+## Blank form columns follow-up
+
+User retesting exposed unused comparable columns being extracted as properties.
+The prompt now omits unused columns and the shared validation boundary removes
+only rows whose non-metadata fields are empty or whose amount/area/adjustment
+fields contain zero defaults. Any address, property detail, unknown value or
+nonzero amount retains the row and its required-field checks. Original comparable
+numbers are preserved. All-blank output still fails. 250 backend tests pass,
+including single/batch extraction and scoring-equivalence regression coverage.
+The live source-PDF retest remains pending.

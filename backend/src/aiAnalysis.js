@@ -58,7 +58,7 @@ export const SYSTEM_PROMPT = `You are an expert mortgage underwriter and apprais
 
 EXTRACTION RULES:
 
-1. COMPARABLE SALES: Extract ALL comparable sales found anywhere in the document (page 1, page 2, addenda). Do NOT stop at 3 comps.
+1. COMPARABLE SALES: Extract ALL populated comparable sales/listings found anywhere in the document (page 1, page 2, addenda). Do NOT stop at 3 comps. Omit unused blank form columns: a printed comparable number, page number, zero price/sq ft or zero adjustment total alone does not identify a property. Preserve original comp numbers. Keep partially populated property columns even when required values are unreadable; never drop a real comparable to pass validation.
 
 2. SUBJECT PROPERTY: Extract these fields from the Improvements section: roomCountTotal (total room count, e.g. "6", NOT a bed/bath combo), roomsBelowGrade, functionalUtility, heatingCooling, energyEfficientItems, porchPatioDeck, fireplace, otherFeatures.
    - actualAge and effectiveAge: read from the Improvements section (e.g. "Actual Age" and "Effective Age" fields). These are almost always present on a 1004 — if you cannot find them, double-check before leaving them blank.

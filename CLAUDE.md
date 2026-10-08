@@ -11,7 +11,8 @@ or automatic paid retries. Worker, batch poller, recovery and validation harness
 share pdfAnalysisResult.js. Displayed PDF flags use the existing scoring engine
 plus a display-only listing-status check. Weights and UAD ingestion are unchanged.
 This is arithmetic consistency, NOT independent source verification: mutually
-consistent model errors can pass. 246 backend tests pass. Live user-PDF
+consistent model errors can pass. 250 backend tests pass. Unused blank comparable columns (including printed zero totals)
+are omitted conservatively; partially populated properties still fail verification. Live user-PDF
 re-extraction is unverified because no Anthropic credentials are available here.
 Old saved results are untouched and require a new upload. Details:
 docs/pdf-extraction-consistency.md.

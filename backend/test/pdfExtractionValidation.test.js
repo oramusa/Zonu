@@ -19,6 +19,47 @@ function swapped() {
   data.salesComparison.comps[2].grossLivingArea = '1568';
   return data;
 }
+function withBlankColumns() {
+  const data = fixture();
+  data.salesComparison.comps.push({ compNumber: 5, page: '5', address: '', salePrice: '', grossLivingArea: '', pricePerSqft: '' },
+    { compNumber: 6, page: '5', address: '', salePrice: '', grossLivingArea: '', pricePerSqft: '0.00',
+      netAdjustment: '$0', netAdjustmentPct: '0.0%', grossAdjustmentPct: '0.0%', adjustedValue: 0 });
+  return data;
+}
+test('unused blank columns and printed zero totals do not enter scoring', () => {
+  const expected = finalizePdfAnalysis(fixture());
+  const data = finalizePdfAnalysis(withBlankColumns());
+  assert.deepEqual(data.salesComparison.comps.map(c => c.compNumber), [1, 2, 3]);
+  assert.equal(data._pdfValidation.comparableCount, 3);
+  assert.deepEqual(data._scoreDetail, expected._scoreDetail);
+});
+test('partially populated comparables are never removed to bypass verification', () => {
+  for (const details of [{ address: 'Synthetic property' }, { salePrice: '100000' },
+    { site: '1500 sf' }, { pricePerSqft: 'unknown' }, { adjustedValue: '1' }, { dateOfSale: 'Active' }]) {
+    const data = withBlankColumns(); Object.assign(data.salesComparison.comps[3], details);
+    assert.throws(() => finalizePdfAnalysis(data), PdfExtractionValidationError);
+    assert.equal(data.qualityScore, undefined);
+    assert.equal(data.salesComparison.comps.some(c => c.compNumber === 5), true);
+  }
+});
+test('all blank columns fail and genuine nonconsecutive comp numbers are preserved', () => {
+  const data = withBlankColumns(); data.salesComparison.comps.splice(0, 3);
+  assert.throws(() => validatePdfExtraction(data), /No comparable/);
+  const valid = fixture(); valid.salesComparison.comps[2].compNumber = 6;
+  assert.doesNotThrow(() => validatePdfExtraction(valid));
+  assert.equal(valid.salesComparison.comps[2].compNumber, 6);
+});
+test('single and batch extraction both remove unused columns', async () => {
+  const message = { content: [{ type: 'text', text: JSON.stringify(withBlankColumns()) }] };
+  const client = { messages: { create: async () => message }, beta: { messages: { batches: {
+    results: async function* () { yield { custom_id: 'blank-columns', result: { type: 'succeeded', message } }; },
+  } } } };
+  const single = await analyzeAppraisalPdf('synthetic-base64', client);
+  assert.equal(single.salesComparison.comps.length, 3);
+  const batch = await getBatchResults('synthetic-batch', client);
+  assert.equal(batch[0].ok, true);
+  assert.equal(batch[0].data.salesComparison.comps.length, 3);
+});
 test('accepts source-consistent GLA and preserves distinct Site values', () => {
   const data = fixture();
   assert.equal(validatePdfExtraction(data).comparableCount, 3);
