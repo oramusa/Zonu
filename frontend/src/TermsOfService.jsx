@@ -16,7 +16,7 @@
 //   const isTermsRoute = /^\/terms\/?$/.test(window.location.pathname);
 //   {isTermsRoute ? <TermsOfService /> : ...}
 
-import React from "react";
+
 import { colors, fonts, radius } from "./theme";
 
 function PlaceholderNote(props) {

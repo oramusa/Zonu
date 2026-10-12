@@ -14,25 +14,25 @@
 // same one already defined in App.jsx, which attaches the JWT and
 // API_BASE automatically.
 
-import React, { useState, useCallback, useEffect } from "react";
-import { colors, fonts, radius } from "./theme";
+import { useState, useCallback, useEffect } from "react";
+import { radius } from "./theme";
 
 export default function ConnectionsTab(props) {
   var apiFetch = props.apiFetch;
 
-  var teamState = useState([]); var team = teamState[0], setTeam = teamState[1];
-  var orgNameState = useState(""); var orgName = orgNameState[0], setOrgName = orgNameState[1];
-  var orgInputState = useState(""); var orgInput = orgInputState[0], setOrgInput = orgInputState[1];
-  var orgErrorState = useState(null); var orgError = orgErrorState[0], setOrgError = orgErrorState[1];
-  var orgSavedState = useState(false); var orgSaved = orgSavedState[0], setOrgSaved = orgSavedState[1];
-  var contactsState = useState([]); var contacts = contactsState[0], setContacts = contactsState[1];
-  var incomingState = useState([]); var incoming = incomingState[0], setIncoming = incomingState[1];
-  var outgoingState = useState([]); var outgoing = outgoingState[0], setOutgoing = outgoingState[1];
-  var loadingState = useState(true); var loading = loadingState[0], setLoading = loadingState[1];
-  var errorState = useState(null); var error = errorState[0], setError = errorState[1];
-  var inviteEmailState = useState(""); var inviteEmail = inviteEmailState[0], setInviteEmail = inviteEmailState[1];
-  var inviteErrorState = useState(null); var inviteError = inviteErrorState[0], setInviteError = inviteErrorState[1];
-  var inviteSentState = useState(false); var inviteSent = inviteSentState[0], setInviteSent = inviteSentState[1];
+  var [team, setTeam] = useState([]);
+  var [orgName, setOrgName] = useState("");
+  var [orgInput, setOrgInput] = useState("");
+  var [orgError, setOrgError] = useState(null);
+  var [orgSaved, setOrgSaved] = useState(false);
+  var [contacts, setContacts] = useState([]);
+  var [incoming, setIncoming] = useState([]);
+  var [outgoing, setOutgoing] = useState([]);
+  var [loading, setLoading] = useState(true);
+  var [error, setError] = useState(null);
+  var [inviteEmail, setInviteEmail] = useState("");
+  var [inviteError, setInviteError] = useState(null);
+  var [inviteSent, setInviteSent] = useState(false);
 
   var loadAll = useCallback(function () {
     return (async function () {

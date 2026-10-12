@@ -11,7 +11,7 @@
 //   const isPrivacyRoute = /^\/privacy\/?$/.test(window.location.pathname);
 //   {isPrivacyRoute ? <PrivacyPolicy /> : ...}
 
-import React from "react";
+
 import { colors, fonts, radius } from "./theme";
 
 function PlaceholderNote(props) {

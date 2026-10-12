@@ -28,46 +28,86 @@
  * Fix: use unzipper.Open (returns a full directory listing with per-entry
  * streams) and extract each entry manually, awaiting each write's 'finish'
  * event individually rather than relying on Extract's aggregate promise.
- * Verified reliable up to 101 entries (the highest tested); no known upper
- * bound.
+ * Verified reliable up to 101 entries in regression tests. Extraction now
+ * enforces path containment and explicit entry/expanded-byte limits.
  * ============================================================================ */
 import fs from 'fs';
 import path from 'path';
 import unzipper from 'unzipper';
+import { Transform } from 'node:stream';
 import { pipeline } from 'node:stream/promises';
 
-async function extractDirectory(directory, extractDir) {
-  const root = path.resolve(extractDir);
-  // Validate every entry before writing any archive content.
-  const destinations = new Set();
-  for (const entry of directory.files) {
-    const name = entry.path.replace(/\\/g, '/');
-    const destination = path.resolve(root, name);
-    if (!name || name.includes('\0') || /^[a-z]:/i.test(name) || name.startsWith('/') ||
-        (destination !== root && !destination.startsWith(root + path.sep)) ||
-        (entry.type === 'File' && destination === root)) throw new Error('Unsafe ZIP entry path.');
-    if (entry.type === 'File') {
-      if (destinations.has(destination)) throw new Error('Duplicate ZIP file path.');
-      destinations.add(destination);
-    }
+// Bound both directory metadata and actual streamed bytes: ZIP headers are untrusted.
+export const ZIP_LIMITS = Object.freeze({ maxEntries: 10000, maxFileBytes: 2 * 1024 ** 3, maxTotalBytes: 4 * 1024 ** 3 });
+
+function safeDestination(root, name) {
+  const normalized = name.replaceAll('\\', '/');
+  if (!normalized || normalized.includes('\0') || normalized.startsWith('/') || /^[a-z]:/i.test(normalized) || normalized.split('/').includes('..')) {
+    throw new Error('Unsafe ZIP entry path');
   }
+  const dest = path.resolve(root, normalized);
+  if (dest === root || !dest.startsWith(root + path.sep)) throw new Error('Unsafe ZIP entry path');
+  return dest;
+}
+
+async function extractDirectory(directory, extractDir, options = {}) {
+  const limits = { ...ZIP_LIMITS, ...options };
+  const root = path.resolve(extractDir);
+  fs.mkdirSync(root, { recursive: true });
+  if (fs.lstatSync(root).isSymbolicLink()) throw new Error('ZIP destination must not be a symbolic link');
+  if (directory.files.length > limits.maxEntries) throw new Error('ZIP has too many entries');
+  const targets = new Set();
+  let declaredTotal = 0;
+  const files = [];
+  // Validate every entry before writing anything.
   for (const entry of directory.files) {
+    const dest = safeDestination(root, entry.path);
+    const mode = (entry.externalFileAttributes >>> 16) & 0xf000;
+    if (mode === 0xa000) throw new Error('ZIP symbolic links are not supported');
     if (entry.type !== 'File') continue;
-    const destPath = path.resolve(root, entry.path.replace(/\\/g, '/'));
-    fs.mkdirSync(path.dirname(destPath), { recursive: true });
-    await pipeline(entry.stream(), fs.createWriteStream(destPath));
+    if (targets.has(dest)) throw new Error('ZIP contains duplicate file paths');
+    targets.add(dest);
+    declaredTotal += entry.uncompressedSize;
+    if (entry.uncompressedSize > limits.maxFileBytes || declaredTotal > limits.maxTotalBytes) throw new Error('ZIP exceeds extraction size limit');
+    files.push({ entry, dest });
+  }
+  let totalBytes = 0;
+  for (const { entry, dest } of files) {
+    // Never follow an existing symlink in the destination tree.
+    let current = root;
+    for (const part of path.relative(root, path.dirname(dest)).split(path.sep).filter(Boolean)) {
+      current = path.join(current, part);
+      if (!fs.existsSync(current)) fs.mkdirSync(current);
+      if (fs.lstatSync(current).isSymbolicLink() || !fs.lstatSync(current).isDirectory()) throw new Error('Unsafe ZIP destination directory');
+    }
+    let fileBytes = 0;
+    const counter = new Transform({ transform(chunk, encoding, callback) {
+      fileBytes += chunk.length;
+      totalBytes += chunk.length;
+      if (fileBytes > limits.maxFileBytes || totalBytes > limits.maxTotalBytes) callback(new Error('ZIP exceeds extraction size limit'));
+      else callback(null, chunk);
+    } });
+    // Exclusive create also rejects existing files and symlinks.
+    const handle = await fs.promises.open(dest, 'wx');
+    try {
+      await pipeline(entry.stream(), counter, handle.createWriteStream());
+    } catch (err) {
+      await handle.close().catch(() => {});
+      fs.rmSync(dest, { force: true });
+      throw err;
+    }
   }
 }
 
 // For ZIPs already on disk (routes/bulk.js's disk-storage multer uploads).
-export async function extractZipFile(zipPath, extractDir) {
+export async function extractZipFile(zipPath, extractDir, options) {
   const directory = await unzipper.Open.file(zipPath);
-  await extractDirectory(directory, extractDir);
+  await extractDirectory(directory, extractDir, options);
 }
 
 // For ZIPs already in memory (uadIngestion.js takes a Buffer — see that
 // file's own note on why, and the memory-cost tradeoff that implies).
-export async function extractZipBuffer(buffer, extractDir) {
+export async function extractZipBuffer(buffer, extractDir, options) {
   const directory = await unzipper.Open.buffer(buffer);
-  await extractDirectory(directory, extractDir);
+  await extractDirectory(directory, extractDir, options);
 }

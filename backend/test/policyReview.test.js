@@ -21,6 +21,7 @@ test('unsupported HBU conclusion flagged without inventing a residential conclus
   assert.ok(evaluateHbu({}, '3.6').some(f => f.code === 'HBU_RESIDENTIAL_UNCONFIRMED'));
 });
 test('positive present-use HBU conclusion conflicts with a negative test', () => assert.ok(evaluateHbu({ ...supported, presentUseIsHighestAndBestUse: true }, '3.6').some(f => f.code === 'HBU_INCONSISTENT')));
+test('all positive present-use tests conflict with a negative final conclusion', () => assert.ok(evaluateHbu({ ...supported, financiallyFeasible: true, maximallyProductive: true }, '3.6').some(f => f.code === 'HBU_INCONSISTENT')));
 test('UAD 3.6 HBU rules never apply to legacy reports', () => assert.deepEqual(evaluateHbu({ primarilyResidential: false }, '2.6'), []));
 test('verified sample HBU paths preserve true/false/null and commentary', () => {
   const parsed = sample('MH1');

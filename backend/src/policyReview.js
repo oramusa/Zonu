@@ -1,6 +1,6 @@
 import { createHash } from 'node:crypto';
 import { readFileSync } from 'node:fs';
-import { evaluateSubmissionPolicy, normalizePolicyContext, POLICY_VERSION } from './submissionPolicy.js';
+import { evaluateSubmissionPolicy, normalizePolicyContext } from './submissionPolicy.js';
 
 export const REVIEW_NOTICE = 'Decision support only. Human review of source evidence is required; recommendations are not automatic loan approval or rejection decisions.';
 const scoringHash = createHash('sha256').update(readFileSync(new URL('./scoring.js', import.meta.url))).digest('hex');
@@ -21,6 +21,9 @@ export function evaluateHighestAndBestUse(evidence, reportFormat) {
   if (hbu.presentUseIsHighestAndBestUse === true && tests.some(field => hbu[field] === false)) {
     add('HBU_INCONSISTENT', 'The report says present use is highest and best use, but at least one of the four HBU tests is negative. Review the conflicting source fields.', ['presentUseIsHighestAndBestUse', ...tests]);
   }
+  if (hbu.presentUseIsHighestAndBestUse === false && tests.every(field => hbu[field] === true)) {
+    add('HBU_INCONSISTENT', 'All four reported present-use HBU tests are positive, but the report says present use is not highest and best use. Review the conflicting source fields and commentary.', ['presentUseIsHighestAndBestUse', ...tests, 'commentary']);
+  }
   if (tests.some(field => typeof hbu[field] !== 'boolean') || typeof hbu.presentUseIsHighestAndBestUse !== 'boolean' ||
       (hbu.presentUseIsHighestAndBestUse === false && !hbu.commentary?.trim())) {
     add('HBU_SUPPORT_REQUIRED', 'Review the HBU tests and supporting commentary. A difference between present use and residential highest and best use is not itself a failure.', [...tests, 'presentUseIsHighestAndBestUse', 'commentary']);
@@ -38,12 +41,13 @@ export function attachPolicyReview(parsed, input = {}, { ingestionPath = 'legacy
   if (detectedMetadata?.reportFormat) context.reportFormat = detectedMetadata.reportFormat;
   parsed.complianceReview = {
     ...evaluateSubmissionPolicy(context),
-    propertyFindings: evaluateHighestAndBestUse(detectedMetadata ? parsed.highestAndBestUse : null, context.reportFormat),
+    propertyFindings: context.programProfile === 'fha' ? [] : evaluateHighestAndBestUse(detectedMetadata ? parsed.highestAndBestUse : null, context.reportFormat),
     packageFindings, scoringImpact: 'none',
   };
   parsed.analysisAudit = {
     processedAt: new Date().toISOString(), ingestionPath,
-    policyVersion: POLICY_VERSION, scoringVersion: parsed._scoreDetail?.methodology?.version || 'v3',
+    policyVersion: parsed.complianceReview.version, scoringVersion: parsed._scoreDetail?.methodology?.version || 'v3',
+    hbuRuleVersion: context.programProfile === 'fha' ? null : 'uad36-hbu-consistency-2026-10-12-v2',
     scoringSourceSha256: scoringHash,
     extraction: parsed.extractionAudit || { method: 'deterministic-xml', mappingVersion: 'uad36-mapping-policy-v1', model: null },
     reportMetadata: detectedMetadata || { reportFormat: context.reportFormat, detection: context.reportFormat ? 'user-supplied; not independently verified' : 'unknown PDF standard' },

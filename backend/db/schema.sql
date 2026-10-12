@@ -5,6 +5,7 @@ CREATE TABLE IF NOT EXISTS users (
   id            UUID PRIMARY KEY DEFAULT gen_random_uuid(),
   email         TEXT UNIQUE NOT NULL,
   password_hash TEXT NOT NULL,
+  auth_version  INTEGER NOT NULL DEFAULT 0,
   org_name      TEXT,                 -- e.g. the bank/lender name
   role          TEXT NOT NULL DEFAULT 'member', -- 'member' | 'admin' (admin can see org-wide usage later)
   created_at    TIMESTAMPTZ DEFAULT now()

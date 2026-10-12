@@ -17,11 +17,9 @@
 
 import React, { useState, useEffect } from "react";
 import { PolicyReviewPanel } from "./PolicyReview";
-import {
-  API_BASE, CompareTable, kv, kvTip, scoreColor, sevColor, recBadge,
-  plainLanguageSummary, plainLanguageIcon, computeScore,
-  normalizeFlagSeverity, flagDisplayTitle, flagDisplayMessage,
-} from "./App";
+import { API_BASE, CompareTable } from "./App";
+import { kv, kvTip } from "./reportCells";
+import { scoreColor, sevColor, normalizeFlagSeverity, flagDisplayTitle, flagDisplayMessage, recBadge, computeScore, plainLanguageSummary, plainLanguageIcon } from "./reportHelpers";
 
 function parsePrintRoute() {
   var m = window.location.pathname.match(/^\/report\/([^/]+)\/print\/?$/);
@@ -82,14 +80,11 @@ function ReportPrintContent() {
   var routeState = useState(parsePrintRoute);
   var route = routeState[0];
 
-  var resultState = useState(null);
-  var result = resultState[0], setResult = resultState[1];
-  var errorState = useState(null);
-  var error = errorState[0], setError = errorState[1];
+  var [result, setResult] = useState(null);
+  var [error, setError] = useState(function () { return (!route.id || !route.token) ? "Missing report id or token." : null; });
 
   useEffect(function () {
     if (!route.id || !route.token) {
-      setError("Missing report id or token.");
       return;
     }
     (async function () {
@@ -109,7 +104,7 @@ function ReportPrintContent() {
         // recommendation than the live app / the actual saved record.
         parsed._scoreDetail = parsed._scoreDetail || computeScore(parsed);
         setResult(parsed);
-      } catch (e) {
+      } catch {
         setError("Could not reach the server.");
       }
     })();
@@ -365,3 +360,4 @@ function ReportPrintContent() {
     </div>
   );
 }
+

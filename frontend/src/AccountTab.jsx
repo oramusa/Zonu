@@ -10,8 +10,8 @@
 //   <button onClick={() => setMode("account")}>Account</button>
 //   {mode === "account" ? <AccountTab apiFetch={apiFetch} /> : null}
 
-import React, { useState, useCallback, useEffect } from "react";
-import { colors, fonts, radius } from "./theme";
+import { useState, useCallback, useEffect } from "react";
+import { radius } from "./theme";
 
 // Minimum is $6, not $5 (found 2026-08-06) — matches OVERAGE_CREDIT_COST_CENTS
 // (backend/src/db.js) exactly, the real per-upload overage rate. A $5
@@ -25,20 +25,20 @@ var CREDIT_PACK_MIN_USD = 6;
 export default function AccountTab(props) {
   var apiFetch = props.apiFetch;
 
-  var accountState = useState(null); var account = accountState[0], setAccount = accountState[1];
-  var loadingState = useState(true); var loading = loadingState[0], setLoading = loadingState[1];
-  var errorState = useState(null); var error = errorState[0], setError = errorState[1];
+  var [account, setAccount] = useState(null);
+  var [loading, setLoading] = useState(true);
+  var [error, setError] = useState(null);
 
-  var addEmailState = useState(""); var addEmail = addEmailState[0], setAddEmail = addEmailState[1];
-  var addErrorState = useState(null); var addError = addErrorState[0], setAddError = addErrorState[1];
+  var [addEmail, setAddEmail] = useState("");
+  var [addError, setAddError] = useState(null);
 
-  var subscribingState = useState(false); var subscribing = subscribingState[0], setSubscribing = subscribingState[1];
-  var subscribeErrorState = useState(null); var subscribeError = subscribeErrorState[0], setSubscribeError = subscribeErrorState[1];
-  var buyingCreditsState = useState(false); var buyingCredits = buyingCreditsState[0], setBuyingCredits = buyingCreditsState[1];
-  var buyCreditsErrorState = useState(null); var buyCreditsError = buyCreditsErrorState[0], setBuyCreditsError = buyCreditsErrorState[1];
-  var customCreditAmountState = useState(""); var customCreditAmount = customCreditAmountState[0], setCustomCreditAmount = customCreditAmountState[1];
-  var openingPortalState = useState(false); var openingPortal = openingPortalState[0], setOpeningPortal = openingPortalState[1];
-  var portalErrorState = useState(null); var portalError = portalErrorState[0], setPortalError = portalErrorState[1];
+  var [subscribing, setSubscribing] = useState(false);
+  var [subscribeError, setSubscribeError] = useState(null);
+  var [buyingCredits, setBuyingCredits] = useState(false);
+  var [buyCreditsError, setBuyCreditsError] = useState(null);
+  var [customCreditAmount, setCustomCreditAmount] = useState("");
+  var [openingPortal, setOpeningPortal] = useState(false);
+  var [portalError, setPortalError] = useState(null);
 
   var loadAccount = useCallback(function () {
     return (async function () {
@@ -183,6 +183,7 @@ export default function AccountTab(props) {
   var memberCount = account.members.length;
   var seatLimit = account.seat_limit;
   var overSeatLimit = memberCount > seatLimit;
+  var atSeatLimit = memberCount >= seatLimit;
   var badgeParts = planBadgeColor(account.plan);
   var customCreditAmountIsValid = customCreditAmount !== "" && !isNaN(Number(customCreditAmount)) && Number(customCreditAmount) >= CREDIT_PACK_MIN_USD;
 
@@ -357,15 +358,21 @@ export default function AccountTab(props) {
       {isOwner && account.plan !== "individual" ? (
         <div style={card}>
           <div style={sectionTitle}>Add a Seat</div>
+          {atSeatLimit ? (
+            <div style={{ background: "#fef3c7", border: "1px solid #fde68a", borderRadius: radius, padding: 10, fontSize: 12.5, color: "#92400e", marginBottom: 10 }}>
+              You've used all {seatLimit} included seat{seatLimit === 1 ? "" : "s"} on this account. Remove an existing member, or contact us to increase your plan's seat limit.
+            </div>
+          ) : null}
           <div style={{ display: "flex", gap: 8 }}>
             <input
               value={addEmail}
               onChange={function (e) { setAddEmail(e.target.value); }}
-              onKeyDown={function (e) { if (e.key === "Enter") addMember(); }}
+              onKeyDown={function (e) { if (e.key === "Enter" && !atSeatLimit) addMember(); }}
               placeholder="teammate@company.com"
-              style={{ flex: 1, padding: "9px 12px", borderRadius: radius, border: "1px solid #D8DEE7", fontSize: 13.5, color: "#0F1B2E", background: "#fff", boxSizing: "border-box" }}
+              disabled={atSeatLimit}
+              style={{ flex: 1, padding: "9px 12px", borderRadius: radius, border: "1px solid #D8DEE7", fontSize: 13.5, color: "#0F1B2E", background: atSeatLimit ? "#EEF2F7" : "#fff", boxSizing: "border-box" }}
             />
-            <button onClick={addMember} style={{ padding: "9px 16px", borderRadius: radius, border: "none", background: "#0F1B2E", color: "#fff", fontWeight: 700, fontSize: 13, cursor: "pointer", whiteSpace: "nowrap" }}>
+            <button onClick={addMember} disabled={atSeatLimit} style={{ padding: "9px 16px", borderRadius: radius, border: "none", background: atSeatLimit ? "#D8DEE7" : "#0F1B2E", color: atSeatLimit ? "#94a3b8" : "#fff", fontWeight: 700, fontSize: 13, cursor: atSeatLimit ? "default" : "pointer", whiteSpace: "nowrap" }}>
               Add Seat
             </button>
           </div>

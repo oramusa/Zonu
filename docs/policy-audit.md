@@ -1,5 +1,7 @@
 # AppraisalIQ UAD 3.6 policy audit — 2026-10-05
 
+Historical audit of the October 5 draft. The updated draft now preserves the newer October 7 main-branch authentication and ZIP-security work and adds FHA EAD policy. See [weekly-policy-update-2026-10-12.md](weekly-policy-update-2026-10-12.md) for current scope and verification. The earlier test totals, lint debt, and ZIP-expansion-limit blocker below describe the October 5 snapshot, not the updated branch.
+
 Repository: `oramusa/Zonu`; audited main commit `ea2df287c62be62bd847b70fb51d5bdc9b59f9e6`.
 
 ## Executive summary

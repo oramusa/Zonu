@@ -2,6 +2,25 @@
 
 **Role:** Coding Agent for CompCheck. This file is auto-loaded by Claude Code — keep it current as the codebase evolves.
 
+## Authentication security update (2026-10-07)
+
+Browser auth now uses an HttpOnly cookie and same-origin `/api` requests,
+including the static landing page. Login/signup no longer expose JWTs in JSON.
+The app removes the old localStorage credential and restores auth via `/auth/me`.
+Password reset uses Resend (`RESEND_API_KEY`, `AUTH_EMAIL_FROM`); raw links are
+never logged or returned by the API. New links use a URL fragment. Resetting a
+password atomically consumes links and increments `users.auth_version`, rejecting
+all old sessions. Apply `backend/db/migrations/20261007_auth_version.sql` before
+deploying this backend, and deploy the cookie-aware frontend alongside it.
+
+Verified: 234 backend tests, clean frontend lint/build, synthetic Chromium auth
+smoke and print/PDF rendering. ZIP containment/expansion limits, CSV formula
+protection, bounded successful signups and recipient-only legacy sharing are
+covered by regression tests. Dependency audits report zero known vulnerabilities.
+Use Node >=22.12 (Node 24 recommended); bcrypt/Multer/Puppeteer are updated. No live migration, sender setup,
+real email delivery or production deployment was performed. Deployment steps
+and compatibility details: `docs/auth-security.md`.
+
 ---
 
 ## 🚨 LAUNCH-BLOCKING — NOT DONE (tracked 2026-07-15)

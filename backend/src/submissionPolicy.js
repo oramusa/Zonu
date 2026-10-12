@@ -1,5 +1,6 @@
 // Advisory UCDP transition checks, independent of AppraisalIQ scoring.
 // Source: joint GSE announcement 2026-09-30, UCDP FAQ (see docs/policy-audit.md).
+import { evaluateFhaSubmissionPolicy } from './fhaSubmissionPolicy.js';
 export const POLICY_VERSION = 'uad-transition-2026-09-30-v1';
 export const UNKNOWN_EXCEPTION_MESSAGE = 'UAD 2.6 is permitted after November 2, 2026 only in qualifying circumstances. Confirm the Seller’s applicable GSE exception and investor requirements.';
 const GSES = ['fannieMae', 'freddieMac'];
@@ -27,6 +28,9 @@ export function normalizePolicyContext(value = {}) {
   };
   const label = (key) => typeof input[key] === 'string' ? input[key].trim().slice(0, 200) : null;
   return {
+    programProfile: input.programProfile === 'fha' || /^(FHA|FHA Title II|FHA HECM|HECM)$/i.test(label('loanProgram') || '') ? 'fha' : 'gse',
+    fhaLoanProgram: ['titleII', 'hecm'].includes(input.fhaLoanProgram) ? input.fhaLoanProgram : null,
+    fhaCaseNumber: label('fhaCaseNumber'), originalFhaCaseNumber: label('originalFhaCaseNumber'),
     gse: GSES.includes(input.gse) ? input.gse : null,
     investor: label('investor'), loanProgram: label('loanProgram'),
     reportFormat: FORMATS.includes(input.reportFormat) ? input.reportFormat : null,
@@ -49,6 +53,7 @@ export function transitionPhase(date) {
 
 export function evaluateSubmissionPolicy(input = {}) {
   const context = normalizePolicyContext(input);
+  if (context.programProfile === 'fha') return evaluateFhaSubmissionPolicy(context);
   const { gse, reportFormat, currentSubmissionDate: date, submissionType, initialSubmissionDate: initial } = context;
   const phase = transitionPhase(date);
   const findings = [];

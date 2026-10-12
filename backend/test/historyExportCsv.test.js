@@ -66,3 +66,11 @@ describe('csvRow', () => {
     );
   });
 });
+
+test('neutralizes spreadsheet formulas in user-controlled text but preserves numeric values', () => {
+  for (const input of ['=1+1', '+SUM(A1)', '-1+2', '@SUM(A1)', '  =1+1', '\t=1+1']) {
+    assert.equal(csvCell(input), "'" + input);
+  }
+  assert.equal(csvCell(-17), '-17');
+  assert.equal(csvCell('123 Main St'), '123 Main St');
+});

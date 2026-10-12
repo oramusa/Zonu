@@ -1,6 +1,6 @@
 import { Router } from 'express';
 import {
-  listUserHistory, listSharedHistory, listByBiasRiskLevel, setShared, setFavorite, deleteAnalysis,
+  listUserHistory, listByBiasRiskLevel, setShared, setFavorite, deleteAnalysis,
   addRecipient, removeRecipient, listRecipients, listReceivedShares, getAnalysis,
 } from '../db.js';
 import { requireAuth, signPrintToken } from '../auth.js';
@@ -33,7 +33,7 @@ historyRouter.get('/history', asyncHandler(async (req, res) => {
 
 historyRouter.get('/history/shared', asyncHandler(async (req, res) => {
   const search = req.query.search || null;
-  const rows = await listSharedHistory({ search });
+  const rows = await listReceivedShares(req.user.email, { search });
   res.json(rows);
 }));
 
@@ -42,7 +42,9 @@ historyRouter.get('/history/shared', asyncHandler(async (req, res) => {
 // leave it bare. null/undefined become an empty cell, not the string "null".
 export function csvCell(value) {
   if (value === null || value === undefined) return '';
-  const s = String(value);
+  let s = String(value);
+  // Spreadsheet applications interpret untrusted text as formulas, even in quoted cells.
+  if (typeof value === 'string' && /^[\s]*[=+@-]|^[\t\r\n]/.test(s)) s = "'" + s;
   if (/[",\n\r]/.test(s)) return '"' + s.replace(/"/g, '""') + '"';
   return s;
 }

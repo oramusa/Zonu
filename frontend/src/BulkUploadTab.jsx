@@ -12,7 +12,7 @@
 //   <button onClick={() => setMode("bulk")}>Bulk Upload</button>
 //   {mode === "bulk" ? <BulkUploadTab apiFetch={apiFetch} subscriptionStatus={currentAccount && currentAccount.subscription_status} /> : null}
 
-import React, { useState, useCallback, useEffect } from "react";
+import { useState, useCallback, useEffect } from "react";
 import { colors, fonts, radius } from "./theme";
 import CapacityModal from "./CapacityModal";
 
@@ -23,21 +23,21 @@ export default function BulkUploadTab(props) {
   // "file" holds the ZIP selection; "pdfFiles" holds the raw-multi-PDF
   // selection — mutually exclusive (picking one clears the other) since
   // a single bulk job is either a ZIP or a set of raw PDFs, not both.
-  var fileState = useState(null); var file = fileState[0], setFile = fileState[1];
-  var pdfFilesState = useState([]); var pdfFiles = pdfFilesState[0], setPdfFiles = pdfFilesState[1];
-  var uploadingState = useState(false); var uploading = uploadingState[0], setUploading = uploadingState[1];
-  var errorState = useState(null); var error = errorState[0], setError = errorState[1];
+  var [file, setFile] = useState(null);
+  var [pdfFiles, setPdfFiles] = useState([]);
+  var [uploading, setUploading] = useState(false);
+  var [error, setError] = useState(null);
   // Distinct from `error` above — carries the backend's 402
   // insufficient_upload_capacity response ({message, creditPackUrl}), same
   // reasoning/pattern as App.jsx's runUpload/capacityError.
-  var capacityErrorState = useState(null); var capacityError = capacityErrorState[0], setCapacityError = capacityErrorState[1];
-  var dragOverState = useState(false); var dragOver = dragOverState[0], setDragOver = dragOverState[1];
-  var pdfDragOverState = useState(false); var pdfDragOver = pdfDragOverState[0], setPdfDragOver = pdfDragOverState[1];
+  var [capacityError, setCapacityError] = useState(null);
+  var [dragOver, setDragOver] = useState(false);
+  var [pdfDragOver, setPdfDragOver] = useState(false);
 
-  var jobsState = useState([]); var jobs = jobsState[0], setJobs = jobsState[1];
-  var jobsLoadingState = useState(true); var jobsLoading = jobsLoadingState[0], setJobsLoading = jobsLoadingState[1];
-  var selectedJobIdState = useState(null); var selectedJobId = selectedJobIdState[0], setSelectedJobId = selectedJobIdState[1];
-  var selectedJobState = useState(null); var selectedJob = selectedJobState[0], setSelectedJob = selectedJobState[1];
+  var [jobs, setJobs] = useState([]);
+  var [jobsLoading, setJobsLoading] = useState(true);
+  var [selectedJobId, setSelectedJobId] = useState(null);
+  var [selectedJob, setSelectedJob] = useState(null);
 
   var loadJobs = useCallback(function () {
     return (async function () {
@@ -45,12 +45,14 @@ export default function BulkUploadTab(props) {
         var resp = await apiFetch("/bulk");
         var data = await resp.json();
         if (resp.ok) setJobs(data);
-      } catch (e) { /* silent — list refresh failure isn't critical */ }
+      } catch { /* silent — list refresh failure isn't critical */ }
       finally { setJobsLoading(false); }
     })();
   }, [apiFetch]);
 
   useEffect(function () { loadJobs(); }, [loadJobs]);
+
+  var selectedJobStatus = selectedJob?.job?.status;
 
   // While a job is selected and still processing, poll it every 5 seconds.
   useEffect(function () {
@@ -68,7 +70,7 @@ export default function BulkUploadTab(props) {
 
     poll();
     var interval = setInterval(function () {
-      if (selectedJob && selectedJob.job && selectedJob.job.status === "completed") {
+      if (selectedJobStatus === "completed") {
         clearInterval(interval);
         return;
       }
@@ -76,7 +78,7 @@ export default function BulkUploadTab(props) {
     }, 5000);
 
     return function () { cancelled = true; clearInterval(interval); };
-  }, [selectedJobId, apiFetch, selectedJob && selectedJob.job && selectedJob.job.status]);
+  }, [selectedJobId, apiFetch, selectedJobStatus]);
 
   function handleFile(f) {
     setError(null);

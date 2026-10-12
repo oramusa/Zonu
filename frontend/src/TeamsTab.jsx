@@ -10,30 +10,30 @@
 //   <button onClick={() => setMode("teams")}>Teams</button>
 //   {mode === "teams" ? <TeamsTab apiFetch={apiFetch} /> : null}
 
-import React, { useState, useCallback, useEffect } from "react";
-import { colors, fonts, radius } from "./theme";
+import { useState, useCallback, useEffect } from "react";
+import { radius } from "./theme";
 
 export default function TeamsTab(props) {
   var apiFetch = props.apiFetch;
 
-  var teamsState = useState([]); var teams = teamsState[0], setTeams = teamsState[1];
-  var loadingState = useState(true); var loading = loadingState[0], setLoading = loadingState[1];
-  var errorState = useState(null); var error = errorState[0], setError = errorState[1];
+  var [teams, setTeams] = useState([]);
+  var [loading, setLoading] = useState(true);
+  var [error, setError] = useState(null);
 
-  var accountState = useState(null); var account = accountState[0], setAccount = accountState[1];
-  var accountLoadingState = useState(true); var accountLoading = accountLoadingState[0], setAccountLoading = accountLoadingState[1];
+  var [account, setAccount] = useState(null);
+  var [accountLoading, setAccountLoading] = useState(true);
 
-  var newTeamNameState = useState(""); var newTeamName = newTeamNameState[0], setNewTeamName = newTeamNameState[1];
-  var createErrorState = useState(null); var createError = createErrorState[0], setCreateError = createErrorState[1];
+  var [newTeamName, setNewTeamName] = useState("");
+  var [createError, setCreateError] = useState(null);
 
   // Per-team "add member" email input, keyed by team id.
-  var addInputsState = useState({}); var addInputs = addInputsState[0], setAddInputs = addInputsState[1];
-  var addErrorsState = useState({}); var addErrors = addErrorsState[0], setAddErrors = addErrorsState[1];
+  var [addInputs, setAddInputs] = useState({});
+  var [addErrors, setAddErrors] = useState({});
 
   // Move-member modal state
-  var moveTargetState = useState(null); var moveTarget = moveTargetState[0], setMoveTarget = moveTargetState[1]; // { fromTeamId, userId, email }
-  var moveDestState = useState(""); var moveDest = moveDestState[0], setMoveDest = moveDestState[1];
-  var moveErrorState = useState(null); var moveError = moveErrorState[0], setMoveError = moveErrorState[1];
+  var [moveTarget, setMoveTarget] = useState(null); // { fromTeamId, userId, email }
+  var [moveDest, setMoveDest] = useState("");
+  var [moveError, setMoveError] = useState(null);
 
   var loadTeams = useCallback(function () {
     return (async function () {
@@ -60,7 +60,7 @@ export default function TeamsTab(props) {
         var resp = await apiFetch("/account");
         var data = await resp.json();
         if (resp.ok) setAccount(data);
-      } catch (e) {
+      } catch {
         // Non-fatal — if this fails, we just don't gate on plan client-side;
         // the backend still enforces it on create/add.
       } finally {
@@ -246,6 +246,7 @@ export default function TeamsTab(props) {
                     </button>
                   </div>
                   {addErrors[team.id] ? <div style={{ color: "#DC2626", fontSize: 12, marginTop: 6 }}>{addErrors[team.id]}</div> : null}
+                  <div style={{ color: "#94a3b8", fontSize: 11.5, marginTop: 6 }}>They must already have an account with that email.</div>
                 </div>
               ) : null}
             </div>
