@@ -143,9 +143,9 @@ export async function analyzeAppraisalPdf(base64Pdf) {
   return parsed;
 }
 
-function extractionAudit(response, configurationBasis) {
+export function extractionAudit(response, configurationBasis) {
   return { method: 'probabilistic-ai-extraction', model: response.model || null,
-    responseId: response.id || null, responseCreatedAt: new Date().toISOString(),
+    responseId: response.id || null, auditRecordedAt: new Date().toISOString(),
     promptVersion: 'legacy1004-extraction-v1', promptSha256: createHash('sha256').update(SYSTEM_PROMPT).digest('hex'),
     configurationBasis, temperature: 0, maxTokens: 8000, stopReason: response.stop_reason || null,
     evidenceQuality: 'AI-extracted text and fields require comparison with the original PDF; not verified quotations or measured confidence.' };

@@ -49,7 +49,9 @@ export function attachPolicyReview(parsed, input = {}, { ingestionPath = 'legacy
     policyVersion: parsed.complianceReview.version, scoringVersion: parsed._scoreDetail?.methodology?.version || 'v3',
     hbuRuleVersion: context.programProfile === 'fha' ? null : 'uad36-hbu-consistency-2026-10-12-v2',
     scoringSourceSha256: scoringHash,
-    extraction: parsed.extractionAudit || { method: 'deterministic-xml', mappingVersion: 'uad36-mapping-policy-v1', model: null },
+    extraction: parsed.extractionAudit || (ingestionPath.includes('uad36-zip')
+      ? { method: 'deterministic-xml', mappingVersion: 'uad36-mapping-policy-v1', model: null }
+      : { method: 'unknown', model: null, evidenceQuality: 'Extraction provenance was not recorded; verify against the original PDF.' }),
     reportMetadata: detectedMetadata || { reportFormat: context.reportFormat, detection: context.reportFormat ? 'user-supplied; not independently verified' : 'unknown PDF standard' },
     configuration: { policyEnforcement: 'advisory', scoreWeightsChanged: false, humanReviewRequired: true, fhaProposedRules: 'disabled' },
     notice: REVIEW_NOTICE,

@@ -10,6 +10,20 @@ const supported = { legallyPermissible: true, physicallyPossible: true, financia
   commentary: 'Residential redevelopment is financially feasible and maximally productive; present residential improvements have obsolescence.' };
 const sample = name => mapUadToInternalSchema(parseUadXml(fs.readFileSync(new URL(`fixtures/uad36/${name}_Appraisal_v1.4.xml`, import.meta.url), 'utf8')));
 
+test('missing PDF provenance stays unknown while XML paths retain deterministic provenance', () => {
+  for (const ingestionPath of ['legacy-pdf', 'bulk-pdf']) {
+    const parsed = attachPolicyReview({}, {}, { ingestionPath });
+    assert.equal(parsed.analysisAudit.extraction.method, 'unknown');
+    assert.equal(parsed.analysisAudit.extraction.mappingVersion, undefined);
+    assert.ok(parsed.analysisAudit.extraction.evidenceQuality.includes('original PDF'));
+  }
+  for (const ingestionPath of ['uad36-zip', 'bulk-uad36-zip']) {
+    assert.equal(attachPolicyReview({}, {}, { ingestionPath }).analysisAudit.extraction.method, 'deterministic-xml');
+  }
+  const audit = { method: 'probabilistic-ai-extraction', model: 'synthetic-model', auditRecordedAt: '2026-10-18T00:00:00Z' };
+  assert.deepEqual(attachPolicyReview({ extractionAudit: audit }).analysisAudit.extraction, audit);
+});
+
 test('present use differs from supported residential HBU without flagging difference', () => assert.deepEqual(evaluateHbu(supported, '3.6'), []));
 test('primary nonresidential use flagged with source evidence', () => {
   const findings = evaluateHbu({ ...supported, primarilyResidential: false, sources: { primarilyResidential: 'SubjectProperty/PROPERTY_USE_SUMMARY/PropertyPrimarilyResidentialUseIndicator' } }, '3.6');
