@@ -11,7 +11,7 @@ export function PolicyContextForm({ value, onChange }) {
   ].filter(([key]) => !isFha || key !== 'gse');
   return <details style={box}>
     <summary style={{ cursor: 'pointer', fontWeight: 600 }}>Optional appraisal submission policy context</summary>
-    <p>{isFha ? 'FHA uses EAD and case-level format continuity. The GSE mandate and Seller exceptions do not apply to this FHA workflow.' : 'Enter verified workflow information. The exception belongs to the direct GSE Seller, not the appraiser or AMC. Unknown information produces an undetermined review.'}</p>
+    <p>{isFha ? 'FHA uses EAD and case-level format continuity. The GSE mandate and Seller exceptions do not apply to this FHA workflow.' : 'Enter the workflow information supplied to you. AppraisalIQ does not independently verify it. The exception belongs to the direct GSE Seller, not the appraiser or AMC. Unknown information produces an undetermined review.'}</p>
     <p>These details apply to uploads from Single Upload, including every ZIP selected together. Use separate uploads when contexts differ. Bulk and Batch Mode do not inherit these details.</p>
     <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(220px, 1fr))', gap: 12 }}>
       <label>Submission program<select style={{ display: 'block', width: '100%', padding: 8 }} value={value.programProfile || 'gse'} onChange={e => onChange({ ...value, programProfile: e.target.value, gse: null, loanProgram: '', originalReportFormat: '', fhaCaseNumber: '', originalFhaCaseNumber: '', fhaLoanProgram: null })}><option value="gse">GSE / other investor review</option><option value="fha">FHA EAD</option></select></label>
@@ -32,6 +32,7 @@ export function PolicyReviewPanel({ result, print = false }) {
   return <section aria-label={`${portal} policy review`} style={box}>
     <h3 style={{ marginTop: 0 }}>{portal} policy review: {review.status}</h3>
     <p>Separate from the AppraisalIQ risk score. Phase: {review.phase}. This review covers format rules and selected source consistency checks; it does not certify investor or loan-program compliance.</p>
+    {portal === 'UCDP' && <p><strong>Context source:</strong> Seller exception status and submission history are user-supplied and not independently verified by AppraisalIQ or UCDP. The appraiser or AMC cannot authorize a Seller exception.</p>}
     {portal === 'FHA EAD' && <p>FHA mandatory adoption date: {review.mandatoryAdoptionDate || 'Not announced in the verified policy profile'}. Case history is supplied by the user; this is not an independently verified EAD record.</p>}
     {review.consequence && <p><strong>{review.consequence.tool}: expected GSE score {review.consequence.expectedGseRiskScore}.</strong> Value representations-and-warranties relief is unavailable in this reduced-functionality period.</p>}
     <ul>{findings.map((finding, index) => <li key={index} style={{ marginBottom: 8 }}>{finding.message}{finding.evidence?.length > 0 && <details open={print || undefined}><summary>Supporting source fields</summary><ul>{finding.evidence.map((e, i) => <li key={i}>{e.source}: {String(e.value ?? 'not established')}</li>)}</ul></details>}</li>)}</ul>
