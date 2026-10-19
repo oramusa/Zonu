@@ -13,6 +13,7 @@ test('policy form exposes separate direct Seller exceptions and date inputs', as
     assert.ok(html.includes('Freddie Mac direct Seller exception'));
     assert.equal((html.match(/type="date"/g) || []).length, 2);
     assert.ok(html.includes('not the appraiser or AMC'));
+    assert.ok(html.includes('does not independently verify it'));
     assert.ok(!html.includes('personally received'));
   } finally { await server.close(); }
 });
@@ -24,6 +25,8 @@ test('unknown context and human-review notice visible in print; old results stil
     const result = { complianceReview: { status: 'undetermined', phase: 'exception', findings: [{ message: 'Confirm the Seller’s applicable GSE exception and investor requirements.' }] }, analysisAudit: { notice: 'Human review required' } };
     const html = renderToStaticMarkup(React.createElement(PolicyReviewPanel, { result, print: true }));
     assert.ok(html.includes('undetermined')); assert.ok(html.includes('Human review required')); assert.ok(html.includes('separate') || html.includes('Separate'));
+    assert.ok(html.includes('user-supplied and not independently verified'));
+    assert.ok(html.includes('appraiser or AMC cannot authorize a Seller exception'));
     assert.ok(html.includes('<details open="">'));
     assert.equal(renderToStaticMarkup(React.createElement(PolicyReviewPanel, { result: {} })), '');
   } finally { await server.close(); }
