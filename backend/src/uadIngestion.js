@@ -23,9 +23,9 @@
 import fs from 'fs';
 import path from 'path';
 import { extractZipBuffer } from './zipExtract.js';
-import { parseUadXml, mapUadToInternalSchema } from './uadMapping.js';
+import { parseUadXml, mapUadToInternalSchema, detectUadReportMetadata } from './uadMapping.js';
 
-const IMAGE_EXTENSIONS = new Set(['.jpg', '.jpeg', '.png']);
+const IMAGE_EXTENSIONS = new Set(['.jpg', '.jpeg', '.png', '.avif', '.bmp', '.gif', '.heic', '.heif', '.tif', '.tiff', '.webp']);
 
 // Recursively walks the extracted ZIP contents, sorting files into the three
 // categories we care about. Mirrors routes/bulk.js's findPdfsRecursive —
@@ -90,6 +90,7 @@ function walkExtractedFiles(dir) {
  */
 export async function ingestUadZip(buffer, extractDir) {
   const warnings = [];
+  const packageFindings = [];
 
   // extractZipBuffer, not unzipper.Extract directly — see zipExtract.js for
   // the silent >16-file truncation bug found and fixed there. A real UAD
@@ -99,12 +100,21 @@ export async function ingestUadZip(buffer, extractDir) {
 
   const { xmlPaths, pdfPaths, imagePaths } = walkExtractedFiles(extractDir);
 
+  const review = (code, message) => packageFindings.push({ code, message, category: 'delivery-package', severity: 'review' });
+  if (buffer.length > 60 * 1024 * 1024) review('UCDP_SIZE_REVIEW', 'This ZIP exceeds the 60 MB UCDP delivery limit under the app’s binary-megabyte convention. Local analysis acceptance is not UCDP acceptance.');
+  if (xmlPaths.length !== 1) review('XML_COUNT', 'A UAD 3.6 delivery must contain exactly one XML data file; confirm package contents.');
+  if (pdfPaths.length !== 1) review('PDF_COUNT', 'Confirm the human-readable URAR PDF in this delivery package.');
+  if (imagePaths.some(p => !path.relative(extractDir, p).split(path.sep).includes('Images'))) review('IMAGE_FOLDER', 'UCDP requires associated images in a case-sensitive Images folder.');
+  if (!imagePaths.length) review('IMAGES_UNCONFIRMED', 'No associated image files were found; confirm delivery package completeness.');
+  review('SCHEMA_NOT_VALIDATED', 'Official UAD 3.6 subschema is absent from this repository. Mapping success does not establish UCDP schema compliance.');
+
   if (xmlPaths.length === 0) warnings.push('No XML file found in the ZIP — this may not be a valid UAD 3.6 delivery.');
   if (xmlPaths.length > 1) warnings.push(`Found ${xmlPaths.length} XML files — expected exactly 1. Using the first: ${xmlPaths[0]}`);
   if (pdfPaths.length === 0) warnings.push('No human-readable PDF found in the ZIP.');
   if (pdfPaths.length > 1) warnings.push(`Found ${pdfPaths.length} PDF files — expected exactly 1. Using the first: ${pdfPaths[0]}`);
 
-  const xmlPath = xmlPaths[0] || null;
+  // Ambiguous XML cannot be safely selected as the appraisal source.
+  const xmlPath = xmlPaths.length === 1 ? xmlPaths[0] : null;
   const pdfPath = pdfPaths[0] || null;
   const xmlContent = xmlPath ? fs.readFileSync(xmlPath, 'utf8') : null;
 
@@ -115,11 +125,12 @@ export async function ingestUadZip(buffer, extractDir) {
   if (xmlContent) {
     try {
       const parsedXml = parseUadXml(xmlContent);
+      if (detectUadReportMetadata(parsedXml).reportFormat !== '3.6') throw new Error('XML is not a supported UAD 3.6 subject valuation message.');
       normalized = mapUadToInternalSchema(parsedXml);
     } catch (err) {
       warnings.push(`Could not map XML to internal schema: ${err.message}`);
     }
   }
 
-  return { extractDir, xmlPath, xmlContent, pdfPath, imagePaths, normalized, warnings };
+  return { extractDir, xmlPath, xmlContent, pdfPath, imagePaths, normalized, warnings, packageFindings };
 }

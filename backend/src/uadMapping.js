@@ -108,7 +108,7 @@
  *       the sample), but that doesn't cleanly capture the legacy field's
  *       full semantics — partial equivalent at best
  * ============================================================================ */
-import { XMLParser } from 'fast-xml-parser';
+import { XMLParser, XMLValidator } from 'fast-xml-parser';
 import { attachCombinedNarrative } from './aiAnalysis.js';
 
 // Elements that repeat in real UAD 3.6 files (confirmed against the sample)
@@ -128,7 +128,45 @@ const parser = new XMLParser({
 });
 
 export function parseUadXml(xmlString) {
+  if (/<!DOCTYPE|<!ENTITY/i.test(xmlString)) throw new Error('XML document type/entity declarations are not supported.');
+  const validation = XMLValidator.validate(xmlString);
+  if (validation !== true) throw new Error('Malformed XML: ' + validation.err.msg);
   return parser.parse(xmlString);
+}
+
+export function detectUadReportMetadata(parsed) {
+  const model = text(parsed.MESSAGE?.['@_MISMOReferenceModelIdentifier']);
+  const analysis = getValuationAnalysis(getService(parsed));
+  const subject = arr(analysis.PROPERTIES?.PROPERTY).find(p => text(p['@_ValuationUseType']) === 'SubjectProperty');
+  return { reportFormat: model.startsWith('3.6.') && subject ? '3.6' : null,
+    mismoReferenceModelIdentifier: model || null,
+    detection: 'MISMO model identifier and supported subject valuation structure; not subschema validation',
+    schemaValidated: false };
+}
+
+function extractHighestAndBestUse(property, analysis) {
+  const hbu = property.SITE?.HIGHEST_AND_BEST_USE || {};
+  const use = property.PROPERTY_USE_SUMMARY || {};
+  const boolean = value => value === true || value === 'true' ? true : value === false || value === 'false' ? false : null;
+  const fields = { legallyPermissible: 'LegallyPermissibleIndicator', physicallyPossible: 'PhysicallyPossibleIndicator',
+    financiallyFeasible: 'FinanciallyFeasibleIndicator', maximallyProductive: 'MaximallyProductiveIndicator',
+    presentUseIsHighestAndBestUse: 'SiteHighestBestUseIndicator' };
+  const result = { sources: {} };
+  for (const [key, field] of Object.entries(fields)) {
+    result[key] = boolean(hbu[field]);
+    result.sources[key] = 'SubjectProperty/SITE/HIGHEST_AND_BEST_USE/' + field;
+  }
+  result.primarilyResidential = boolean(use.PropertyPrimarilyResidentialUseIndicator);
+  result.sources.primarilyResidential = 'SubjectProperty/PROPERTY_USE_SUMMARY/PropertyPrimarilyResidentialUseIndicator';
+  result.nonResidentialUseDescription = text(use.NonResidentialUseDescription);
+  result.commentary = arr(analysis.VALUATION_REPORT?.VALUATION_COMMENTARIES?.VALUATION_COMMENTARY)
+    .filter(c => text(c.ValuationAnalysisCategoryType) === 'HighestAndBestUse')
+    .map(c => text(c.ValuationCommentText)).filter(Boolean).join('\n');
+  result.sources.commentary = 'VALUATION_REPORT/VALUATION_COMMENTARIES/VALUATION_COMMENTARY[ValuationAnalysisCategoryType=HighestAndBestUse]/ValuationCommentText';
+  // The existing samples do not establish standalone present-use/HBU type
+  // paths. Do not guess them or infer residential HBU from a boolean above.
+  result.residentialHighestAndBestUse = null;
+  return result;
 }
 
 function arr(x) {
@@ -251,9 +289,10 @@ function findCurrentSalePrice(property) {
 function extractNarrativeSections(valuationAnalysis) {
   const commentaries = arr(valuationAnalysis.VALUATION_REPORT?.VALUATION_COMMENTARIES?.VALUATION_COMMENTARY);
   const fromCommentaries = commentaries
-    .map((c) => ({
+    .map((c, index) => ({
       sectionTitle: text(c.ValuationAnalysisCategoryType) || 'Commentary',
       text: text(c.ValuationCommentText),
+      sourcePath: `VALUATION_REPORT/VALUATION_COMMENTARIES/VALUATION_COMMENTARY[${index}]/ValuationCommentText`,
     }))
     .filter((s) => s.text);
 
@@ -291,18 +330,18 @@ const EXTRA_COMMENT_FIELDS = {
   ValuationReconciliationSummaryCommentDescription: 'Valuation Reconciliation Summary',
 };
 
-function findAllByTagNames(node, tagNames, results) {
+function findAllByTagNames(node, tagNames, results, sourcePath = 'VALUATION_ANALYSIS') {
   if (node == null || typeof node !== 'object') return results;
   if (Array.isArray(node)) {
-    for (const item of node) findAllByTagNames(item, tagNames, results);
+    node.forEach((item, index) => findAllByTagNames(item, tagNames, results, `${sourcePath}[${index}]`));
     return results;
   }
   for (const key of Object.keys(node)) {
     if (Object.prototype.hasOwnProperty.call(tagNames, key)) {
       const value = text(node[key]);
-      if (value) results.push({ sectionTitle: tagNames[key], text: value });
+      if (value) results.push({ sectionTitle: tagNames[key], text: value, sourcePath: `${sourcePath}/${key}` });
     } else {
-      findAllByTagNames(node[key], tagNames, results);
+      findAllByTagNames(node[key], tagNames, results, `${sourcePath}/${key}`);
     }
   }
   return results;
@@ -973,6 +1012,8 @@ export function mapUadToInternalSchema(parsedXml) {
   });
 
   const parsed = {
+    reportMetadata: detectUadReportMetadata(parsedXml),
+    highestAndBestUse: extractHighestAndBestUse(subjectProperty || {}, valuationAnalysis),
     subject,
     marketConditions: {
       neighborhoodName: '', builtUp: '', growth: '', propertyValues: '',

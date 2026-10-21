@@ -1,0 +1,19 @@
+{
+  "profile": "fha-mpr-modernization-draft-2026-09-22",
+  "status": "Proposed",
+  "enforcement": "Disabled",
+  "source": "https://www.hud.gov/hud-partners/single-family-policy-drafts",
+  "effectiveDate": "Pending final FHA policy",
+  "note": "Planning metadata only; not imported by ingestion, scoring, or compliance evaluation. No proposed failures are generated.",
+  "rules": [
+    { "topic": "Minimum condition rating C4", "status": "Proposed", "enforcement": "Disabled", "effectiveDate": "Pending final FHA policy" },
+    { "topic": "Minimum quality rating Q5", "status": "Proposed", "enforcement": "Disabled", "effectiveDate": "Pending final FHA policy" },
+    { "topic": "Highest and best use", "status": "Proposed", "enforcement": "Disabled", "effectiveDate": "Pending final FHA policy" },
+    { "topic": "Observation-based utility and mechanical-system requirements", "status": "Proposed", "enforcement": "Disabled", "effectiveDate": "Pending final FHA policy" },
+    { "topic": "Wells and sewer systems", "status": "Proposed", "enforcement": "Disabled", "effectiveDate": "Pending final FHA policy" },
+    { "topic": "Lead paint", "status": "Proposed", "enforcement": "Disabled", "effectiveDate": "Pending final FHA policy" },
+    { "topic": "Manufactured housing", "status": "Proposed", "enforcement": "Disabled", "effectiveDate": "Pending final FHA policy" },
+    { "topic": "Appliances", "status": "Proposed", "enforcement": "Disabled", "effectiveDate": "Pending final FHA policy" },
+    { "topic": "Attics and crawl spaces", "status": "Proposed", "enforcement": "Disabled", "effectiveDate": "Pending final FHA policy" }
+  ]
+}

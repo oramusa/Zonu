@@ -12,7 +12,18 @@
 
 import { test, describe } from 'node:test';
 import assert from 'node:assert/strict';
-import { parseModelJson, attachCombinedNarrative, SYSTEM_PROMPT } from '../src/aiAnalysis.js';
+import { parseModelJson, attachCombinedNarrative, SYSTEM_PROMPT, extractionAudit } from '../src/aiAnalysis.js';
+
+test('delayed batch audit records retrieval time without inventing response creation time', () => {
+  const before = Date.now();
+  const audit = extractionAudit({ id: 'synthetic-delayed-response', model: 'synthetic-model', stop_reason: 'end_turn' },
+    'retrieval-time configuration; original batch request prompt/configuration not independently recorded');
+  assert.ok(Date.parse(audit.auditRecordedAt) >= before);
+  assert.ok(Date.parse(audit.auditRecordedAt) <= Date.now());
+  assert.equal(Object.hasOwn(audit, 'responseCreatedAt'), false);
+  assert.equal(audit.responseId, 'synthetic-delayed-response');
+  assert.ok(audit.configurationBasis.includes('not independently recorded'));
+});
 
 describe('parseModelJson — happy path', () => {
   test('parses clean JSON as-is', () => {

@@ -13,6 +13,7 @@ import IORedis from 'ioredis';
 import { config } from './config.js';
 import { analyzeAppraisalPdf } from './aiAnalysis.js';
 import { computeScore, buildBiasAnalysis } from './scoring.js';
+import { attachPolicyReview } from './policyReview.js';
 import { markProcessing, saveResult, markError } from './db.js';
 
 const connection = new IORedis(config.redisUrl, { maxRetriesPerRequest: null });
@@ -79,7 +80,7 @@ export const analysisQueue = new Queue('appraisal-analysis', {
 export const worker = new Worker(
   'appraisal-analysis',
   async (job) => {
-    const { analysisId, base64Pdf } = job.data;
+    const { analysisId, base64Pdf, policyContext } = job.data;
     await markProcessing(analysisId);
     try {
       const parsed = await analyzeAppraisalPdf(base64Pdf);
@@ -93,6 +94,7 @@ export const worker = new Worker(
       // location. The AI no longer generates these — scoring.js does.
       // buildBiasAnalysis is shared with bulkPoller.js — do not duplicate this logic.
       parsed.biasAnalysis = buildBiasAnalysis(scoreDetail);
+      attachPolicyReview(parsed, policyContext, { ingestionPath: 'legacy-pdf' });
 
       await saveResult(analysisId, {
         resultJson: parsed,

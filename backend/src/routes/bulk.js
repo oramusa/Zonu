@@ -20,6 +20,7 @@ import { isValidPdfBuffer, isValidZipBuffer } from '../pdfValidation.js';
 import { aiLimiter } from '../middleware/rateLimit.js';
 import { extractZipFile } from '../zipExtract.js';
 import { ingestUadZip } from '../uadIngestion.js';
+import { attachPolicyReview } from '../policyReview.js';
 import { asyncHandler } from '../middleware/asyncHandler.js';
 import { computeScore, buildBiasAnalysis } from '../scoring.js';
 import {
@@ -234,6 +235,7 @@ async function processOneUadSubZip(userId, zipPath, fileName) {
     parsed._scoreDetail = scoreDetail;
     parsed.flags = scoreDetail.flags;
     parsed.biasAnalysis = buildBiasAnalysis(scoreDetail);
+    attachPolicyReview(parsed, {}, { ingestionPath: 'bulk-uad36-zip', packageFindings: result.packageFindings });
 
     await saveResult(analysisId, {
       resultJson: parsed,

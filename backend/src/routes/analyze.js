@@ -7,6 +7,7 @@ import { requireAuth } from '../auth.js';
 import { isValidPdfBuffer } from '../pdfValidation.js';
 import { aiLimiter } from '../middleware/rateLimit.js';
 import { asyncHandler } from '../middleware/asyncHandler.js';
+import { normalizePolicyContext } from '../submissionPolicy.js';
 
 const upload = multer({ limits: { fileSize: config.maxFileSizeMb * 1024 * 1024 } });
 export const analyzeRouter = Router();
@@ -26,6 +27,9 @@ async function analyzeHandler(req, res, next) {
     }
 
     const userId = req.user.id;
+    let policyContext;
+    try { policyContext = normalizePolicyContext(req.body?.policyContext || {}); }
+    catch (err) { return res.status(400).json({ error: err.message }); }
 
     // Usage-based enforcement for Individual $19/mo accounts — same gate as
     // bulk.js's per-file loop, but this path is naturally 1 upload : 1
@@ -52,7 +56,7 @@ async function analyzeHandler(req, res, next) {
     const analysisId = await createAnalysisRow({ userId, fileName: req.file.originalname });
     const base64Pdf = req.file.buffer.toString('base64');
 
-    await analysisQueue.add('analyze', { analysisId, base64Pdf }, {
+    await analysisQueue.add('analyze', { analysisId, base64Pdf, policyContext }, {
       attempts: 3,
       backoff: { type: 'exponential', delay: 5000 },
     });
