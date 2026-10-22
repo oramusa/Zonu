@@ -165,3 +165,40 @@ unchanged screen placement and long-value wrapping. The updated Chromium smoke
 could not run in this session: the browser binary was missing and its download
 failed at the network proxy. Final pagination must be checked in a fresh export
 on the user's Mac; do not claim this latest PDF layout is browser-verified yet.
+
+## Independent subject grid sources follow-up
+
+The first source document's targeted retest passed the latest column-boundary
+checks and no longer exported a legend-only page. A second real scanned appraisal
+then exposed subject price/appraisal conflation and mismatched source sections
+in HVAC, garage and Other comparisons. These are correctness issues; neither
+the previous score nor the PDF path as a whole is source-validated.
+
+PDF extraction now copies subjectSalePrice, subjectPricePerSqft,
+subjectHeatingCooling, subjectGarageCarport and subjectOtherFeatures separately
+from the subject comparison grid. Appraised value and Improvements values remain
+independent and unchanged. PDF scoring/table/chart use those grid references;
+missing PDF references stay missing rather than borrowing from other sections
+or calculating a printed rate from the appraised value. Adjusted-value comparisons
+still use the appraised value. Legacy/XML inputs without explicit new references
+retain their existing fallback behavior; weights and thresholds are unchanged.
+
+If either subject grid price or printed rate is present, both must be usable and
+their arithmetic must agree with subject GLA within the existing rate tolerance.
+Both can be blank on non-purchase forms. This remains consistency checking, not
+independent source verification, and internally consistent errors can still pass.
+
+An explicit central-air/No Air contradiction between extracted Improvements and
+subject grid produces a display-only source-conflict note with both readings.
+Neither source is overwritten. This note adds no scoring points; correcting the
+comparison inputs can still change the score. Other wording differences are not
+automatically declared conflicts. Stored extraction and historical scores are
+not rewritten.
+
+Validation: 269 backend tests pass, covering independent prices/rates/features, no fabricated missing
+references, source conflicts without extra score penalties, subject rate failures,
+single/batch paths, and legacy fallback compatibility. Frontend lint/build and
+React-rendered chart/table checks pass. Fresh source extraction/export with the
+latest fields is still required on the Mac; no live provider call was made here.
+The Chromium check remains unavailable in this session after its browser download
+failed; the updated synthetic print harness includes these regression assertions.

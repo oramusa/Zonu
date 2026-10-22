@@ -4,6 +4,17 @@
 
 ## PDF consistency guard (2026-10-07)
 
+Latest independent-source fix: PDF subject sale price, printed price/sq ft,
+Heating/Cooling, Garage/Carport and Other are copied from the subject grid and
+used for comparisons without replacing appraised value or Improvements fields.
+Missing PDF references are not inferred. An explicit cooling contradiction adds
+a display-only source-review note with both values and no extra scoring points.
+Subject price/rate consistency is checked when present; both may be absent on
+non-purchase forms. Legacy/XML fallbacks and score weights remain unchanged.
+Source review of a second PDF exposed these issues; fresh real-source retest of
+the new fields remains pending. Do not call the prior score independently verified.
+269 backend tests, frontend lint/build and React-rendered comparison checks pass.
+
 Latest follow-up: description and adjacent dollar-adjustment columns are now
 explicitly separated in the PDF prompt. Bare numeric Rooms Below Grade output
 fails before scoring (including genuine scalar descriptions needing review),

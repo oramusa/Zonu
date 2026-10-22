@@ -20,6 +20,81 @@ function swapped() {
   return data;
 }
 
+function independentSubjectSources() {
+  return { siteAndImprovements: { grossLivingArea: '1000',
+    heatingCooling: 'FWA/Central Air Conditioning', garage: 'Built-in garage narrative', otherFeatures: 'Appliance hood' },
+  salesComparison: { appraisedValue: '240000', subjectSalePrice: '230000', subjectPricePerSqft: '230.00',
+    subjectHeatingCooling: 'GFWA/No Air', subjectGarageCarport: '2gbi1dw', subjectOtherFeatures: 'None',
+    comps: [{ compNumber: 1, salePrice: '230000', grossLivingArea: '1000', pricePerSqft: '230.00',
+      heatingCooling: 'GFWA/No Air', garageCarport: '2gbi1dw', otherFeatures: 'None' }] } };
+}
+
+test('PDF subject grid values drive comparisons independently of appraisal and Improvements', () => {
+  const data = independentSubjectSources();
+  const before = structuredClone(data);
+  finalizePdfAnalysis(data);
+  const sv = data._scoreDetail.subjectValues;
+  assert.equal(sv.salePrice, '230000');
+  assert.equal(sv.pricePerSqft, '230.00');
+  assert.equal(sv.adjustedValue, '240000');
+  assert.equal(sv.heatingCooling, 'GFWA/No Air');
+  assert.equal(sv.garageCarport, '2gbi1dw');
+  assert.equal(sv.otherFeatures, 'None');
+  assert.deepEqual(data.siteAndImprovements, before.siteAndImprovements);
+  assert.deepEqual(data.salesComparison, before.salesComparison);
+  assert.equal(data._scoreDetail.flags.length, 0);
+  const note = data.flags.find(f => f.fieldKey === 'subjectHeatingCoolingConflict');
+  assert.ok(note);
+  assert.equal(note.points, 0);
+  assert.equal(data.qualityScore, 0);
+  assert.match(note.message, /Central Air Conditioning/);
+  assert.match(note.message, /GFWA\/No Air/);
+});
+
+test('missing PDF grid fields never borrow appraisal, Improvements or comparable values', () => {
+  const data = independentSubjectSources();
+  for (const key of ['subjectSalePrice', 'subjectPricePerSqft', 'subjectHeatingCooling', 'subjectGarageCarport', 'subjectOtherFeatures']) delete data.salesComparison[key];
+  finalizePdfAnalysis(data);
+  const sv = data._scoreDetail.subjectValues;
+  for (const key of ['salePrice', 'pricePerSqft', 'heatingCooling', 'garageCarport', 'otherFeatures']) assert.equal(sv[key], '—');
+  assert.notEqual(data.qualityScore, 100, 'An absent optional grid sale price is not an absent appraised value');
+  assert.equal(data.flags.some(f => f.fieldKey === 'subjectHeatingCoolingConflict'), false);
+});
+
+test('subject price-rate contradiction fails without repairing source numbers', () => {
+  for (const rate of ['200.00', '', 'unknown']) {
+    const data = independentSubjectSources(); data.salesComparison.subjectPricePerSqft = rate;
+    assert.throws(() => finalizePdfAnalysis(data), /Subject grid sale price/);
+    assert.equal(data.salesComparison.subjectPricePerSqft, rate);
+    assert.equal(data.salesComparison.subjectSalePrice, '230000');
+    assert.equal(data.qualityScore, undefined);
+  }
+});
+
+test('source conflict note is not emitted for matching or unknown cooling states', () => {
+  for (const value of ['No Air', 'Not specified']) {
+    const data = independentSubjectSources(); data.siteAndImprovements.heatingCooling = value;
+    finalizePdfAnalysis(data);
+    assert.equal(data.flags.some(f => f.fieldKey === 'subjectHeatingCoolingConflict'), false);
+  }
+});
+
+test('single and batch extraction preserve independent subject sources for finalization', async () => {
+  const message = { content: [{ type: 'text', text: JSON.stringify(independentSubjectSources()) }] };
+  const client = { messages: { create: async () => message }, beta: { messages: { batches: {
+    results: async function* () { yield { custom_id: 'independent-sources', result: { type: 'succeeded', message } }; },
+  } } } };
+  const single = await analyzeAppraisalPdf('synthetic-base64', client);
+  const batch = await getBatchResults('synthetic-batch', client);
+  assert.equal(batch[0].ok, true);
+  for (const data of [single, batch[0].data]) {
+    finalizePdfAnalysis(data);
+    assert.equal(data._scoreDetail.subjectValues.salePrice, '230000');
+    assert.equal(data._scoreDetail.subjectValues.pricePerSqft, '230.00');
+    assert.equal(data.siteAndImprovements.otherFeatures, 'Appliance hood');
+  }
+});
+
 test('ambiguous numeric room descriptions block scoring without erasing source output', () => {
   for (const value of [0, '0', '0.00', '$0', '2', '-1000']) {
     const data = fixture();

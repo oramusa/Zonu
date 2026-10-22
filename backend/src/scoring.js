@@ -795,8 +795,13 @@ function buildSubjectValues(result) {
   const av = result.salesComparison?.appraisedValue || '';
   const gl = si.grossLivingArea || '';
   const v = parseDollar(av), g = parseSqft(gl);
+  const sc = result.salesComparison || {};
+  const pdf = !!result._pdfValidation;
+  // New PDF grid references never fall back to unrelated source sections.
+  // Preserve legacy/XML behavior when no PDF marker or explicit field exists.
+  const grid = (key, legacy) => (pdf || Object.hasOwn(sc, key)) ? (sc[key] || '—') : legacy;
   return {
-    salePrice: av,
+    salePrice: grid('subjectSalePrice', av),
     dataSource: '—', verificationSource: '—', saleOrFinancingConcessions: '—',
     dateOfSale: result.appraiser?.effectiveDate || '—', timeAdjustment: '—',
     location: result.salesComparison?.subjectLocation || '—',
@@ -813,13 +818,13 @@ function buildSubjectValues(result) {
     grossLivingArea: gl, basementFinished: result.salesComparison?.subjectBasementFinished || si.basement || '—',
     roomsBelowGrade: si.roomsBelowGrade || '—',
     functionalUtility: si.functionalUtility || '—',
-    heatingCooling: si.heatingCooling || '—',
+    heatingCooling: grid('subjectHeatingCooling', si.heatingCooling || '—'),
     energyEfficientItems: result.salesComparison?.subjectEnergyEfficientItems || si.energyEfficientItems || '—',
-    garageCarport: si.garage || '—',
+    garageCarport: grid('subjectGarageCarport', si.garage || '—'),
     porchPatioDeck: si.porchPatioDeck || '—',
     fireplace: si.fireplace ?? '—',
-    otherFeatures: si.otherFeatures || '—',
-    pricePerSqft: (v && g) ? `$${(v / g).toFixed(0)}/sf` : '—',
+    otherFeatures: grid('subjectOtherFeatures', si.otherFeatures || '—'),
+    pricePerSqft: grid('subjectPricePerSqft', (v && g) ? `$${(v / g).toFixed(0)}/sf` : '—'),
     netAdjustment: '—', netAdjustmentPct: '—', grossAdjustmentPct: '—',
     adjustedValue: av, dataSourceValue: result.salesComparison?.subjectDataSourceValue || '—',
     effectiveDateSource: result.salesComparison?.subjectEffectiveDateSource || '—',
@@ -1082,7 +1087,9 @@ export function computeScore(result, options = {}) {
   // better one (e.g. a blank template, a failed extraction, or a non-1004
   // document). Force this case to the highest-risk band instead of letting
   // it silently look like the best possible result.
-  const noUsableData = comps.length === 0 || !subjectValues.salePrice || subjectValues.salePrice === '—';
+  // The optional subject grid sale price is separate from the required
+  // appraised value (e.g. refinance forms can have no grid sale price).
+  const noUsableData = comps.length === 0 || !result.salesComparison?.appraisedValue || result.salesComparison.appraisedValue === '—';
   if (noUsableData) {
     finalScore = 100;
   }

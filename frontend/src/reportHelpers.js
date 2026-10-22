@@ -234,8 +234,12 @@ function buildSubjectValues(result) {
   var gl = si.grossLivingArea || "";
   var v = parseDollar(av);
   var g = parseSqft(gl);
+  var sc = result.salesComparison || {};
+  function grid(key, legacy) {
+    return (result._pdfValidation || Object.hasOwn(sc, key)) ? (sc[key] || "—") : legacy;
+  }
   return {
-    salePrice: av,
+    salePrice: grid("subjectSalePrice", av),
     dataSource: "—",
     verificationSource: "—",
     saleOrFinancingConcessions: "—",
@@ -256,13 +260,13 @@ function buildSubjectValues(result) {
     basementFinished: si.basement || "—",
     roomsBelowGrade: si.roomsBelowGrade || "—",
     functionalUtility: si.functionalUtility || "—",
-    heatingCooling: si.heatingCooling || "—",
+    heatingCooling: grid("subjectHeatingCooling", si.heatingCooling || "—"),
     energyEfficientItems: si.energyEfficientItems || "—",
-    garageCarport: si.garage || "—",
+    garageCarport: grid("subjectGarageCarport", si.garage || "—"),
     porchPatioDeck: si.porchPatioDeck || "—",
     fireplace: si.fireplace || "—",
-    otherFeatures: si.otherFeatures || "—",
-    pricePerSqft: (v && g) ? ("$" + (v / g).toFixed(0) + "/sf") : "—",
+    otherFeatures: grid("subjectOtherFeatures", si.otherFeatures || "—"),
+    pricePerSqft: grid("subjectPricePerSqft", (v && g) ? ("$" + (v / g).toFixed(0) + "/sf") : "—"),
     netAdjustment: "—",
     netAdjustmentPct: "—",
     grossAdjustmentPct: "—",

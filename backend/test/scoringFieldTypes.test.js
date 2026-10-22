@@ -15,6 +15,18 @@ test('bathroom codes compare full and half counts without decimal percentages', 
   assert.match(ambiguous, /unknown/);
 });
 
+test('non-PDF inputs keep legacy appraisal and Improvements fallback values', () => {
+  const result = { siteAndImprovements: { grossLivingArea: '1000', heatingCooling: 'Legacy HVAC',
+    garage: 'Legacy garage', otherFeatures: 'Legacy feature' },
+    salesComparison: { appraisedValue: '240000', comps: [{ compNumber: 1, salePrice: '230000' }] } };
+  const sv = computeScore(result).subjectValues;
+  assert.equal(sv.salePrice, '240000');
+  assert.equal(sv.pricePerSqft, '$240/sf');
+  assert.equal(sv.heatingCooling, 'Legacy HVAC');
+  assert.equal(sv.garageCarport, 'Legacy garage');
+  assert.equal(sv.otherFeatures, 'Legacy feature');
+});
+
 test('subject grid fields reach scoring without borrowed comparable references', () => {
   const result = { siteAndImprovements: {}, salesComparison: {
     subjectView: 'N;Trees;', subjectDesignStyle: 'DT1;Ranch',

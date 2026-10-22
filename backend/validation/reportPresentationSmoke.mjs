@@ -11,8 +11,10 @@ import { finalizePdfAnalysis } from '../src/pdfAnalysisResult.js';
 const longSource = 'Synthetic county records and independent verification reference ending KEEP-END';
 const result = finalizePdfAnalysis({
   subject: { address: 'Synthetic validation property', propertyRights: 'Fee Simple' },
-  siteAndImprovements: { grossLivingArea: '1000', bathrooms: '1.0' },
-  salesComparison: { appraisedValue: '100000', subjectView: 'N;Trees;',
+  siteAndImprovements: { grossLivingArea: '1000', bathrooms: '1.0',
+    heatingCooling: 'FWA/Central Air Conditioning', garage: 'Garage narrative', otherFeatures: 'Appliance hood' },
+  salesComparison: { appraisedValue: '100000', subjectSalePrice: '90000', subjectPricePerSqft: '90.00',
+    subjectHeatingCooling: 'GFWA/No Air', subjectGarageCarport: '2gbi1dw', subjectOtherFeatures: 'None', subjectView: 'N;Trees;',
     subjectDesignStyle: 'DT1;Ranch', subjectDataSourceValue: longSource,
     subjectEffectiveDateSource: '02/03/2024', comps: Array.from({ length: 4 }, (_, i) => ({
       compNumber: i + 1, address: `Synthetic comparable ${i + 1}`, salePrice: '100000',
@@ -72,6 +74,10 @@ try {
     assert.notEqual(cell.overflow, 'hidden');
   }
   assert.ok(rendered.rates[0].includes('$100.00/sq ft'));
+  assert.ok(rendered.rates[0].includes('$90.00/sq ft'));
+  assert.ok(rendered.text.includes('Subject source conflict: Heating/Cooling'));
+  assert.ok(rendered.text.includes('neither value was overwritten'));
+  assert.ok(rendered.text.includes('$90K'));
   assert.ok(!rendered.rates[0].includes('100.00 sq. ft.'));
   assert.equal(rendered.legendInHeader, true);
   assert.equal(rendered.orphanLegends, 0);

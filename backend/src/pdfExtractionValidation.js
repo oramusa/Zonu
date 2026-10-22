@@ -51,6 +51,16 @@ export function validatePdfExtraction(parsed) {
   const subjectGla = positiveNumber(parsed?.siteAndImprovements?.grossLivingArea);
   if (!subjectGla) issues.push('Subject gross living area is missing or ambiguous.');
   if (!positiveNumber(parsed?.salesComparison?.appraisedValue)) issues.push('Appraised value is missing or ambiguous.');
+  const subjectPriceRaw = parsed?.salesComparison?.subjectSalePrice;
+  const subjectRateRaw = parsed?.salesComparison?.subjectPricePerSqft;
+  const provided = value => value != null && String(value).trim() !== '';
+  if (provided(subjectPriceRaw) || provided(subjectRateRaw)) {
+    const price = positiveNumber(subjectPriceRaw), rate = positiveNumber(subjectRateRaw);
+    if (!price || !rate) issues.push('Subject grid sale price and independently printed price per square foot must both be usable when either is present.');
+    else if (subjectGla && Math.abs(price / subjectGla - rate) > Math.max(1, rate * 0.01)) {
+      issues.push('Subject grid sale price/GLA conflicts with its printed rate. Keep the appraised value separate; verify the source without inferring a repair.');
+    }
+  }
   if (ambiguousRoomDescription(parsed?.siteAndImprovements?.roomsBelowGrade)) {
     issues.push('Subject Rooms Below Grade is a bare numeric value; verify the description cell separately from any adjustment column.');
   }

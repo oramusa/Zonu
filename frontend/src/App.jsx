@@ -129,11 +129,10 @@ export function CompareTable(props) {
   var scoreDetail = result._scoreDetail || computeScore(result);
   var sv = scoreDetail.subjectValues || buildSubjectValues(result);
   var compScoresList = scoreDetail.compScores || [];
-  var av = (result.salesComparison && result.salesComparison.appraisedValue) || "";
   var gl = (result.siteAndImprovements && result.siteAndImprovements.grossLivingArea) || "";
   var allFields = getAllFields();
 
-  var priceValues = [parseDollar(av)];
+  var priceValues = [parseDollar(sv.salePrice)];
   comps.forEach(function (c) { priceValues.push(parseDollar(c.salePrice)); });
   var maxP = Math.max.apply(null, priceValues);
 
@@ -152,7 +151,7 @@ export function CompareTable(props) {
   var isFullscreen = printMode ? false : fullscreenState[0];
   var setIsFullscreen = fullscreenState[1];
 
-  var priceRows = [{ label: "Subject", value: parseDollar(av), sub: true }];
+  var priceRows = [{ label: "Subject", value: parseDollar(sv.salePrice), sub: true }];
   comps.forEach(function (c, i) {
     priceRows.push({ label: "Comp " + (c.compNumber || (i + 1)), value: parseDollar(c.salePrice), sub: false });
   });

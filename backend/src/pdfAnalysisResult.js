@@ -16,6 +16,23 @@ export function finalizePdfAnalysis(parsed) {
   parsed.flags = scoreDetail.flags.map(flag => ({ ...flag,
     category: flag.comp ? `Comp #${flag.comp}: ${flag.field}` : flag.field,
   }));
+  // Only flag an explicit cooling contradiction, not arbitrary differences in
+  // wording between narratives and packed grid codes. Keep both inputs intact.
+  const improvements = parsed.siteAndImprovements?.heatingCooling;
+  const grid = parsed.salesComparison?.subjectHeatingCooling;
+  const cooling = value => {
+    const text = String(value || '');
+    if (/\bno\s*air\b/i.test(text)) return 'none';
+    if (/central\s*air|\bc\.?\s*air\b|air\s*conditioning/i.test(text)) return 'central';
+    return null;
+  };
+  if (cooling(improvements) && cooling(grid) && cooling(improvements) !== cooling(grid)) {
+    parsed.flags.push({ severity: 'medium', category: 'Subject source conflict: Heating/Cooling',
+      fieldKey: 'subjectHeatingCoolingConflict', comp: null, points: 0, source: 'pdf-source-conflict',
+      improvementsValue: improvements, gridValue: grid,
+      message: `Extracted source sections disagree: Improvements "${improvements}"; subject comparison grid "${grid}". The grid is used for comparable comparisons. Verify both cells in the original PDF; neither value was overwritten. This source-review note adds no scoring points.` });
+    parsed.qualitySummary += ' Extracted subject cooling values conflict between Improvements and the comparison grid; review the source-conflict note. No extra scoring points were added for this note.';
+  }
   // Preserve the existing active/pending-listing review rule using extracted
   // status rather than free-form model reasoning. Display-only, no new weight.
   for (const comp of parsed.salesComparison.comps) {
