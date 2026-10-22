@@ -4,6 +4,17 @@
 
 ## PDF consistency guard (2026-10-07)
 
+2026-10-21 source-review follow-up: one scanned source PDF was manually checked
+against live output/export; this is not a varied-set certification. Subject
+View/Design/prior-history source now have independent extraction fields rather
+than hardcoded display blanks. Bathroom full.half codes produce count-based
+contextual notes, never decimal percentages; this can change scores on both PDF
+and XML paths. Printed cells wrap and rate units/headline/legend are corrected.
+260 backend tests, lint/build, synthetic Chromium presentation/PDF and auth checks
+pass. Fresh real extraction with these latest prompt changes is still pending.
+Do not commit customer PDFs, extracted JSON or screenshots. See the final section
+of docs/pdf-extraction-consistency.md for verification and limits.
+
 Real source review found PDF Site/GLA confusion. PDF extraction now requires
 sale price / GLA to agree with the independently copied printed price per sq ft;
 inconsistent or missing critical values fail before scoring, without silent repair

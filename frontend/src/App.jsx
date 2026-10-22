@@ -1,4 +1,4 @@
-import { FIELD_GROUPS, FIELD_TOOLTIPS, parseDollar, parseSqft, recFromScore, diffLevel, buildSubjectValues, getAllFields, computeCompScore, scoreColor, sevColor, normalizeFlagSeverity, flagDisplayTitle, flagDisplayMessage, recBadge, computeScore, plainLanguageSummary, plainLanguageIcon } from "./reportHelpers";
+import { FIELD_GROUPS, FIELD_TOOLTIPS, parseDollar, parseSqft, recFromScore, diffLevel, buildSubjectValues, getAllFields, computeCompScore, scoreColor, sevColor, normalizeFlagSeverity, flagDisplayTitle, flagDisplayMessage, recBadge, computeScore, plainLanguageSummary, plainLanguageIcon, formatPricePerSqft } from "./reportHelpers";
 import FieldLabel from "./FieldLabel";
 import { kv, kvTip } from "./reportCells";
 import React, { useState, useCallback, useEffect } from "react";
@@ -226,8 +226,8 @@ export function CompareTable(props) {
       ) : null}
 
       <div style={{ marginTop: 8, display: "flex", gap: 16, flexWrap: "wrap", fontSize: 11.5, color: "#64748b" }}>
-        <span style={{ display: "flex", alignItems: "center", gap: 6 }}><span style={{ width: 10, height: 10, borderRadius: 2, background: "#fecaca", display: "inline-block" }}></span> More than 10% difference</span>
-        <span style={{ display: "flex", alignItems: "center", gap: 6 }}><span style={{ width: 10, height: 10, borderRadius: 2, background: "#fde68a", display: "inline-block" }}></span> Differs from subject</span>
+        <span style={{ display: "flex", alignItems: "center", gap: 6 }}><span style={{ width: 10, height: 10, borderRadius: 2, background: "#fecaca", display: "inline-block" }}></span> Major field difference — see field explanation</span>
+        <span style={{ display: "flex", alignItems: "center", gap: 6 }}><span style={{ width: 10, height: 10, borderRadius: 2, background: "#fde68a", display: "inline-block" }}></span> Field difference requiring review</span>
       </div>
     </div>
   );
@@ -296,7 +296,7 @@ export function CompareTable(props) {
                           <td style={{ padding: "9px 14px", fontWeight: 600, color: "#5b6b80", background: ri % 2 === 0 ? "#EEF2F7" : "#EEF2F7", position: "sticky", left: 0, borderRight: "1px solid #D8DEE7", fontSize: 12, overflow: "visible" }}>
                             <FieldLabel label={f.label} tooltip={FIELD_TOOLTIPS[f.key]} />
                           </td>
-                          <td style={{ padding: "9px 14px", textAlign: "center", fontWeight: 700, color: "#0D9488", background: "rgba(13,148,136,0.08)", borderRight: "1px solid #D8DEE7" }}>{s}</td>
+                          <td style={{ padding: "9px 14px", textAlign: "center", fontWeight: 700, color: "#0D9488", background: "rgba(13,148,136,0.08)", borderRight: "1px solid #D8DEE7" }}>{f.key === "pricePerSqft" ? formatPricePerSqft(s) : s}</td>
                           {comps.map(function (c, ci) {
                             var v = c[f.key] || "—";
                             // Real backend-computed severity for this exact
@@ -333,10 +333,11 @@ export function CompareTable(props) {
                                 fontWeight: (maj || minr) ? 600 : 400,
                                 borderRight: ci < comps.length - 1 ? "1px solid #EEF2F7" : "none",
                                 maxWidth: 160,
-                                overflow: "hidden",
-                                textOverflow: "ellipsis",
-                                whiteSpace: "nowrap"
-                              }}>{v}</td>
+                                overflow: printMode ? "visible" : "hidden",
+                                textOverflow: printMode ? "clip" : "ellipsis",
+                                whiteSpace: printMode ? "normal" : "nowrap",
+                                overflowWrap: printMode ? "anywhere" : undefined
+                              }}>{f.key === "pricePerSqft" ? formatPricePerSqft(v) : v}</td>
                             );
                           })}
                         </tr>

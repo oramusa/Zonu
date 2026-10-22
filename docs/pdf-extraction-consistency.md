@@ -100,3 +100,38 @@ thresholds, detection or decision policy.
 Validation: 256 backend tests, frontend lint/build and synthetic Chromium
 authentication/print/PDF smoke checks pass. No real PDF/API extraction was
 performed from this workspace. A fresh user upload is still required.
+
+## Source-review follow-up (2026-10-21)
+
+Manual comparison of one user-provided scanned source PDF, live comparison
+screens and the exported report confirmed the corrected Site/GLA separation,
+four populated comparable columns, subject energy grid reference, adjustment
+signs and the 23.6% gross-adjustment value. This is a single-document spot check,
+not validation of all fields or a varied PDF set. No customer files or identifying
+source material are committed.
+
+Remaining defects found in that review prompted these changes:
+
+- Copy subject View, Design and the lower prior-sale-history Data Source(s)
+  independently; scoring/display now consume those subject references instead
+  of hardcoded blanks. Clarify the source-table/date instructions for subject
+  and comps. Absent cells stay absent; there is no borrowed or hardcoded repair.
+- Interpret bathroom full.half notation as separate counts, not a decimal
+  quantity. Differing counts produce contextual minor review notes rather than
+  false percentage claims. This can change scores, including on the XML path
+  which emits the same count notation; weights and global thresholds are unchanged.
+- Replace the approving headline's "few small things" claim with actual high/
+  medium flag counts and label its recommendation as a lower aggregate score
+  band. Do not change the saved recommendation or historical scores.
+- Wrap long comparable cells in print mode and format displayed price rates
+  with currency-per-area units. Use field-specific legend wording rather than
+  claiming all red cells mean more than 10% difference.
+
+Validation: 260 backend tests, frontend lint/build, synthetic Chromium print/PDF
+presentation checks and visual review of the synthetic PDF. New tests are in
+`backend/test/scoringFieldTypes.test.js`, `backend/test/reportPresentation.test.js`
+and `backend/validation/reportPresentationSmoke.mjs` (run after frontend build).
+Fresh real-source extraction after these prompt/mapping changes is still required.
+Do not relabel arithmetic consistency as independent source verification.
+Old stored extraction/explanations remain unchanged; reopening/exporting a saved
+analysis can reflect new presentation, but does not re-extract or re-score it.

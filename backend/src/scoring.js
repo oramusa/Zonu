@@ -452,7 +452,7 @@ const parsePct    = (s) => parseFloat((s || '').toString().replace(/[^0-9.]/g, '
 // Only scalar quantities may enter percentage arithmetic. Dates and packed
 // UAD codes are not numbers simply because they contain digits.
 const NUMERIC_COMPARISON_FIELDS = new Set(['salePrice', 'site', 'roomCountTotal',
-  'aboveGradeBedrooms', 'aboveGradeBaths', 'grossLivingArea', 'pricePerSqft',
+  'aboveGradeBedrooms', 'grossLivingArea', 'pricePerSqft',
   'netAdjustment', 'adjustedValue']);
 function scalarQuantity(value) {
   const match = String(value).trim().match(/^\$?\s*([+-]?(?:\d{1,3}(?:,\d{3})+|\d+)(?:\.\d+)?)\s*(?:sq\.?\s*ft\.?|sqft|sf|\/sf)?$/i);
@@ -460,6 +460,12 @@ function scalarQuantity(value) {
 }
 function noFireplace(value) {
   return /^(?:0(?:\.0+)?|none|no|no fireplaces?)$/i.test(String(value).trim());
+}
+
+// Legacy UAD bath notation is full.half counts, never a decimal quantity.
+function bathroomCounts(value) {
+  const match = String(value).trim().match(/^(\d+)(?:\.(\d+))?$/);
+  return match ? { full: Number(match[1]), half: Number(match[2] || 0) } : null;
 }
 
 // Unlike parseDollar (which strips sign along with $/,/etc, for magnitude-only
@@ -499,6 +505,13 @@ export const diffLevel = (compVal, compRaw, subVal, subRaw, fieldKey) => {
   if (compVal == null || compVal === '' || compVal === '—') return 'none';
   if (!COMP_ONLY_THRESHOLD_FIELDS.has(fieldKey) && (subVal == null || subVal === '' || subVal === '—')) return 'none';
 
+  if (fieldKey === 'aboveGradeBaths') {
+    const c = bathroomCounts(compVal), s = bathroomCounts(subVal);
+    if (c && s && c.full === s.full && c.half === s.half) return 'none';
+    if (String(compVal).trim() === String(subVal).trim()) return 'none';
+    // Contextual review only: no invented percentage or new count threshold.
+    return 'minor';
+  }
   const norm = (s) => String(s).toLowerCase().replace(/[^a-z0-9]/g, '');
   if (norm(compVal) === norm(subVal)) return 'none';
   if (fieldKey === 'fireplace' && noFireplace(compVal) && noFireplace(subVal)) return 'none';
@@ -788,7 +801,9 @@ function buildSubjectValues(result) {
     dateOfSale: result.appraiser?.effectiveDate || '—', timeAdjustment: '—',
     location: result.salesComparison?.subjectLocation || '—',
     leasehold: '—', feeSimple: result.subject?.propertyRights || '—',
-    site: si.lotSize || '—', view: '—', designStyle: '—',
+    site: si.lotSize || '—',
+    view: result.salesComparison?.subjectView || '—',
+    designStyle: result.salesComparison?.subjectDesignStyle || '—',
     qualityOfConstruction: si.quality || '—', condition: si.condition || '—',
     interiorQuality: si.interiorQuality || '—', exteriorQuality: si.exteriorQuality || '—',
     interiorCondition: si.interiorCondition || '—', exteriorCondition: si.exteriorCondition || '—',
@@ -806,7 +821,7 @@ function buildSubjectValues(result) {
     otherFeatures: si.otherFeatures || '—',
     pricePerSqft: (v && g) ? `$${(v / g).toFixed(0)}/sf` : '—',
     netAdjustment: '—', netAdjustmentPct: '—', grossAdjustmentPct: '—',
-    adjustedValue: av, dataSourceValue: '—',
+    adjustedValue: av, dataSourceValue: result.salesComparison?.subjectDataSourceValue || '—',
     effectiveDateSource: result.salesComparison?.subjectEffectiveDateSource || '—',
   };
 }
@@ -955,6 +970,12 @@ export function computeCompScore(comp, subjectValues, allFields) {
 
 function buildFieldExplanation(fieldKey, fieldLabel, subjectVal, compVal, level) {
   const severity = level === 'major' ? 'Red flag' : 'Yellow flag';
+
+  if (fieldKey === 'aboveGradeBaths') {
+    const s = bathroomCounts(subjectVal), c = bathroomCounts(compVal);
+    const describe = (b, raw) => b ? `${b.full} full / ${b.half} half (${raw})` : `"${raw}"`;
+    return `${severity}: Bathrooms — subject has ${describe(s, subjectVal)}, comparable has ${describe(c, compVal)}. Review full and half bathroom counts separately; no percentage difference is inferred.`;
+  }
 
   if (fieldKey === 'netAdjustmentPct') {
     const pct = parsePct(compVal);

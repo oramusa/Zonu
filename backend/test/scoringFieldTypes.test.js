@@ -2,6 +2,39 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { computeScore, diffLevelCompat, buildFieldExplanation } from '../src/scoring.js';
 
+test('bathroom codes compare full and half counts without decimal percentages', () => {
+  assert.equal(diffLevelCompat('1.1', '1.0', 'aboveGradeBaths'), 'minor');
+  assert.equal(diffLevelCompat('1', '1.0', 'aboveGradeBaths'), 'none');
+  assert.equal(diffLevelCompat('2.0', '1.2', 'aboveGradeBaths'), 'minor');
+  assert.equal(diffLevelCompat('11', '1.1', 'aboveGradeBaths'), 'minor');
+  const explanation = buildFieldExplanation('aboveGradeBaths', 'Bathrooms', '1.0', '1.1', 'minor');
+  assert.match(explanation, /1 full \/ 0 half/);
+  assert.match(explanation, /1 full \/ 1 half/);
+  assert.doesNotMatch(explanation, /differs by.*%/);
+  const ambiguous = buildFieldExplanation('aboveGradeBaths', 'Bathrooms', 'unknown', '1.1', 'minor');
+  assert.match(ambiguous, /unknown/);
+});
+
+test('subject grid fields reach scoring without borrowed comparable references', () => {
+  const result = { siteAndImprovements: {}, salesComparison: {
+    subjectView: 'N;Trees;', subjectDesignStyle: 'DT1;Ranch',
+    subjectDataSourceValue: 'Independent public records', subjectEffectiveDateSource: '02/03/2024',
+    comps: [{ compNumber: 1, view: 'N;Trees;', designStyle: 'DT1;Ranch',
+      dataSourceValue: 'Independent public records', effectiveDateSource: '02/03/2024' }],
+  } };
+  const sd = computeScore(result);
+  assert.equal(sd.subjectValues.view, 'N;Trees;');
+  assert.equal(sd.subjectValues.designStyle, 'DT1;Ranch');
+  assert.equal(sd.subjectValues.dataSourceValue, 'Independent public records');
+  assert.equal(sd.subjectValues.effectiveDateSource, '02/03/2024');
+  delete result.salesComparison.subjectView;
+  delete result.salesComparison.subjectDesignStyle;
+  delete result.salesComparison.subjectDataSourceValue;
+  delete result.salesComparison.subjectEffectiveDateSource;
+  const missing = computeScore(result).subjectValues;
+  for (const key of ['view', 'designStyle', 'dataSourceValue', 'effectiveDateSource']) assert.equal(missing[key], '—');
+});
+
 test('date and packed-code digits never become percentage quantities', () => {
   for (const [key, comp, subject] of [
     ['dateOfSale', 's04/22;c01/22', '01/03/2023'],
