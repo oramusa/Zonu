@@ -53,6 +53,10 @@ try {
         fits: cell.scrollWidth <= cell.clientWidth + 1,
       }))),
       rates: rates.map(row => row.textContent),
+      legendInHeader: [...document.querySelectorAll('thead th')].some(cell =>
+        cell.textContent.includes('Major field difference — see field explanation')),
+      orphanLegends: [...document.querySelectorAll('span')].filter(el =>
+        el.textContent.trim() === 'Major field difference — see field explanation' && !el.closest('thead')).length,
     };
   });
   assert.ok(rendered.text.includes('Lower Score Band'));
@@ -69,6 +73,8 @@ try {
   }
   assert.ok(rendered.rates[0].includes('$100.00/sq ft'));
   assert.ok(!rendered.rates[0].includes('100.00 sq. ft.'));
+  assert.equal(rendered.legendInHeader, true);
+  assert.equal(rendered.orphanLegends, 0);
   assert.deepEqual(errors, []);
   const pdf = path.join(output, 'synthetic-report.pdf');
   await page.pdf({ path: pdf, format: 'Letter', printBackground: true });

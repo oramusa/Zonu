@@ -35,6 +35,13 @@ function isBlankFormColumn(comp) {
   });
 }
 
+// A bare number in this descriptive row is ambiguous: it can be a neighboring
+// zero-dollar adjustment rather than a room description. Do not guess which,
+// erase it, or invent a room code. Even genuine scalar descriptions need review.
+function ambiguousRoomDescription(value) {
+  return value != null && /^\$?\s*[+-]?\d[\d,]*(?:\.\d+)?\s*$/.test(String(value).trim());
+}
+
 export function validatePdfExtraction(parsed) {
   const issues = [];
   const extractedComps = parsed?.salesComparison?.comps;
@@ -44,12 +51,18 @@ export function validatePdfExtraction(parsed) {
   const subjectGla = positiveNumber(parsed?.siteAndImprovements?.grossLivingArea);
   if (!subjectGla) issues.push('Subject gross living area is missing or ambiguous.');
   if (!positiveNumber(parsed?.salesComparison?.appraisedValue)) issues.push('Appraised value is missing or ambiguous.');
+  if (ambiguousRoomDescription(parsed?.siteAndImprovements?.roomsBelowGrade)) {
+    issues.push('Subject Rooms Below Grade is a bare numeric value; verify the description cell separately from any adjustment column.');
+  }
   const numbers = new Set();
   for (const [index, comp] of (Array.isArray(comps) ? comps : []).entries()) {
     const label = `Comparable row ${index + 1}`;
     if (!comp || typeof comp !== 'object') { issues.push(`${label} is malformed.`); continue; }
     if (!Number.isInteger(comp.compNumber) || comp.compNumber < 1 || numbers.has(comp.compNumber)) issues.push(`${label} has a missing or duplicate comparable number.`);
     numbers.add(comp.compNumber);
+    if (ambiguousRoomDescription(comp.roomsBelowGrade)) {
+      issues.push(`${label}: Rooms Below Grade is a bare numeric value; verify the DESCRIPTION cell, not the adjacent dollar adjustment. Blank descriptions must remain blank.`);
+    }
     const price = positiveNumber(comp.salePrice);
     const gla = positiveNumber(comp.grossLivingArea);
     const reportedRate = positiveNumber(comp.pricePerSqft);

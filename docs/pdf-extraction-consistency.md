@@ -135,3 +135,33 @@ Fresh real-source extraction after these prompt/mapping changes is still require
 Do not relabel arithmetic consistency as independent source verification.
 Old stored extraction/explanations remain unchanged; reopening/exporting a saved
 analysis can reflect new presentation, but does not re-extract or re-score it.
+
+## Description/adjustment boundary follow-up
+
+The next real-source retest confirmed the subject references, bathroom count
+explanation, rate units and wrapped print text. It also exposed a new column
+error: a zero-dollar adjustment beside a blank Rooms Below Grade description
+was extracted as the description and generated a false review flag.
+
+The prompt now explicitly separates every comparable DESCRIPTION cell from its
+adjacent dollar ADJUSTMENT cell, including additional-comparable pages. A bare
+numeric Rooms Below Grade value now fails PDF validation before scoring on both
+single and batch API paths. It is not silently deleted, converted to None or
+treated as a verified room count. Legitimate bare numeric room descriptions
+also require source review under this conservative guard; explicit descriptive
+text, packed codes and blank cells remain intact. Other internally consistent
+model column errors can still pass: this guard is not pixel-grounded verification.
+No score weights, XML ingestion or stored historical results are changed.
+
+The print legend now belongs to the repeating comparison-table header instead
+of a trailing block, preventing it from creating its own final page. Screen
+placement is unchanged. The synthetic print harness checks the header placement.
+
+Validation: 263 backend tests and frontend lint/build pass. Fresh real-source
+extraction with this latest boundary rule remains pending; do not reuse an old
+saved extraction as evidence that the updated prompt worked.
+React server-rendered markup checks pass for print-header-only legend placement,
+unchanged screen placement and long-value wrapping. The updated Chromium smoke
+could not run in this session: the browser binary was missing and its download
+failed at the network proxy. Final pagination must be checked in a fresh export
+on the user's Mac; do not claim this latest PDF layout is browser-verified yet.

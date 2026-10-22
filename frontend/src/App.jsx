@@ -225,12 +225,18 @@ export function CompareTable(props) {
         </div>
       ) : null}
 
-      <div style={{ marginTop: 8, display: "flex", gap: 16, flexWrap: "wrap", fontSize: 11.5, color: "#64748b" }}>
+      {!printMode ? renderLegend() : null}
+    </div>
+  );
+
+  function renderLegend() {
+    return (
+      <div style={{ marginTop: 8, display: "flex", gap: 16, flexWrap: "wrap", fontSize: 11.5, color: "#64748b", fontWeight: 400, textTransform: "none" }}>
         <span style={{ display: "flex", alignItems: "center", gap: 6 }}><span style={{ width: 10, height: 10, borderRadius: 2, background: "#fecaca", display: "inline-block" }}></span> Major field difference — see field explanation</span>
         <span style={{ display: "flex", alignItems: "center", gap: 6 }}><span style={{ width: 10, height: 10, borderRadius: 2, background: "#fde68a", display: "inline-block" }}></span> Field difference requiring review</span>
       </div>
-    </div>
-  );
+    );
+  }
 
   function renderCompareBox(big) {
     return (
@@ -250,6 +256,9 @@ export function CompareTable(props) {
         <div style={{ overflow: printMode ? "visible" : "auto", maxHeight: printMode ? "none" : (big ? "calc(94vh - 46px)" : "calc(100vh - 180px)"), minHeight: (printMode || big) ? undefined : "500px" }}>
           <table style={{ width: "100%", borderCollapse: "collapse", fontSize: 12.5, tableLayout: "fixed", minWidth: 600 }}>
             <thead style={{ position: "sticky", top: 0, zIndex: 3 }}>
+              {printMode ? (
+                <tr><th colSpan={2 + comps.length} style={{ padding: "4px 8px 10px", textAlign: "left", background: "#fff" }}>{renderLegend()}</th></tr>
+              ) : null}
               <tr>
                 <th style={{ background: "#0F1B2E", color: "#fff", padding: big ? "6px 14px" : "11px 14px", textAlign: "left", width: 170, position: "sticky", left: 0, fontWeight: 600, borderRight: "1px solid #2d4361" }}>Field</th>
                 <th style={{ background: "#0D9488", color: "#fff", padding: big ? "6px 14px" : "11px 14px", textAlign: "center", minWidth: 110 }}>

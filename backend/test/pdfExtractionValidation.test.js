@@ -19,6 +19,40 @@ function swapped() {
   data.salesComparison.comps[2].grossLivingArea = '1568';
   return data;
 }
+
+test('ambiguous numeric room descriptions block scoring without erasing source output', () => {
+  for (const value of [0, '0', '0.00', '$0', '2', '-1000']) {
+    const data = fixture();
+    data.salesComparison.comps[0].roomsBelowGrade = value;
+    assert.throws(() => finalizePdfAnalysis(data), /Rooms Below Grade.*DESCRIPTION/);
+    assert.equal(data.qualityScore, undefined);
+    assert.equal(data._scoreDetail, undefined);
+    assert.equal(data.salesComparison.comps[0].roomsBelowGrade, value);
+  }
+  const subject = fixture(); subject.siteAndImprovements.roomsBelowGrade = '0';
+  assert.throws(() => finalizePdfAnalysis(subject), /Subject Rooms Below Grade/);
+});
+
+test('blank room descriptions stay blank while explicit descriptions remain intact', () => {
+  for (const value of ['', 'None', '1rr0br0.0ba0o']) {
+    const data = fixture(); data.salesComparison.comps[0].roomsBelowGrade = value;
+    finalizePdfAnalysis(data);
+    assert.equal(data.salesComparison.comps[0].roomsBelowGrade, value);
+    if (value === '') assert.equal(data.flags.some(f => f.comp === 1 && f.fieldKey === 'roomsBelowGrade'), false);
+  }
+});
+
+test('single and batch API boundaries reject ambiguous room descriptions', async () => {
+  const data = fixture(); data.salesComparison.comps[0].roomsBelowGrade = '0';
+  const message = { content: [{ type: 'text', text: JSON.stringify(data) }] };
+  const client = { messages: { create: async () => message }, beta: { messages: { batches: {
+    results: async function* () { yield { custom_id: 'numeric-room-description', result: { type: 'succeeded', message } }; },
+  } } } };
+  await assert.rejects(analyzeAppraisalPdf('synthetic-base64', client), /Rooms Below Grade/);
+  const results = await getBatchResults('synthetic-batch', client);
+  assert.equal(results[0].ok, false);
+  assert.match(results[0].error, /Rooms Below Grade/);
+});
 function withBlankColumns() {
   const data = fixture();
   data.salesComparison.comps.push({ compNumber: 5, page: '5', address: '', salePrice: '', grossLivingArea: '', pricePerSqft: '' },

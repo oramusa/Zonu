@@ -4,6 +4,13 @@
 
 ## PDF consistency guard (2026-10-07)
 
+Latest follow-up: description and adjacent dollar-adjustment columns are now
+explicitly separated in the PDF prompt. Bare numeric Rooms Below Grade output
+fails before scoring (including genuine scalar descriptions needing review),
+without silent deletion or inferred repair. Blank descriptions remain blank.
+Print legend is in the repeating table header to avoid an orphan final page.
+263 backend tests and lint/build pass; latest real-source retest is pending.
+
 2026-10-21 source-review follow-up: one scanned source PDF was manually checked
 against live output/export; this is not a varied-set certification. Subject
 View/Design/prior-history source now have independent extraction fields rather
