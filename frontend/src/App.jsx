@@ -1,4 +1,6 @@
-import { FIELD_GROUPS, FIELD_TOOLTIPS, parseDollar, parseSqft, recFromScore, diffLevel, buildSubjectValues, getAllFields, computeCompScore, scoreColor, sevColor, normalizeFlagSeverity, flagDisplayTitle, flagDisplayMessage, recBadge, computeScore, plainLanguageSummary, plainLanguageIcon } from "./reportHelpers";
+import EmailVerification from './EmailVerification';
+import AssessmentNotice from './AssessmentNotice';
+import { FIELD_GROUPS, FIELD_TOOLTIPS, parseDollar, parseSqft, diffLevel, buildSubjectValues, getAllFields, computeCompScore, scoreColor, sevColor, normalizeFlagSeverity, flagDisplayTitle, flagDisplayMessage, recBadge, computeScore, plainLanguageSummary, plainLanguageIcon, formatPricePerSqft } from "./reportHelpers";
 import FieldLabel from "./FieldLabel";
 import { kv, kvTip } from "./reportCells";
 import React, { useState, useCallback, useEffect } from "react";
@@ -130,11 +132,10 @@ export function CompareTable(props) {
   var scoreDetail = result._scoreDetail || computeScore(result);
   var sv = scoreDetail.subjectValues || buildSubjectValues(result);
   var compScoresList = scoreDetail.compScores || [];
-  var av = (result.salesComparison && result.salesComparison.appraisedValue) || "";
   var gl = (result.siteAndImprovements && result.siteAndImprovements.grossLivingArea) || "";
   var allFields = getAllFields();
 
-  var priceValues = [parseDollar(av)];
+  var priceValues = [parseDollar(sv.salePrice)];
   comps.forEach(function (c) { priceValues.push(parseDollar(c.salePrice)); });
   var maxP = Math.max.apply(null, priceValues);
 
@@ -153,7 +154,7 @@ export function CompareTable(props) {
   var isFullscreen = printMode ? false : fullscreenState[0];
   var setIsFullscreen = fullscreenState[1];
 
-  var priceRows = [{ label: "Subject", value: parseDollar(av), sub: true }];
+  var priceRows = [{ label: "Subject", value: parseDollar(sv.salePrice), sub: true }];
   comps.forEach(function (c, i) {
     priceRows.push({ label: "Comp " + (c.compNumber || (i + 1)), value: parseDollar(c.salePrice), sub: false });
   });
@@ -226,12 +227,18 @@ export function CompareTable(props) {
         </div>
       ) : null}
 
-      <div style={{ marginTop: 8, display: "flex", gap: 16, flexWrap: "wrap", fontSize: 11.5, color: "#64748b" }}>
-        <span style={{ display: "flex", alignItems: "center", gap: 6 }}><span style={{ width: 10, height: 10, borderRadius: 2, background: "#fecaca", display: "inline-block" }}></span> More than 10% difference</span>
-        <span style={{ display: "flex", alignItems: "center", gap: 6 }}><span style={{ width: 10, height: 10, borderRadius: 2, background: "#fde68a", display: "inline-block" }}></span> Differs from subject</span>
-      </div>
+      {!printMode ? renderLegend() : null}
     </div>
   );
+
+  function renderLegend() {
+    return (
+      <div style={{ marginTop: 8, display: "flex", gap: 16, flexWrap: "wrap", fontSize: 11.5, color: "#64748b", fontWeight: 400, textTransform: "none" }}>
+        <span style={{ display: "flex", alignItems: "center", gap: 6 }}><span style={{ width: 10, height: 10, borderRadius: 2, background: "#fecaca", display: "inline-block" }}></span> Major field difference — see field explanation</span>
+        <span style={{ display: "flex", alignItems: "center", gap: 6 }}><span style={{ width: 10, height: 10, borderRadius: 2, background: "#fde68a", display: "inline-block" }}></span> Field difference requiring review</span>
+      </div>
+    );
+  }
 
   function renderCompareBox(big) {
     return (
@@ -251,6 +258,9 @@ export function CompareTable(props) {
         <div style={{ overflow: printMode ? "visible" : "auto", maxHeight: printMode ? "none" : (big ? "calc(94vh - 46px)" : "calc(100vh - 180px)"), minHeight: (printMode || big) ? undefined : "500px" }}>
           <table style={{ width: "100%", borderCollapse: "collapse", fontSize: 12.5, tableLayout: "fixed", minWidth: 600 }}>
             <thead style={{ position: "sticky", top: 0, zIndex: 3 }}>
+              {printMode ? (
+                <tr><th colSpan={2 + comps.length} style={{ padding: "4px 8px 10px", textAlign: "left", background: "#fff" }}>{renderLegend()}</th></tr>
+              ) : null}
               <tr>
                 <th style={{ background: "#0F1B2E", color: "#fff", padding: big ? "6px 14px" : "11px 14px", textAlign: "left", width: 170, position: "sticky", left: 0, fontWeight: 600, borderRight: "1px solid #2d4361" }}>Field</th>
                 <th style={{ background: "#0D9488", color: "#fff", padding: big ? "6px 14px" : "11px 14px", textAlign: "center", minWidth: 110 }}>
@@ -297,7 +307,7 @@ export function CompareTable(props) {
                           <td style={{ padding: "9px 14px", fontWeight: 600, color: "#5b6b80", background: ri % 2 === 0 ? "#EEF2F7" : "#EEF2F7", position: "sticky", left: 0, borderRight: "1px solid #D8DEE7", fontSize: 12, overflow: "visible" }}>
                             <FieldLabel label={f.label} tooltip={FIELD_TOOLTIPS[f.key]} />
                           </td>
-                          <td style={{ padding: "9px 14px", textAlign: "center", fontWeight: 700, color: "#0D9488", background: "rgba(13,148,136,0.08)", borderRight: "1px solid #D8DEE7" }}>{s}</td>
+                          <td style={{ padding: "9px 14px", textAlign: "center", fontWeight: 700, color: "#0D9488", background: "rgba(13,148,136,0.08)", borderRight: "1px solid #D8DEE7" }}>{f.key === "pricePerSqft" ? formatPricePerSqft(s) : s}</td>
                           {comps.map(function (c, ci) {
                             var v = c[f.key] || "—";
                             // Real backend-computed severity for this exact
@@ -334,10 +344,11 @@ export function CompareTable(props) {
                                 fontWeight: (maj || minr) ? 600 : 400,
                                 borderRight: ci < comps.length - 1 ? "1px solid #EEF2F7" : "none",
                                 maxWidth: 160,
-                                overflow: "hidden",
-                                textOverflow: "ellipsis",
-                                whiteSpace: "nowrap"
-                              }}>{v}</td>
+                                overflow: printMode ? "visible" : "hidden",
+                                textOverflow: printMode ? "clip" : "ellipsis",
+                                whiteSpace: printMode ? "normal" : "nowrap",
+                                overflowWrap: printMode ? "anywhere" : undefined
+                              }}>{f.key === "pricePerSqft" ? formatPricePerSqft(v) : v}</td>
                             );
                           })}
                         </tr>
@@ -411,6 +422,7 @@ function ResultView(props) {
 
   return (
     <div>
+      <AssessmentNotice result={result} />
       <PolicyReviewPanel result={result} />
       <div style={{ background: headlineBg, border: "1px solid " + headlineBorder, borderRadius: 10, padding: "18px 22px", marginBottom: 18, display: "flex", alignItems: "flex-start", gap: 14 }}>
         <div style={{ fontSize: 26, lineHeight: 1 }}>{plainLanguageIcon(result.recommendation)}</div>
@@ -440,8 +452,8 @@ function ResultView(props) {
         <div style={{ display: "grid", gridTemplateColumns: "repeat(3,1fr)", gap: 14, marginBottom: 22 }}>
           <div style={{ background: "#fff", borderRadius: 8, padding: 22, textAlign: "center", border: "1px solid #D8DEE7" }}>
             <div style={{ fontSize: 11.5, color: "#64748b", marginBottom: 8, fontWeight: 600, letterSpacing: "0.04em" }}>RISK SCORE</div>
-            <div style={{ fontSize: 38, fontWeight: 700, color: scoreColor(result.qualityScore) }}>{result.qualityScore}</div>
-            <div style={{ fontSize: 12, color: "#94a3b8" }}>average across comps · 0 = lowest risk</div>
+            <div style={{ fontSize: result.qualityScore == null ? 24 : 38, fontWeight: 700, color: scoreColor(result.qualityScore) }}>{result.qualityScore == null ? "Not scored" : result.qualityScore}</div>
+            <div style={{ fontSize: 12, color: "#94a3b8" }}>{result.qualityScore == null ? "Source review required" : "average across comps · 0 = lowest risk"}</div>
             {sd && sd.compScores && sd.compScores.length > 0 ? (
               <div style={{ fontSize: 11, color: "#94a3b8", marginTop: 8, lineHeight: 1.6, borderTop: "1px solid #EEF2F7", paddingTop: 8, textAlign: "left" }}>
                 {sd.compScores.map(function (cs, i) {
@@ -608,7 +620,7 @@ function ResultView(props) {
         {activeTab === "flags" ? (
           <div>
             <h3 style={{ margin: "0 0 4px", color: "#0F1B2E" }}>Review Flags</h3>
-            <p style={{ color: "#94a3b8", fontSize: 12, margin: "0 0 16px" }}>Contextual AI notes. The Risk Score is calculated separately from the red/yellow field differences in Compare Homes.</p>
+            <p style={{ color: "#94a3b8", fontSize: 12, margin: "0 0 16px" }}>{result._pdfValidation ? "Arithmetic consistency checks and field differences from the scoring engine. Listing-status checks do not add scoring points." : "Contextual AI notes. The Risk Score is calculated separately from the red/yellow field differences in Compare Homes."}</p>
             {sortedFlags.length === 0 ? (
               <div style={{ textAlign: "center", padding: 32, color: "#16a34a", fontWeight: 600 }}>No flags found, appraisal looks clean!</div>
             ) : (
@@ -652,7 +664,7 @@ function ResultView(props) {
               <div className="fh-disclosure" style={{ background: colors.brassSoft, border: "1px solid rgba(13,148,136,0.3)", borderRadius: BR, padding: "10px 14px", display: "flex", alignItems: "flex-start", gap: 8, fontSize: 12, color: "#7a5c1e", fontFamily: fonts.mono, lineHeight: 1.6, marginBottom: 18 }}>
                 <span>⚠️</span>
                 <span>
-                  This result reflects only that CompCheck's defined term and pattern list did not match the narrative text provided — it is not a certification or legal determination of Fair Housing Act compliance and does not substitute for review by qualified legal counsel or a compliance professional.{" "}
+                  This review checks only the narrative text provided against CompCheck's defined term and pattern list — it is not a certification or legal determination of Fair Housing Act compliance and does not substitute for review by qualified legal counsel or a compliance professional.{" "}
                   <a href="/disclaimer" target="_blank" rel="noopener noreferrer" style={{ color: "#7a5c1e", fontWeight: 700, textDecoration: "underline" }}>Read the full disclosure</a>
                 </span>
               </div>
@@ -751,7 +763,11 @@ export default function App() {
     } catch { /* Optional browser state or refresh may be unavailable. */ }
     return "single";
   });
+  var [verificationToken] = useState(function () {
+    return window.location.pathname === "/verify-email" ? new URLSearchParams(window.location.hash.slice(1)).get("token") : null;
+  });
   var resetTokenFromUrlState = useState(function () {
+    if (window.location.pathname === "/verify-email") return null;
     try {
       return new URLSearchParams(window.location.hash.slice(1)).get("token")
         || new URLSearchParams(window.location.search).get("token") || null;
@@ -907,7 +923,7 @@ export default function App() {
     var active = true;
     // Remove credentials left behind by the previous localStorage flow.
     try { localStorage.removeItem("appraisal_auth_token"); } catch { /* Optional browser state or refresh may be unavailable. */ }
-    if (resetTokenFromUrl) {
+    if (resetTokenFromUrl || verificationToken) {
       var cleanUrl = new URL(window.location.href);
       cleanUrl.searchParams.delete("token");
       cleanUrl.hash = "";
@@ -926,7 +942,7 @@ export default function App() {
       }
     }).catch(function () {});
     return function () { active = false; };
-  }, [apiFetch, resetTokenFromUrl, setFakeUser, setAuthView]);
+  }, [apiFetch, resetTokenFromUrl, verificationToken, setFakeUser, setAuthView]);
 
   function mapBackendRow(row) {
     var result2 = row.result_json || {};
@@ -1409,7 +1425,7 @@ export default function App() {
 
   var visHist = (historyFilter === "mine" ? historyEntries : sharedEntries)
     .filter(function (e) { return matchSearch(e, historySearch); })
-    .filter(function (e) { return historyRecFilter === "all" || (e.result && recFromScore(e.result.qualityScore) === historyRecFilter); })
+    .filter(function (e) { return historyRecFilter === "all" || (e.result && e.result.recommendation === historyRecFilter); })
     .filter(function (e) { return !favoritesOnly || e.favorite; });
 
   var hTP = Math.max(1, Math.ceil(visHist.length / historyPageSize));
@@ -1809,6 +1825,7 @@ export default function App() {
       // width — that alignment, not just sharing the same maxWidth number,
       // is what actually removes the seam.
       <div style={{ maxWidth: 1600, margin: "0 auto", padding: "20px 28px", boxSizing: "border-box" }}>
+        <EmailVerification user={fakeUser} token={verificationToken} apiFetch={apiFetch} onVerified={function () { setFakeUser(Object.assign({}, fakeUser, { emailVerified: true })); loadShared(); }} />
         {/* Bulk Upload's Batch API pipeline doesn't match the Individual plan's
             usage model (5 included uploads/mo + $6/credit overage) — hidden for
             that plan here, at the inline link below, and guarded at the view
@@ -2027,7 +2044,7 @@ export default function App() {
                         <tbody>
                           {hPI.map(function (e, i) {
                             var recBg = null, recFg = null, recLabel = null;
-                            var liveRec = e.result ? recFromScore(e.result.qualityScore) : null;
+                            var liveRec = e.result ? e.result.recommendation : null;
                             if (liveRec) {
                               var parts = recBadge(liveRec);
                               recBg = parts[0]; recFg = parts[1]; recLabel = parts[2];

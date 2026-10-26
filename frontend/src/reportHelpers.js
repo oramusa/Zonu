@@ -134,6 +134,7 @@ var FIELD_TOOLTIPS = {
 function parseDollar(s) { return parseFloat((s || "").replace(/[^0-9.]/g, "")) || 0; }
 function parseSqft(s) { return parseFloat((s || "").replace(/[^0-9.]/g, "")) || 0; }
 export function scoreColor(s) {
+  if (s == null) return "#64748b";
   var rec = recFromScore(s);
   if (rec === "approve") return "#16a34a";
   if (rec === "review") return "#ca8a04";
@@ -181,7 +182,7 @@ function recFromScore(score) {
 }
 
 export function recBadge(r) {
-  if (r === "approve") return ["#dcfce7", "#166534", "Looks Good"];
+  if (r === "approve") return ["#dcfce7", "#166534", "Lower Score Band"];
   if (r === "review") return ["#fef3c7", "#92400e", "Worth a Closer Look"];
   if (r === "reject") return ["#fee2e2", "#991b1b", "Needs Careful Review"];
   return ["#fef3c7", "#92400e", "Worth a Closer Look"];
@@ -234,8 +235,12 @@ function buildSubjectValues(result) {
   var gl = si.grossLivingArea || "";
   var v = parseDollar(av);
   var g = parseSqft(gl);
+  var sc = result.salesComparison || {};
+  function grid(key, legacy) {
+    return (result._pdfValidation || Object.hasOwn(sc, key)) ? (sc[key] || "—") : legacy;
+  }
   return {
-    salePrice: av,
+    salePrice: grid("subjectSalePrice", av),
     dataSource: "—",
     verificationSource: "—",
     saleOrFinancingConcessions: "—",
@@ -256,13 +261,13 @@ function buildSubjectValues(result) {
     basementFinished: si.basement || "—",
     roomsBelowGrade: si.roomsBelowGrade || "—",
     functionalUtility: si.functionalUtility || "—",
-    heatingCooling: si.heatingCooling || "—",
+    heatingCooling: grid("subjectHeatingCooling", si.heatingCooling || "—"),
     energyEfficientItems: si.energyEfficientItems || "—",
-    garageCarport: si.garage || "—",
+    garageCarport: grid("subjectGarageCarport", si.garage || "—"),
     porchPatioDeck: si.porchPatioDeck || "—",
     fireplace: si.fireplace || "—",
-    otherFeatures: si.otherFeatures || "—",
-    pricePerSqft: (v && g) ? ("$" + (v / g).toFixed(0) + "/sf") : "—",
+    otherFeatures: grid("subjectOtherFeatures", si.otherFeatures || "—"),
+    pricePerSqft: grid("subjectPricePerSqft", (v && g) ? ("$" + (v / g).toFixed(0) + "/sf") : "—"),
     netAdjustment: "—",
     netAdjustmentPct: "—",
     grossAdjustmentPct: "—",
@@ -346,14 +351,21 @@ export function computeScore(result) {
 }
 
 export function plainLanguageSummary(result) {
+  if ((result.assessment || result._scoreDetail?.assessment)?.status === "insufficient-data") return "Insufficient data — source review required. No risk score was produced.";
   var sd = result._scoreDetail;
   if (!sd) return "Analysis complete.";
   // Backend's real shape uses .recommendation; the local fallback (see the
   // "FALLBACK-ONLY SCORING LOGIC" comment above FIELD_GROUPS) uses .rec —
   // read either, preferring the backend's real field name.
   var rec = sd.recommendation || sd.rec;
-  if (rec === "approve" && (sd.red + sd.yellow) === 0) return "This appraisal looks solid, no issues found.";
-  if (rec === "approve") return "This appraisal looks mostly solid, with just a few small things noted.";
+  if (rec === "approve") {
+    var flags = result.flags || sd.flags || [];
+    var high = flags.filter(function (f) { return normalizeFlagSeverity(f.severity) === "high"; }).length;
+    var medium = flags.filter(function (f) { return normalizeFlagSeverity(f.severity) === "medium"; }).length;
+    if (!flags.length && (sd.red || sd.yellow)) return "Lower aggregate score band. Review the recorded field differences before relying on this analysis.";
+    if (!flags.length) return "No review flags were identified in the evaluated data. Independent source review is still required.";
+    return "Lower aggregate score band, with " + high + " high and " + medium + " medium review flags. Review the findings before relying on this analysis.";
+  }
   if (rec === "review") {
     if (sd.red > 0) return "This appraisal looks okay overall, but " + sd.red + " thing" + (sd.red === 1 ? "" : "s") + " worth double-checking before moving forward.";
     return "This appraisal looks mostly fine, but a handful of details differ from what's expected, worth a quick look.";
@@ -362,9 +374,16 @@ export function plainLanguageSummary(result) {
 }
 
 export function plainLanguageIcon(rec) {
-  if (rec === "approve") return "✅";
+  if (rec === "approve") return "ℹ️";
   if (rec === "review") return "⚠️";
   return "🛑";
+}
+
+// Display currency rates consistently while preserving unreadable source text.
+export function formatPricePerSqft(value) {
+  var match = String(value).trim().match(/^\$?\s*([\d,]+(?:\.\d+)?)\s*(?:sq\.?\s*ft\.?|sqft|sf|\/sf|\/sq\s*ft)?$/i);
+  if (!match) return value;
+  return "$" + match[1] + "/sq ft";
 }
 
 

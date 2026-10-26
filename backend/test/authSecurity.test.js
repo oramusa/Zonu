@@ -306,6 +306,7 @@ test('both shared-history endpoints respect named recipients, search and revocat
   const outsider = await createUser('outsider@example.test');
   const report = (await db.query("INSERT INTO analyses (user_id,file_name,shared) VALUES ($1,'private-report.pdf',true) RETURNING id", [owner.id])).rows[0];
   await db.query('INSERT INTO analysis_recipients (analysis_id,recipient_email,added_by) VALUES ($1,$2,$3)', [report.id, recipient.email, owner.id]);
+  await db.query('UPDATE users SET verified_email=email,email_verified_at=now() WHERE id=$1',[recipient.id]);
   for (const path of ['/history/shared', '/history/shared-with-me']) {
     const allowed = await request(path, { bearer: signToken(recipient) });
     assert.equal(allowed.response.status, 200);

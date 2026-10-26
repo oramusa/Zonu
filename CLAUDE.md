@@ -2,6 +2,73 @@
 
 **Role:** Coding Agent for CompCheck. This file is auto-loaded by Claude Code — keep it current as the codebase evolves.
 
+## MVP safety integration (2026-10-26)
+
+This branch starts from main d5a689d and integrates the necessary PDF changes
+from PR #3 c1d665a with main's policy/provenance. Incoming report shares require
+server-recorded verified email ownership; legacy accounts are NOT grandfathered.
+Apply `backend/db/migrations/20261026_email_verification.sql` before releasing
+this backend. Delivery uses the existing Resend configuration; no live migration
+or email was performed during implementation.
+
+Self-service plan/Team selection grants no upload capacity. All intake paths
+check server-held entitlements; self-service bulk capacity is reserved atomically.
+Existing invoiced provisioning, included grants, credit constants and pricing
+remain unchanged. Invalid/missing/contradictory PDF evidence completes as
+`quality_score: null`, `recommendation: review`, assessment `insufficient-data`;
+it is neither low-risk approval nor automatic high-risk rejection. The older
+"reject inconsistent extraction" notes below describe the imported PR's earlier
+error behaviour; use the unscored outcome documented here for this integration.
+
+Reproduction, rollout prerequisites, test commands and limitations:
+`docs/mvp-safety-integration-2026-10-26.md`. No merge/deploy authorized here.
+
+## PDF consistency guard (2026-10-07)
+
+Latest independent-source fix: PDF subject sale price, printed price/sq ft,
+Heating/Cooling, Garage/Carport and Other are copied from the subject grid and
+used for comparisons without replacing appraised value or Improvements fields.
+Missing PDF references are not inferred. An explicit cooling contradiction adds
+a display-only source-review note with both values and no extra scoring points.
+Subject price/rate consistency is checked when present; both may be absent on
+non-purchase forms. Legacy/XML fallbacks and score weights remain unchanged.
+Source review of a second PDF exposed these issues; fresh real-source retest of
+the new fields remains pending. Do not call the prior score independently verified.
+269 backend tests, frontend lint/build and React-rendered comparison checks pass.
+
+Latest follow-up: description and adjacent dollar-adjustment columns are now
+explicitly separated in the PDF prompt. Bare numeric Rooms Below Grade output
+fails before scoring (including genuine scalar descriptions needing review),
+without silent deletion or inferred repair. Blank descriptions remain blank.
+Print legend is in the repeating table header to avoid an orphan final page.
+263 backend tests and lint/build pass; latest real-source retest is pending.
+
+2026-10-21 source-review follow-up: one scanned source PDF was manually checked
+against live output/export; this is not a varied-set certification. Subject
+View/Design/prior-history source now have independent extraction fields rather
+than hardcoded display blanks. Bathroom full.half codes produce count-based
+contextual notes, never decimal percentages; this can change scores on both PDF
+and XML paths. Printed cells wrap and rate units/headline/legend are corrected.
+260 backend tests, lint/build, synthetic Chromium presentation/PDF and auth checks
+pass. Fresh real extraction with these latest prompt changes is still pending.
+Do not commit customer PDFs, extracted JSON or screenshots. See the final section
+of docs/pdf-extraction-consistency.md for verification and limits.
+
+Real source review found PDF Site/GLA confusion. PDF extraction now requires
+sale price / GLA to agree with the independently copied printed price per sq ft;
+inconsistent or missing critical values fail before scoring, without silent repair
+or automatic paid retries. Worker, batch poller, recovery and validation harness
+share pdfAnalysisResult.js. Displayed PDF flags use the existing scoring engine
+plus a display-only listing-status check. Weights and UAD ingestion are unchanged.
+This is arithmetic consistency, NOT independent source verification: mutually
+consistent model errors can pass. 256 backend tests pass. Subject energy grid reference takes precedence for
+comparison; screen/print Fair Housing disclosures now match existing penalty behavior. Field-type scoring no longer concatenates date/packed-code
+digits into quantities; subject grid references replace unrelated baselines. Unused blank comparable columns (including printed zero totals)
+are omitted conservatively; partially populated properties still fail verification. Live user-PDF
+re-extraction is unverified because no Anthropic credentials are available here.
+Old saved results are untouched and require a new upload. Details:
+docs/pdf-extraction-consistency.md.
+
 ## Authentication security update (2026-10-07)
 
 Browser auth now uses an HttpOnly cookie and same-origin `/api` requests,

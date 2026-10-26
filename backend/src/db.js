@@ -24,7 +24,7 @@ export async function findUserByEmail(email) {
 
 export async function findUserById(id) {
   const { rows } = await pool.query(
-    `SELECT id, email, org_name, role, created_at, auth_version FROM users WHERE id = $1`,
+    `SELECT id, email, org_name, role, created_at, auth_version, verified_email, email_verified_at FROM users WHERE id = $1`,
     [id]
   );
   return rows[0] || null;
@@ -244,7 +244,9 @@ export async function listReceivedShares(recipientEmail, { search = null } = {})
   const { rows } = await pool.query(
     `SELECT a.* FROM analyses a
      JOIN analysis_recipients r ON r.analysis_id = a.id
+     JOIN users recipient ON recipient.email = r.recipient_email
      WHERE r.recipient_email = $1
+       AND recipient.email_verified_at IS NOT NULL AND recipient.verified_email = recipient.email
        AND ($2::text IS NULL OR a.file_name ILIKE $2 OR a.result_json::text ILIKE $2)
      ORDER BY a.created_at DESC LIMIT 200`,
     [recipientEmail.toLowerCase().trim(), search ? `%${search}%` : null]
@@ -256,7 +258,9 @@ export async function listReceivedShares(recipientEmail, { search = null } = {})
 // because it was specifically shared with their email.
 export async function isSharedWithUser(analysisId, userEmail) {
   const { rows } = await pool.query(
-    `SELECT 1 FROM analysis_recipients WHERE analysis_id = $1 AND recipient_email = $2`,
+    `SELECT 1 FROM analysis_recipients r JOIN users u ON u.email = r.recipient_email
+     WHERE r.analysis_id = $1 AND r.recipient_email = $2
+       AND u.email_verified_at IS NOT NULL AND u.verified_email = u.email`,
     [analysisId, userEmail.toLowerCase().trim()]
   );
   return rows.length > 0;
@@ -811,10 +815,11 @@ export async function debitCredits(accountId, amountCents, reason, bulkJobId) {
   try {
     await client.query('BEGIN');
     const { rows: current } = await client.query(
-      `SELECT credits_balance_cents FROM accounts WHERE id = $1 FOR UPDATE`,
+      `SELECT credits_balance_cents, status FROM accounts WHERE id = $1 FOR UPDATE`,
       [accountId]
     );
     if (current.length === 0) throw new Error('Account not found.');
+    if (current[0].status !== 'active') throw new Error('Account is not active.');
     if (current[0].credits_balance_cents < amountCents) {
       throw new Error(
         `Insufficient credits. Balance: $${(current[0].credits_balance_cents / 100).toFixed(2)}, ` +
@@ -892,16 +897,24 @@ export const OVERAGE_CREDIT_COST_CENTS = 600; // $6.00/credit
 // side effect on a non-subscribed account is a stray billing_cycle_reset_at
 // write on its first (blocked) upload attempt; harmless, no user-visible
 // effect, not worth special-casing out.
-export async function checkAndConsumeUpload(accountId, { reason, bulkJobId } = {}) {
+export async function checkAndConsumeUpload(accountId, { reason, bulkJobId, count = 1 } = {}) {
+  if (!Number.isSafeInteger(count) || count < 1 || count > 500) throw new Error('Invalid upload count.');
   const client = await pool.connect();
   try {
     await client.query('BEGIN');
     const { rows: current } = await client.query(
-      `SELECT monthly_uploads_included, monthly_uploads_used, credits_balance_cents, billing_cycle_reset_at
+      `SELECT monthly_uploads_included, monthly_uploads_used, credits_balance_cents, billing_cycle_reset_at, status, billing_type
        FROM accounts WHERE id = $1 FOR UPDATE`,
       [accountId]
     );
-    if (current.length === 0) throw new Error('Account not found.');
+    if (current.length === 0) throw new InsufficientUploadCapacityError('No upload entitlement found.');
+    if (current[0].status !== 'active') throw new InsufficientUploadCapacityError('This account is not active.');
+    // Invoiced access is provisioned by server-side administrative scripts,
+    // never by the self-service plan/Team UI. Its bulk credit gate stays separate.
+    if (current[0].billing_type === 'invoiced') {
+      await client.query('COMMIT');
+      return { source: 'invoiced' };
+    }
     const { monthly_uploads_included, credits_balance_cents, billing_cycle_reset_at } = current[0];
     let monthly_uploads_used = current[0].monthly_uploads_used;
 
@@ -925,36 +938,29 @@ export async function checkAndConsumeUpload(accountId, { reason, bulkJobId } = {
       monthly_uploads_used = 0;
     }
 
-    if (monthly_uploads_used < monthly_uploads_included) {
-      await client.query(
-        `UPDATE accounts SET monthly_uploads_used = monthly_uploads_used + 1, updated_at = now()
-         WHERE id = $1`,
-        [accountId]
+    const includedCount = Math.min(count, Math.max(0, monthly_uploads_included - monthly_uploads_used));
+    const creditsCount = count - includedCount;
+    const debit = creditsCount * OVERAGE_CREDIT_COST_CENTS;
+    if (Number(credits_balance_cents) < debit) {
+      throw new InsufficientUploadCapacityError(
+        `Insufficient upload capacity: ${Math.max(0, monthly_uploads_included-monthly_uploads_used)} included uploads and ` +
+        `$${(Number(credits_balance_cents)/100).toFixed(2)} credits available for ${count} upload(s).`
       );
-      await client.query('COMMIT');
-      return { source: 'included' };
     }
-
-    if (credits_balance_cents >= OVERAGE_CREDIT_COST_CENTS) {
-      const { rows } = await client.query(
-        `UPDATE accounts SET credits_balance_cents = credits_balance_cents - $1, updated_at = now()
-         WHERE id = $2 RETURNING credits_balance_cents`,
-        [OVERAGE_CREDIT_COST_CENTS, accountId]
-      );
-      const newBalance = rows[0].credits_balance_cents;
-      await client.query(
-        `INSERT INTO credit_transactions (account_id, amount_cents, reason, bulk_job_id, balance_after_cents)
-         VALUES ($1, $2, $3, $4, $5)`,
-        [accountId, -OVERAGE_CREDIT_COST_CENTS, reason || 'Overage upload', bulkJobId || null, newBalance]
-      );
-      await client.query('COMMIT');
-      return { source: 'credits', newBalance };
-    }
-
-    throw new InsufficientUploadCapacityError(
-      `No included uploads remaining (${monthly_uploads_used}/${monthly_uploads_included} used) and ` +
-      `insufficient credit balance ($${(credits_balance_cents / 100).toFixed(2)}, need $${(OVERAGE_CREDIT_COST_CENTS / 100).toFixed(2)}).`
+    const { rows } = await client.query(
+      `UPDATE accounts SET monthly_uploads_used = monthly_uploads_used + $1,
+       credits_balance_cents = credits_balance_cents - $2, updated_at = now()
+       WHERE id = $3 RETURNING credits_balance_cents`, [includedCount, debit, accountId]
     );
+    if (debit) await client.query(
+      `INSERT INTO credit_transactions (account_id, amount_cents, reason, bulk_job_id, balance_after_cents)
+       VALUES ($1,$2,$3,$4,$5)`,
+      [accountId, -debit, reason || 'Overage upload', bulkJobId || null, rows[0].credits_balance_cents]
+    );
+    await client.query('COMMIT');
+    return { source: creditsCount ? (includedCount ? 'mixed' : 'credits') : 'included',
+      includedCount, creditsCount, newBalance: rows[0].credits_balance_cents };
+
   } catch (err) {
     await client.query('ROLLBACK');
     throw err;
@@ -1034,4 +1040,3 @@ export async function revokeBulkProjectBilling(accountId) {
   if (rows.length === 0) throw new Error('Account not found.');
   return rows[0];
 }
- 
