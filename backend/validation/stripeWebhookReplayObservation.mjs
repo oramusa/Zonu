@@ -1,4 +1,4 @@
-// Diagnostic for the pre-existing webhook issue; does NOT fix payment code.
+// Regression diagnostic for the formerly duplicated credit fulfillment.
 // Uses real local Stripe signature verification, HTTP and synthetic PGlite SQL.
 // No Checkout session, payment or Stripe network request is made.
 import assert from 'node:assert/strict';
@@ -26,7 +26,8 @@ try{
   server=await new Promise(resolve=>{const s=app.listen(0,'127.0.0.1',()=>resolve(s));});
   const url='http://127.0.0.1:'+server.address().port+'/api/billing/webhook';
   globalThis.fetch=async(target,options)=>{assert.equal(target,url,'no external request is authorized');return actualFetch(target,options);};
-  const event={id:'evt_synthetic_repeated',type:'checkout.session.completed',data:{object:{id:'cs_synthetic_once',mode:'payment',amount_total:1200,metadata:{accountId:String(account.id)}}}};
+  const created=Number((await db.query('SELECT created_boundary FROM stripe_billing_cutover')).rows[0].created_boundary)+1;
+  const event={created,id:'evt_synthetic_repeated',type:'checkout.session.completed',data:{object:{id:'cs_synthetic_once',created,mode:'payment',payment_status:'paid',currency:'usd',payment_intent:'pi_synthetic_once',amount_total:1200,metadata:{accountId:String(account.id),kind:'credit_pack'}}}};
   const payload=JSON.stringify(event);
   const sdk=new Stripe('synthetic-api-key-no-network');
   const signature=sdk.webhooks.generateTestHeaderString({payload,secret:config.stripeWebhookSecret});
@@ -35,9 +36,9 @@ try{
   const row=(await db.query('SELECT credits_balance_cents FROM accounts WHERE id=$1',[account.id])).rows[0];
   const ledger=(await db.query('SELECT count(*)::int AS n FROM credit_transactions WHERE account_id=$1',[account.id])).rows[0].n;
   assert.deepEqual(statuses,[200,200]);
-  assert.equal(Number(row.credits_balance_cents),2400,'diagnostic expects the known duplicate-credit bug; update after the separate billing fix');
-  assert.equal(ledger,2);
-  console.log(JSON.stringify({observation:'duplicate signed checkout delivery credits twice',statuses,singlePaymentCents:1200,balanceAfterTwoDeliveriesCents:Number(row.credits_balance_cents),ledgerEntries:ledger,paymentCodeModified:false,externalProviderCalls:0}));
+  assert.equal(Number(row.credits_balance_cents),1200,'a duplicate delivery must not add a second credit');
+  assert.equal(ledger,1);
+  console.log(JSON.stringify({observation:'duplicate signed checkout delivery has one credit',statuses,singlePaymentCents:1200,balanceAfterTwoDeliveriesCents:Number(row.credits_balance_cents),ledgerEntries:ledger,paymentCodeModified:true,externalProviderCalls:0}));
 }finally{
   globalThis.fetch=actualFetch;Object.assign(config,savedConfig);pool.query=savedQuery;pool.connect=savedConnect;
   if(server)await new Promise(resolve=>server.close(resolve));await db.close();await pool.end();
