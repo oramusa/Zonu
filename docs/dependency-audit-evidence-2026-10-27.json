@@ -1,0 +1,386 @@
+{
+  "backend": {
+    "before": {
+      "auditReportVersion": 2,
+      "vulnerabilities": {
+        "body-parser": {
+          "name": "body-parser",
+          "severity": "high",
+          "isDirect": false,
+          "via": [
+            {
+              "source": 1243073,
+              "name": "body-parser",
+              "dependency": "body-parser",
+              "title": "body-parser vulnerable to Denial of Service via trailing bytes after a compressed request body",
+              "url": "https://github.com/advisories/GHSA-27r3-jxmh-p828",
+              "severity": "high",
+              "cwe": [
+                "CWE-248"
+              ],
+              "cvss": {
+                "score": 7.5,
+                "vectorString": "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:N/I:N/A:H"
+              },
+              "range": "<1.20.9"
+            }
+          ],
+          "effects": [],
+          "range": "<1.20.9",
+          "nodes": [
+            "node_modules/body-parser"
+          ],
+          "fixAvailable": true
+        },
+        "chromium-bidi": {
+          "name": "chromium-bidi",
+          "severity": "high",
+          "isDirect": false,
+          "via": [
+            "zod"
+          ],
+          "effects": [
+            "puppeteer",
+            "puppeteer-core"
+          ],
+          "range": "0.5.13 - 157.0.8081-0",
+          "nodes": [
+            "node_modules/chromium-bidi"
+          ],
+          "fixAvailable": true
+        },
+        "ip-address": {
+          "name": "ip-address",
+          "severity": "moderate",
+          "isDirect": false,
+          "via": [
+            {
+              "source": 1242883,
+              "name": "ip-address",
+              "dependency": "ip-address",
+              "title": "ip-address: Address6 matches a zone identifier in quadratic time ahead of its length limit, allowing a single long string to stall the process",
+              "url": "https://github.com/advisories/GHSA-rxp7-6hxx-x8q5",
+              "severity": "moderate",
+              "cwe": [
+                "CWE-1333"
+              ],
+              "cvss": {
+                "score": 0,
+                "vectorString": null
+              },
+              "range": "<=10.7.3"
+            }
+          ],
+          "effects": [],
+          "range": "<=10.7.3",
+          "nodes": [
+            "node_modules/ip-address"
+          ],
+          "fixAvailable": true
+        },
+        "multer": {
+          "name": "multer",
+          "severity": "high",
+          "isDirect": true,
+          "via": [
+            {
+              "source": 1243083,
+              "name": "multer",
+              "dependency": "multer",
+              "title": "multer vulnerable to Denial of Service via a pending asynchronous fileFilter after request teardown",
+              "url": "https://github.com/advisories/GHSA-q7qp-rjg7-q26m",
+              "severity": "high",
+              "cwe": [
+                "CWE-248",
+                "CWE-404"
+              ],
+              "cvss": {
+                "score": 7.5,
+                "vectorString": "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:N/I:N/A:H"
+              },
+              "range": ">=2.0.0 <2.5.0"
+            }
+          ],
+          "effects": [],
+          "range": "2.0.0 - 2.4.0",
+          "nodes": [
+            "node_modules/multer"
+          ],
+          "fixAvailable": true
+        },
+        "puppeteer": {
+          "name": "puppeteer",
+          "severity": "high",
+          "isDirect": true,
+          "via": [
+            "chromium-bidi",
+            "puppeteer-core"
+          ],
+          "effects": [],
+          "range": "22.5.0 - 25.12.0",
+          "nodes": [
+            "node_modules/puppeteer"
+          ],
+          "fixAvailable": true
+        },
+        "puppeteer-core": {
+          "name": "puppeteer-core",
+          "severity": "high",
+          "isDirect": false,
+          "via": [
+            "chromium-bidi"
+          ],
+          "effects": [
+            "puppeteer"
+          ],
+          "range": "22.5.0 - 25.12.0",
+          "nodes": [
+            "node_modules/puppeteer-core"
+          ],
+          "fixAvailable": true
+        },
+        "zod": {
+          "name": "zod",
+          "severity": "high",
+          "isDirect": false,
+          "via": [
+            {
+              "source": 1243066,
+              "name": "zod",
+              "dependency": "zod",
+              "title": "Zod can exhaust memory while validating oversized constrained collections",
+              "url": "https://github.com/advisories/GHSA-mrhx-c7xc-m3w5",
+              "severity": "high",
+              "cwe": [
+                "CWE-770"
+              ],
+              "cvss": {
+                "score": 7.5,
+                "vectorString": "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:N/I:N/A:H"
+              },
+              "range": "<4.6.6"
+            }
+          ],
+          "effects": [
+            "chromium-bidi"
+          ],
+          "range": "<4.6.6",
+          "nodes": [
+            "node_modules/zod"
+          ],
+          "fixAvailable": true
+        }
+      },
+      "metadata": {
+        "vulnerabilities": {
+          "info": 0,
+          "low": 0,
+          "moderate": 1,
+          "high": 6,
+          "critical": 0,
+          "total": 7
+        },
+        "dependencies": {
+          "prod": 205,
+          "dev": 1,
+          "optional": 10,
+          "peer": 0,
+          "peerOptional": 0,
+          "total": 215
+        }
+      }
+    },
+    "after": {
+      "auditReportVersion": 2,
+      "vulnerabilities": {},
+      "metadata": {
+        "vulnerabilities": {
+          "info": 0,
+          "low": 0,
+          "moderate": 0,
+          "high": 0,
+          "critical": 0,
+          "total": 0
+        },
+        "dependencies": {
+          "prod": 205,
+          "dev": 1,
+          "optional": 10,
+          "peer": 0,
+          "peerOptional": 0,
+          "total": 215
+        }
+      }
+    }
+  },
+  "frontend": {
+    "before": {
+      "auditReportVersion": 2,
+      "vulnerabilities": {
+        "vite": {
+          "name": "vite",
+          "severity": "high",
+          "isDirect": true,
+          "via": [
+            {
+              "source": 1242624,
+              "name": "vite",
+              "dependency": "vite",
+              "title": "launch-editor: escapeCmdArgs() omits % escaping on Windows",
+              "url": "https://github.com/advisories/GHSA-698v-4r3x-3vcv",
+              "severity": "moderate",
+              "cwe": [
+                "CWE-78"
+              ],
+              "cvss": {
+                "score": 0,
+                "vectorString": null
+              },
+              "range": ">=8.0.0 <=8.1.5"
+            },
+            {
+              "source": 1242653,
+              "name": "vite",
+              "dependency": "vite",
+              "title": "launch-editor: Editor CLI flag misinterpretation causing arbitrary command execution for some editors",
+              "url": "https://github.com/advisories/GHSA-r825-w8mm-5pxw",
+              "severity": "moderate",
+              "cwe": [
+                "CWE-88"
+              ],
+              "cvss": {
+                "score": 0,
+                "vectorString": null
+              },
+              "range": ">=8.0.0 <=8.1.5"
+            },
+            {
+              "source": 1242660,
+              "name": "vite",
+              "dependency": "vite",
+              "title": "launch-editor: `fs.existsSync()` existence check can be bypassed on Windows",
+              "url": "https://github.com/advisories/GHSA-587h-7wmj-h5pm",
+              "severity": "high",
+              "cwe": [
+                "CWE-77"
+              ],
+              "cvss": {
+                "score": 0,
+                "vectorString": null
+              },
+              "range": ">=8.0.0 <=8.1.5"
+            },
+            {
+              "source": 1242726,
+              "name": "vite",
+              "dependency": "vite",
+              "title": "Vite: Cross origin script execution through Vite custom middleware",
+              "url": "https://github.com/advisories/GHSA-9jrq-w75r-8gcw",
+              "severity": "low",
+              "cwe": [
+                "CWE-80"
+              ],
+              "cvss": {
+                "score": 0,
+                "vectorString": null
+              },
+              "range": ">=8.0.0 <=8.1.5"
+            },
+            {
+              "source": 1242732,
+              "name": "vite",
+              "dependency": "vite",
+              "title": "Vite: Files outside `server.fs.allow` could be served when project paths match system paths on non-Windows machine",
+              "url": "https://github.com/advisories/GHSA-rq7h-c2jc-7f22",
+              "severity": "moderate",
+              "cwe": [
+                "CWE-22",
+                "CWE-284"
+              ],
+              "cvss": {
+                "score": 0,
+                "vectorString": null
+              },
+              "range": ">=8.0.0 <=8.1.5"
+            }
+          ],
+          "effects": [],
+          "range": "8.0.0 - 8.1.5",
+          "nodes": [
+            "node_modules/vite"
+          ],
+          "fixAvailable": true
+        },
+        "zod": {
+          "name": "zod",
+          "severity": "high",
+          "isDirect": false,
+          "via": [
+            {
+              "source": 1243066,
+              "name": "zod",
+              "dependency": "zod",
+              "title": "Zod can exhaust memory while validating oversized constrained collections",
+              "url": "https://github.com/advisories/GHSA-mrhx-c7xc-m3w5",
+              "severity": "high",
+              "cwe": [
+                "CWE-770"
+              ],
+              "cvss": {
+                "score": 7.5,
+                "vectorString": "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:N/I:N/A:H"
+              },
+              "range": "<4.6.6"
+            }
+          ],
+          "effects": [],
+          "range": "<4.6.6",
+          "nodes": [
+            "node_modules/zod"
+          ],
+          "fixAvailable": true
+        }
+      },
+      "metadata": {
+        "vulnerabilities": {
+          "info": 0,
+          "low": 0,
+          "moderate": 0,
+          "high": 2,
+          "critical": 0,
+          "total": 2
+        },
+        "dependencies": {
+          "prod": 4,
+          "dev": 163,
+          "optional": 33,
+          "peer": 0,
+          "peerOptional": 0,
+          "total": 166
+        }
+      }
+    },
+    "after": {
+      "auditReportVersion": 2,
+      "vulnerabilities": {},
+      "metadata": {
+        "vulnerabilities": {
+          "info": 0,
+          "low": 0,
+          "moderate": 0,
+          "high": 0,
+          "critical": 0,
+          "total": 0
+        },
+        "dependencies": {
+          "prod": 4,
+          "dev": 163,
+          "optional": 33,
+          "peer": 0,
+          "peerOptional": 0,
+          "total": 166
+        }
+      }
+    }
+  }
+}
