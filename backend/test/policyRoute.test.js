@@ -26,6 +26,8 @@ before(async () => {
   other = (await db.query("INSERT INTO users(email,password_hash) VALUES ('other@example.test','unused') RETURNING *")).rows[0];
   const xml = await fs.readFile(new URL('fixtures/uad36/SF1_Appraisal_v1.4.xml', import.meta.url), 'utf8');
   zip = execFileSync('python', ['-c', 'import sys,zipfile,io; b=io.BytesIO(); z=zipfile.ZipFile(b,"w"); z.writestr("report.xml",sys.stdin.read()); z.writestr("report.pdf","%PDF-1.7"); z.close(); sys.stdout.buffer.write(b.getvalue())'], { input: xml });
+  await db.query("INSERT INTO accounts(owner_id,billing_type) VALUES ($1,'invoiced') RETURNING id", [owner.id]).then(async r => db.query("INSERT INTO account_members(account_id,user_id,role) VALUES ($1,$2,'owner')", [r.rows[0].id,owner.id]));
+  pool.connect = async () => ({ query: (sql, params) => db.query(sql, params), release() {} });
   const app = express();
   app.use(express.json());
   app.use('/api', reportRouter, uadRouter, historyRouter);

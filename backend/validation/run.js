@@ -21,7 +21,7 @@ import fs from 'fs';
 import path from 'path';
 import { fileURLToPath } from 'url';
 import { analyzeAppraisalPdf } from '../src/aiAnalysis.js';
-import { computeScore } from '../src/scoring.js';
+import { finalizePdfAnalysis } from '../src/pdfAnalysisResult.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const fixturesDir = path.join(__dirname, 'fixtures');
@@ -71,10 +71,8 @@ for (const file of files) {
   try {
     const base64Pdf = fs.readFileSync(path.join(fixturesDir, file)).toString('base64');
     const parsed = await analyzeAppraisalPdf(base64Pdf);
-    const scoreDetail = computeScore(parsed);
-    parsed.qualityScore = scoreDetail.score;
-    parsed.recommendation = scoreDetail.recommendation;
-    parsed._scoreDetail = scoreDetail;
+    finalizePdfAnalysis(parsed);
+    const scoreDetail = parsed._scoreDetail;
 
     const outPath = path.join(outputDir, file.replace(/\.pdf$/i, '.json'));
     fs.writeFileSync(outPath, JSON.stringify(parsed, null, 2));

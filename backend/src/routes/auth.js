@@ -5,9 +5,10 @@ import { authLimiter, signupLimiter, passwordResetLimiter } from '../middleware/
 import { asyncHandler } from '../middleware/asyncHandler.js';
 import { config } from '../config.js';
 import { setSessionCookie, clearSessionCookie } from '../sessionCookie.js';
-import { passwordResetEmailConfigured, sendPasswordResetEmail } from '../authEmail.js';
+import { hasVerifiedEmail, createEmailVerification, consumeEmailVerification } from '../emailVerification.js';
+import { passwordResetEmailConfigured, sendPasswordResetEmail, sendVerificationEmail } from '../authEmail.js';
 import {
-  createUser, findUserByEmail, findUserById, createIndividualAccountForUser,
+  pool, createUser, findUserByEmail, findUserById, createIndividualAccountForUser,
   upgradeToTeamPlan, recordEnterpriseLead,
   createPasswordReset, findValidPasswordReset, resetPasswordWithToken,
   invalidateOtherPasswordResets, revokeToken,
@@ -55,7 +56,7 @@ authRouter.post('/auth/signup', signupLimiter, async (req, res, next) => {
     setSessionCookie(res, token, verifyToken(token).exp);
 
     res.status(201).json({
-      user: { id: user.id, email: user.email, orgName: user.org_name, role: user.role },
+      user: { id: user.id, email: user.email, orgName: user.org_name, role: user.role, emailVerified: hasVerifiedEmail(user) },
       requestedEnterprise,
     });
   } catch (err) {
@@ -76,7 +77,7 @@ authRouter.post('/auth/login', authLimiter, async (req, res, next) => {
 
     const token = signToken(user);
     setSessionCookie(res, token, verifyToken(token).exp);
-    res.json({ user: { id: user.id, email: user.email, orgName: user.org_name, role: user.role } });
+    res.json({ user: { id: user.id, email: user.email, orgName: user.org_name, role: user.role, emailVerified: hasVerifiedEmail(user) } });
   } catch (err) {
     next(err);
   }
@@ -84,7 +85,36 @@ authRouter.post('/auth/login', authLimiter, async (req, res, next) => {
 
 authRouter.get('/auth/me', requireAuth, asyncHandler(async (req, res) => {
   res.set('Cache-Control', 'no-store');
-  res.json({ user: { id: req.user.id, email: req.user.email, orgName: req.user.org_name, role: req.user.role } });
+  res.json({ user: { id: req.user.id, email: req.user.email, orgName: req.user.org_name, role: req.user.role, emailVerified: hasVerifiedEmail(req.user) } });
+}));
+
+authRouter.post('/auth/request-email-verification', requireAuth, passwordResetLimiter, asyncHandler(async (req, res) => {
+  res.set('Cache-Control', 'no-store');
+  if (hasVerifiedEmail(req.user)) return res.json({ message: 'Your email is already verified.' });
+  if (!passwordResetEmailConfigured()) return res.status(503).json({ error: 'Email verification is temporarily unavailable. Please try again later.' });
+  const token = generateResetToken();
+  const hash = hashResetToken(token);
+  const email = await createEmailVerification(req.user.id, hash, new Date(Date.now() + 60 * 60 * 1000));
+  const link = new URL('/verify-email', config.frontendUrl);
+  link.hash = `token=${token}`;
+  try { await sendVerificationEmail(email, link.toString()); }
+  catch {
+    // No credentials or provider bodies in logs/responses; don't retain a
+    // usable link after an unsuccessful delivery attempt.
+    await pool.query('UPDATE email_verifications SET used_at = now() WHERE token_hash = $1', [hash]);
+    return res.status(503).json({ error: 'Could not send verification email. Please try again later.' });
+  }
+  res.json({ message: 'A verification link has been sent to your account email.' });
+}));
+
+authRouter.post('/auth/verify-email', requireAuth, passwordResetLimiter, asyncHandler(async (req, res) => {
+  res.set('Cache-Control', 'no-store');
+  const token = req.body?.token;
+  if (typeof token !== 'string' || !/^[a-f0-9]{64}$/.test(token) ||
+      !await consumeEmailVerification(req.user.id, hashResetToken(token))) {
+    return res.status(400).json({ error: 'This verification link is invalid or expired. Sign in to the account that requested it, or request a new link.' });
+  }
+  res.json({ message: 'Your email has been verified.', emailVerified: true });
 }));
 
 // POST /api/auth/logout — revokes the presented token's jti so it's rejected

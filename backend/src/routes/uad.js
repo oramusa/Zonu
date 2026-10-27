@@ -70,33 +70,22 @@ uadRouter.post('/uad', upload.single('file'), asyncHandler(async (req, res, next
     return res.status(400).json({ error: 'File does not appear to be a valid ZIP.' });
   }
 
-  // Usage-based enforcement for Individual accounts — same gate/reasoning
-  // as analyze.js and bulk.js, and the SAME shared counter
-  // (monthly_uploads_used): a UAD 3.6 ZIP upload counts against the same
-  // 5/month allowance as a PDF upload, not a separate pool. Checked before
-  // the expensive ZIP extraction/XML-mapping work below, matching the other
-  // two routes' "check before doing the real work" ordering — this path
-  // has no Anthropic API call to protect (mapUadToInternalSchema is pure
-  // synchronous CPU work, see the module comment above), so the reasoning
-  // here is "don't do nontrivial extraction/parsing work for an upload
-  // that's about to be rejected anyway," not API-cost protection
-  // specifically. Team/Enterprise accounts are untouched — this billing
-  // model is Individual-plan-specific, same scoping as the other two routes.
+  // All plans use server-held capacity. A plan/organizational Team selection
+  // grants no uploads. Existing administrator-provisioned invoiced access
+  // is handled inside the same locked gate without inventing a new tariff.
   const account = await getAccountForUser(req.user.id);
-  if (account && account.plan === 'individual') {
-    try {
-      await checkAndConsumeUpload(account.id, { reason: 'UAD 3.6 ZIP upload' });
-    } catch (err) {
-      fs.rm(req.file.path, { force: true }, () => {});
-      if (err instanceof InsufficientUploadCapacityError) {
-        return res.status(402).json({
-          error: 'insufficient_upload_capacity',
-          message: err.message,
-          creditPackUrl: '/api/billing/checkout/credit-pack',
-        });
-      }
-      throw err;
+  try {
+    await checkAndConsumeUpload(account?.id ?? null, { reason: 'UAD 3.6 ZIP upload' });
+  } catch (err) {
+    fs.rm(req.file.path, { force: true }, () => {});
+    if (err instanceof InsufficientUploadCapacityError) {
+      return res.status(402).json({
+        error: 'insufficient_upload_capacity',
+        message: err.message,
+        creditPackUrl: '/api/billing/checkout/credit-pack',
+      });
     }
+    throw err;
   }
 
   // fs.mkdtempSync appends a random suffix guaranteed unique per call, unlike

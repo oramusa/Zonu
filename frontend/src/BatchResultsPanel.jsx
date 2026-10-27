@@ -17,13 +17,6 @@
 
 
 
-function recFromScore(score) {
-  if (score === null || score === undefined) return null;
-  if (score > 50) return "reject";
-  if (score > 15) return "review";
-  return "approve";
-}
-
 export default function BatchResultsPanel(props) {
   var entries = props.entries, setEntries = props.setEntries;
   var selectedId = props.selectedId, setSelectedId = props.setSelectedId;
@@ -80,7 +73,7 @@ export default function BatchResultsPanel(props) {
             {entries.map(function (e, i) {
               var recBg = null, recFg = null, recLabel = null;
               if (e.status === "done") {
-                var liveRec = recFromScore(e.result.qualityScore);
+                var liveRec = e.result.recommendation;
                 var parts = recBadge(liveRec);
                 recBg = parts[0]; recFg = parts[1]; recLabel = parts[2];
               }
@@ -90,7 +83,7 @@ export default function BatchResultsPanel(props) {
                   <td style={{ padding: "10px 14px", color: colors.inkMuted }}>{e.result && e.result.subject ? e.result.subject.address : (e.status === "error" ? "—" : "...")}</td>
                   <td style={{ padding: "10px 14px", textAlign: "center", fontWeight: 700 }}>{e.result && e.result.salesComparison ? e.result.salesComparison.appraisedValue : "—"}</td>
                   <td style={{ padding: "10px 14px", textAlign: "center", fontWeight: 800, color: e.result ? scoreColor(e.result.qualityScore) : colors.inkFaint }}>
-                    {e.status === "done" ? e.result.qualityScore : e.status === "error" ? "—" : <span style={{ fontSize: 11 }}>analyzing…</span>}
+                    {e.status === "done" ? (e.result.qualityScore == null ? "Not scored" : e.result.qualityScore) : e.status === "error" ? "—" : <span style={{ fontSize: 11 }}>analyzing…</span>}
                   </td>
                   <td style={{ padding: "10px 14px", textAlign: "center" }}>
                     {e.status === "done" ? <span style={{ background: recBg, color: recFg, padding: "4px 11px", borderRadius: radius, fontWeight: 700, fontSize: 11 }}>{recLabel}</span> : null}

@@ -15,9 +15,10 @@ import { computeScore, recFromScore, scanFairHousingLanguage, diffLevel, diffLev
 
 function cleanReport(overrides = {}) {
   return {
+    siteAndImprovements: { grossLivingArea: '1000' },
     salesComparison: {
       appraisedValue: '100000',
-      comps: [{ compNumber: 1, salePrice: '100000' }],
+      comps: [{ compNumber: 1, salePrice: '100000', grossLivingArea: '1000' }],
     },
     narrativeTexts: { neighborhoodDescription: 'A quiet, well-maintained street.' },
     ...overrides,
@@ -51,17 +52,17 @@ describe('computeScore — insufficient-data guard', () => {
   // scored 0 ("lowest risk") and showed recommendation "approve", because
   // computeScore only derives risk from comp-vs-subject field diffs — no
   // comps meant nothing to diff. Found via the "Form 1004 empty.pdf" fixture.
-  test('zero comps forces score 100 / reject, with an explanatory flag', () => {
+  test('zero comps yields unscored review, with an explanatory flag', () => {
     const sd = computeScore({ salesComparison: { appraisedValue: '', comps: [] } });
-    assert.equal(sd.score, 100);
-    assert.equal(sd.recommendation, 'reject');
+    assert.equal(sd.score, null);
+    assert.equal(sd.recommendation, 'review');
     assert.ok(sd.flags.some((f) => f.fieldKey === 'insufficientData'));
   });
 
   test('comps present but no appraised value also triggers the guard', () => {
     const sd = computeScore({ salesComparison: { appraisedValue: '', comps: [{ compNumber: 1, salePrice: '100000' }] } });
-    assert.equal(sd.score, 100);
-    assert.equal(sd.recommendation, 'reject');
+    assert.equal(sd.score, null);
+    assert.equal(sd.recommendation, 'review');
   });
 
   test('a normal report with real data is unaffected by the guard', () => {
@@ -338,7 +339,8 @@ describe('computeScore.scoreExplanation — audit trail text', () => {
   // distinction that the score/severity already reflect.
   test('direct and economic-proxy Fair Housing language are explained separately', () => {
     const sd = computeScore({
-      salesComparison: { comps: [{ compNumber: 1, salePrice: '100000' }], appraisedValue: '100000' },
+      siteAndImprovements: { grossLivingArea: '1000' },
+      salesComparison: { comps: [{ compNumber: 1, salePrice: '100000', grossLivingArea: '1000' }], appraisedValue: '100000' },
       narrativeTexts: { neighborhoodDescription: 'This is a predominantly minority area. The unemployment rate in the area tends to run higher than the countywide norm.' },
     });
     assert.match(sd.scoreExplanation, /direct\/high-confidence/);
