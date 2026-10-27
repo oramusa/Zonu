@@ -1,12 +1,16 @@
 # PR #5 billing final review — 27 October 2026
 
+## User-provided Mac PostgreSQL evidence — 27 October 2026
+
+Alpay reported running the billing suite locally on his Mac against commit 08bd0236fe739df1b0b646f988104ec96b375f5c, PostgreSQL 14.18 and Node 24.21.0: **36 passed, 0 failed, 0 skipped**, including the real multi-connection PostgreSQL lock-race test. He reported stopping the temporary test server afterward. This is user-executed and user-supplied evidence; the assistant did not run it on the Mac or independently inspect raw Mac log files in this turn. The earlier cloud-only PostgreSQL verification blocker below is closed for that exact commit on this evidence. Historical sections retain what was actually run in the assistant's environment. Dependency updates are reviewed separately and do not extend the scope of this Mac run.
+
 ## Version and decision
 
 Reviewed repository oramusa/Zonu, main d5a689d8a71d4ae67dc0b26a4518378ab8150401, PR #4 head 35d657a00a70618622ac9bcdd7f0c9a31370c724 and PR #5 input head 2feadc1b99854ac3c0bab40b1496b60b4cdb9258. Both PRs remain unmerged drafts. PR #5 still targets codex/mvp-safety-integration-20261026; the target was not changed.
 
 No new production billing defect was reproduced in this review. The transaction/account-lock/unique-identity implementation was inspected, including rollback, event markers, signature verification, purchase and invoice identities, local quota watermark and terminal/superseded subscriptions. A concrete coverage gap was found: the earlier parallel distinct-event test first credited the purchase using the same event, so its distinct-event phase covered existing-purchase replay, not competing first fulfillment. Added fresh first-fulfillment races, concurrent rollback/retry, renewal aliases and explicit ledger preservation on repeated migration. Production code/prices/grants are unchanged in this follow-up.
 
-The PostgreSQL concurrency requirement is still UNVERIFIED. Do not mark the billing concurrency review complete or approve customer payment traffic on PGlite evidence alone. This is an open verification gate for final billing approval, not a proven code failure. PR #4 can be reviewed independently of this gate; #5 remains draft pending the real-server run and review. Release additionally requires historical reconciliation and the isolated integration/runtime checks below.
+Current decision: the missing real PostgreSQL billing verification is closed for 08bd0236fe739df1b0b646f988104ec96b375f5c on the explicitly attributed user-supplied Mac result above. Earlier cloud checks could not provide this evidence. No new billing code failure was found. Merge review remains separate from customer launch: legacy reconciliation and isolated integration/runtime checks below still apply. Dependency updates and their browser/native compatibility results are documented in dependency-audit-2026-10-27.md.
 
 ## Actual PostgreSQL attempt and scope
 
