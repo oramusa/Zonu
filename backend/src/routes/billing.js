@@ -1,17 +1,9 @@
 /* ============================================================================
  * backend/src/routes/billing.js
  *
- * Usage-based billing for Individual accounts. As of 2026-07-31, the 5
- * included uploads/month (no rollover) are a PERMANENT FREE ALLOWANCE
- * granted to every Individual account regardless of subscription status —
- * see createIndividualAccountForUser/checkAndConsumeUpload in db.js. The
- * $19/mo subscription checkout below does NOT grant additional uploads
- * beyond that same 5; what it actually buys is deliberately unrelated to
- * this file's scope. Purchasable overage credit packs (never expire —
- * credits_balance_cents is a running balance with no expiry concept) are
- * available to ANY Individual account once its 5 included uploads for the
- * cycle are used, subscribed or not. Stripe Checkout (hosted) for both
- * purchase types — no custom Elements/card-collection UI in this pass.
+ * Existing Individual subscription and prepaid credits. No new price/free
+ * allowance policy is introduced by webhook idempotency. See stripeBilling.js
+ * for transactional fulfillment and the migration/cutover runbook.
  *
  * Two routers are exported deliberately:
  *   - billingRouter: normal authenticated routes (create a Checkout
@@ -25,11 +17,12 @@
  *     express.json() middleware. See server.js's mount-order comment.
  * ============================================================================ */
 import { Router, raw } from 'express';
+import { processStripeEvent, BillingReviewRequired } from '../stripeBilling.js';
 import Stripe from 'stripe';
 import { config } from '../config.js';
 import { requireAuth } from '../auth.js';
 import { asyncHandler } from '../middleware/asyncHandler.js';
-import { getAccountForUser, pool, addCredits, OVERAGE_CREDIT_COST_CENTS } from '../db.js';
+import { getAccountForUser, pool, OVERAGE_CREDIT_COST_CENTS } from '../db.js';
 
 // Lazy, not `const stripe = new Stripe(...)` at module load — the real
 // Stripe SDK throws synchronously if apiKey is missing/undefined, and this
@@ -51,19 +44,6 @@ import { getAccountForUser, pool, addCredits, OVERAGE_CREDIT_COST_CENTS } from '
 // against Stripe's own API reference as the current version at the time.
 const STRIPE_API_VERSION = '2026-07-29.dahlia';
 
-// current_period_end lives at subscription.items.data[0].current_period_end
-// as of the pinned API version above — NOT subscription.current_period_end,
-// which is undefined under "flexible" billing mode (confirmed against a
-// real subscription object and against Stripe's own API reference, not
-// guessed). This app's subscriptions are always single-item (one Individual
-// plan price, see /billing/checkout/subscription below), so items.data[0]
-// is always the right — and only — item to read. Shared by both places that
-// need this (checkout.session.completed and invoice.payment_succeeded)
-// rather than duplicating the field path in two places.
-function subscriptionPeriodEnd(subscription) {
-  return subscription.items?.data?.[0]?.current_period_end ?? null;
-}
-
 let stripeClient = null;
 function getStripeClient() {
   if (!stripeClient) {
@@ -74,7 +54,7 @@ function getStripeClient() {
 }
 
 export const billingRouter = Router();
-export const billingWebhookRouter = Router();
+export const billingWebhookRouter = createBillingWebhookRouter();
 
 billingRouter.use(requireAuth);
 
@@ -91,6 +71,7 @@ billingRouter.post('/billing/checkout/subscription', asyncHandler(async (req, re
     customer_email: req.user.email,
     client_reference_id: String(account.id),
     metadata: { accountId: String(account.id), kind: 'subscription' },
+    subscription_data: { metadata: { accountId: String(account.id) } },
     success_url: `${config.frontendUrl}/billing/success?session_id={CHECKOUT_SESSION_ID}`,
     cancel_url: `${config.frontendUrl}/billing/canceled`,
   });
@@ -106,12 +87,9 @@ billingRouter.post('/billing/checkout/subscription', asyncHandler(async (req, re
 // requires currency/product_data.name/unit_amount, with quantity as a
 // sibling field on the line_item (not nested inside price_data).
 //
-// The webhook below (checkout.session.completed, mode: 'payment' branch)
-// needs NO changes for this — also confirmed against Stripe's docs, not
-// assumed: session.amount_total/amount_subtotal are top-level Checkout
-// Session fields Stripe computes from the resolved line items regardless
-// of whether they came from a fixed Price or inline price_data, so
-// addCredits(accountId, session.amount_total, ...) stays correct either way.
+// The webhook service (checkout.session.completed, mode: 'payment' branch)
+// uses the paid session amount_total in cents, with both event and purchase
+// identity deduplication inside the balance/ledger transaction.
 //
 // stripeCreditPackPriceId/STRIPE_CREDIT_PACK_PRICE_ID is now unused by this
 // route — left in config.js/.env untouched in case a fixed-price fallback
@@ -217,96 +195,33 @@ billingRouter.post('/billing/portal', asyncHandler(async (req, res) => {
 // or app-level middleware, which would swallow the raw body stream for
 // unrelated requests too. See server.js's mount-order comment for why this
 // route must also be registered before the global express.json() there.
-billingWebhookRouter.post('/billing/webhook', raw({ type: 'application/json' }), async (req, res) => {
+export function createBillingWebhookRouter(clientProvider = getStripeClient) {
+const router = Router();
+router.post('/billing/webhook', raw({ type: 'application/json' }), async (req, res) => {
   let event;
   try {
     const signature = req.headers['stripe-signature'];
-    event = getStripeClient().webhooks.constructEvent(req.body, signature, config.stripeWebhookSecret);
+    event = clientProvider().webhooks.constructEvent(req.body, signature, config.stripeWebhookSecret);
   } catch (err) {
-    console.error('Stripe webhook signature verification failed:', err.message);
+    console.error('Stripe webhook signature verification failed.');
     return res.status(400).json({ error: 'Invalid signature.' });
   }
 
   try {
-    switch (event.type) {
-      case 'checkout.session.completed': {
-        const session = event.data.object;
-        const accountId = Number(session.metadata?.accountId || session.client_reference_id);
-        if (!accountId) break;
-
-        if (session.mode === 'subscription') {
-          const subscription = await getStripeClient().subscriptions.retrieve(session.subscription);
-          await pool.query(
-            `UPDATE accounts SET
-               stripe_customer_id = $1, stripe_subscription_id = $2, subscription_status = $3,
-               monthly_uploads_included = 5, monthly_uploads_used = 0,
-               billing_cycle_reset_at = to_timestamp($4), updated_at = now()
-             WHERE id = $5`,
-            [session.customer, session.subscription, subscription.status,
-             subscriptionPeriodEnd(subscription), accountId]
-          );
-        } else if (session.mode === 'payment') {
-          // Credit pack — credit exactly what was paid (amount_total is in
-          // cents already, matching credits_balance_cents' unit).
-          await addCredits(accountId, session.amount_total, `Credit pack purchase (Stripe session ${session.id})`);
-        }
-        break;
-      }
-
-      // Subscription renewal — reset the monthly included-upload pool. Does
-      // NOT touch credits_balance_cents (credit packs never expire/reset).
-      case 'invoice.payment_succeeded': {
-        const invoice = event.data.object;
-        if (!invoice.subscription) break; // e.g. a one-time credit-pack invoice, not a renewal
-        const { rows } = await pool.query(`SELECT id FROM accounts WHERE stripe_subscription_id = $1`, [invoice.subscription]);
-        if (rows.length === 0) break;
-        const subscription = await getStripeClient().subscriptions.retrieve(invoice.subscription);
-        await pool.query(
-          `UPDATE accounts SET monthly_uploads_used = 0, billing_cycle_reset_at = to_timestamp($1),
-             subscription_status = $2, updated_at = now() WHERE id = $3`,
-          [subscriptionPeriodEnd(subscription), subscription.status, rows[0].id]
-        );
-        break;
-      }
-
-      // A failed renewal charge — mark past_due only. Deliberately does NOT
-      // touch monthly_uploads_included: a lapsed payment shouldn't
-      // retroactively strip uploads already granted this cycle (the account
-      // keeps its 5 until either a successful retry or actual cancellation).
-      case 'invoice.payment_failed': {
-        const invoice = event.data.object;
-        if (!invoice.subscription) break;
-        await pool.query(
-          `UPDATE accounts SET subscription_status = 'past_due', updated_at = now() WHERE stripe_subscription_id = $1`,
-          [invoice.subscription]
-        );
-        break;
-      }
-
-      // REVERTED (2026-08-05): cancellation reverts to 0, not 5 — the
-      // 2026-07-31 "permanent 5/month regardless of subscription" baseline
-      // is reversed (see createIndividualAccountForUser's comment in
-      // db.js). A canceled subscriber now needs to re-subscribe for any
-      // further uploads, same as a never-subscribed account.
-      case 'customer.subscription.deleted': {
-        const subscription = event.data.object;
-        await pool.query(
-          `UPDATE accounts SET subscription_status = 'canceled', monthly_uploads_included = 0, updated_at = now()
-           WHERE stripe_subscription_id = $1`,
-          [subscription.id]
-        );
-        break;
-      }
-
-      default:
-        // Stripe sends many more event types than this app currently acts
-        // on — explicitly ignoring the rest (not erroring) is standard
-        // webhook practice, not an oversight.
-        break;
-    }
-    res.json({ received: true });
+    const outcome = await processStripeEvent(event, {
+      getSubscription: subId => clientProvider().subscriptions.retrieve(subId),
+      getInvoice: invoiceId => {
+        if (!invoiceId) throw new BillingReviewRequired('missing_subscription_invoice');
+        return clientProvider().invoices.retrieve(invoiceId);
+      },
+    });
+    res.json({ received: true, outcome });
   } catch (err) {
-    console.error(`Error processing Stripe webhook event (${event.type}):`, err);
-    res.status(500).json({ error: 'Webhook handler failed.' });
+    // Never log the event payload, provider error body or account details.
+    const code = err instanceof BillingReviewRequired ? err.code : 'webhook_transaction_failed';
+    console.error('Stripe webhook processing deferred:', code);
+    res.status(503).json({ error: code });
   }
 });
+return router;
+}
