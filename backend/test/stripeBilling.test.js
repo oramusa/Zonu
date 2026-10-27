@@ -155,9 +155,9 @@ test('proration/missing period/wrong price cannot grant a guessed period',async(
   }assert.equal(await count('stripe_subscription_periods'),0);
 });
 test('migration repeats without moving cutover or changing balances and usage',async()=>{
-  await applyEvent(event());const prior=await usage();const boundary=(await db.query('SELECT * FROM stripe_billing_cutover')).rows;
+  await applyEvent(event());const prior=await usage();const ledgerBefore=(await db.query('SELECT * FROM credit_transactions ORDER BY id')).rows;const boundary=(await db.query('SELECT * FROM stripe_billing_cutover')).rows;
   const sql=await fs.readFile(new URL('../db/migrations/20261027_stripe_idempotency.sql',import.meta.url),'utf8');await execute(sql);await execute(sql);
-  assert.deepEqual(await usage(),prior);assert.deepEqual((await db.query('SELECT * FROM stripe_billing_cutover')).rows,boundary);
+  assert.deepEqual(await usage(),prior);assert.deepEqual((await db.query('SELECT * FROM credit_transactions ORDER BY id')).rows,ledgerBefore);assert.deepEqual((await db.query('SELECT * FROM stripe_billing_cutover')).rows,boundary);
 });
 test('out-of-order renewal uses invoice period, not provider current-period fields',async()=>{
   sub.items={data:[{current_period_start:t+2592000,current_period_end:t+5184000}]};
@@ -256,4 +256,64 @@ test('unpaid subscription invoice and inactive subscription do not invent entitl
   invoice.status='open';assert.equal(await applyEvent(event('evt_open',invoice,'invoice.paid')),'ignored');
   invoice.status='paid';sub.status='canceled';assert.equal(await applyEvent(event('evt_inactive',invoice,'invoice.paid')),'ignored');
   assert.equal((await usage()).monthly_uploads_included,0);assert.equal(await count('stripe_subscription_periods'),0);
+});
+
+test('fresh parallel distinct event IDs for one purchase commit one credit',async()=>{
+  const results=await Promise.all(Array.from({length:8},(_,i)=>deliver(event('evt_fresh_'+i))));
+  assert.ok(results.every(r=>r.status===200));assert.equal(await balance(),1200);
+  assert.equal(await count('stripe_credit_purchases'),1);assert.equal(await count('credit_transactions'),1);
+});
+test('fresh parallel different sessions for one PaymentIntent commit one credit',async()=>{
+  await Promise.all(Array.from({length:8},(_,i)=>applyEvent(event('evt_pi_'+i,payment({id:'cs_pi_'+i})))));
+  assert.equal(await balance(),1200);assert.equal(await count('credit_transactions'),1);
+});
+test('parallel renewal aliases and delayed old period preserve consumed usage',async()=>{
+  const old=structuredClone(invoice);await applyEvent(event('evt_start',invoice,'invoice.paid',t+100));
+  invoice=makeInvoice(1);await Promise.all(Array.from({length:8},(_,i)=>applyEvent(event('evt_renew_parallel_'+i,{...invoice,id:'in_parallel_'+i},i%2?'invoice.paid':'invoice.payment_succeeded',t+200))));
+  await db.query('UPDATE accounts SET monthly_uploads_used=4 WHERE id=$1',[account.id]);
+  await Promise.all([applyEvent(event('evt_repeat',invoice,'invoice.paid',t+300)),applyEvent(event('evt_delayed',old,'invoice.paid',t+400))]);
+  assert.equal((await usage()).monthly_uploads_used,4);assert.equal(await count('stripe_subscription_periods'),2);
+});
+test('real PostgreSQL holds distinct backend connections concurrently on the account lock',
+  {skip:!process.env.BILLING_TEST_DATABASE_URL},async()=>{
+  const holder=await admin.connect(),connect=pool.connect,pids=new Set();
+  let work;
+  try{
+    await holder.query('BEGIN');await holder.query(`SELECT id FROM ${schema}.accounts WHERE id=$1 FOR UPDATE`,[account.id]);
+    pool.connect=async()=>{const c=await connect();return{query:async(sql,p)=>{
+      const result=await c.query(sql,p);
+      if(sql==='BEGIN')pids.add((await c.query('SELECT pg_backend_pid() AS pid')).rows[0].pid);
+      return result;
+    },release:()=>c.release()};};
+    work=Promise.all(Array.from({length:4},(_,i)=>deliver(event('evt_lock_'+i))));
+    const deadline=Date.now()+5000;
+    while(pids.size<4&&Date.now()<deadline)await new Promise(r=>setTimeout(r,10));
+    assert.equal(pids.size,4,'four real server connections must overlap before releasing the account lock');
+    let waiting=0;
+    while(waiting<2&&Date.now()<deadline){
+      // Clear transaction-local statistics snapshots while the holder waits.
+      await holder.query('SELECT pg_stat_clear_snapshot()');
+      waiting=(await holder.query("SELECT count(*)::int AS n FROM pg_stat_activity WHERE pid=ANY($1::int[]) AND wait_event_type='Lock'",[[...pids]])).rows[0].n;
+      if(waiting<2)await new Promise(r=>setTimeout(r,10));
+    }
+    assert.ok(waiting>=2,'multiple PostgreSQL backends must contend on locks');
+    await holder.query('COMMIT');assert.ok((await work).every(r=>r.status===200));
+    assert.equal(await balance(),1200);assert.equal(await count('credit_transactions'),1);
+  }finally{
+    await holder.query('ROLLBACK');holder.release();if(work)await work;pool.connect=connect;
+  }
+});
+
+test('parallel signed retries survive one failed transaction without duplicate credit',async()=>{
+  const connect=pool.connect;let fail=true;
+  pool.connect=async()=>{const c=await connect();return{query:(sql,p)=>{
+    if(fail&&sql.includes('INSERT INTO credit_transactions')){fail=false;throw new Error('Synthetic concurrent failure');}
+    return c.query(sql,p);
+  },release:()=>c.release()};};
+  try{
+    const results=await Promise.all(Array.from({length:4},()=>deliver(event('evt_parallel_retry'))));
+    assert.equal(results.filter(r=>r.status===503).length,1);assert.equal(results.filter(r=>r.status===200).length,3);
+    assert.equal((await deliver(event('evt_parallel_retry'))).status,200);
+    assert.equal(await balance(),1200);assert.equal(await count('credit_transactions'),1);assert.equal(await count('stripe_webhook_events'),1);
+  }finally{pool.connect=connect;}
 });

@@ -1,5 +1,7 @@
 # Stripe billing replay fix — 27 October 2026
 
+Follow-up final review, fresh test totals, actual PostgreSQL startup limitation and actionable legacy reconciliation: [PR5 final review](pr5-billing-final-review-2026-10-27.md). Results below describe the initial implementation validation.
+
 ## Source and scope
 
 Repository: oramusa/Zonu. Fresh main: d5a689d8a71d4ae67dc0b26a4518378ab8150401. PR #4 remains open/draft, head 35d657a00a70618622ac9bcdd7f0c9a31370c724. Billing branch: codex/stripe-webhook-idempotency-20261027, based on that exact head. This is a stacked follow-up; it preserves #4 sharing, capacity, PDF, unscored-result and main GSE/FHA policy/provenance code. No pricing, grants, live balances or subscriptions were changed.
