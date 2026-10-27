@@ -1,5 +1,9 @@
 # AppraisalIQ MVP safety integration — 26 October 2026
 
+For the subsequent PR #4 final review, small fixes and Mac verification plan,
+see [27 October pre-merge review](pr4-premerge-review-2026-10-27.md).
+The test counts below are the historical 26 October implementation results.
+
 ## Scope and version
 
 Repository: `oramusa/Zonu`. Branch: `codex/mvp-safety-integration-20261026`.

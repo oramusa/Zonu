@@ -7,7 +7,8 @@ export function positiveScalar(value) {
   if (typeof value === 'number') return Number.isFinite(value) && value > 0;
   if (typeof value !== 'string') return false;
   const match = value.trim().match(/^\$?\s*((?:\d{1,3}(?:,\d{3})+|\d+)(?:\.\d+)?)\s*(?:sq\.?\s*ft\.?|sqft|sf|ft²)?$/i);
-  return Boolean(match && Number(match[1].replaceAll(',', '')) > 0);
+  const number = match ? Number(match[1].replaceAll(',', '')) : NaN;
+  return Number.isFinite(number) && number > 0;
 }
 
 export function assessScoringEvidence(result) {

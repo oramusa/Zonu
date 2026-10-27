@@ -127,6 +127,13 @@ try{
   const unscored=await api('/history/'+invalidId+'/export',{});assert.equal(unscored.status,200);
   const unscoredFile=path.join(output,'unscored-report.pdf');await fs.writeFile(unscoredFile,Buffer.from(await unscored.arrayBuffer()));
   const text=execFileSync('pdftotext',[unscoredFile,'-'],{encoding:'utf8'});assert.match(text,/Insufficient data/);assert.match(text,/Not\s+scored/);assert.doesNotMatch(text,/Lower Score Band/);
+  // Legacy saved rows can have a null score but no saved _scoreDetail/assessment.
+  // Exercise the actual print loader's fallback, not only its notice component.
+  await db.query("UPDATE analyses SET result_json=result_json-'_scoreDetail'-'assessment' WHERE id=$1",[invalidId]);
+  const legacyPdf=await api('/history/'+invalidId+'/export',{});assert.equal(legacyPdf.status,200);
+  const legacyFile=path.join(output,'legacy-unscored-report.pdf');await fs.writeFile(legacyFile,Buffer.from(await legacyPdf.arrayBuffer()));
+  const legacyText=execFileSync('pdftotext',[legacyFile,'-'],{encoding:'utf8'});
+  assert.match(legacyText,/Insufficient data/);assert.match(legacyText,/Not\s+scored/);assert.doesNotMatch(legacyText,/Lower Score Band|No review flags were identified/);
   const csv=await(await api('/history/export-csv',null,'GET')).text();const line=csv.split('\r\n').find(line=>line.startsWith('synthetic-insufficient.pdf,'));assert.ok(line);assert.match(line,/,200000,,review,/);
   const history=await(await api('/history',null,'GET')).json();assert.ok(history.some(r=>r.id===invalidId&&r.quality_score===null));
   // Team selection and organizational Teams must not grant upload capacity.

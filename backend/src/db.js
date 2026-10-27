@@ -239,29 +239,30 @@ export async function listRecipients(analysisId, ownerUserId) {
   return rows;
 }
 
-// List every report that has been shared TO this user's email (their "Shared With Me" view).
-export async function listReceivedShares(recipientEmail, { search = null } = {}) {
+// Bind proof to the authenticated principal, not a possibly stale email read
+// earlier in the request. A reassigned address cannot lend another user's proof.
+export async function listReceivedShares(recipientUserId, { search = null } = {}) {
   const { rows } = await pool.query(
     `SELECT a.* FROM analyses a
      JOIN analysis_recipients r ON r.analysis_id = a.id
      JOIN users recipient ON recipient.email = r.recipient_email
-     WHERE r.recipient_email = $1
+     WHERE recipient.id = $1
        AND recipient.email_verified_at IS NOT NULL AND recipient.verified_email = recipient.email
        AND ($2::text IS NULL OR a.file_name ILIKE $2 OR a.result_json::text ILIKE $2)
      ORDER BY a.created_at DESC LIMIT 200`,
-    [recipientEmail.toLowerCase().trim(), search ? `%${search}%` : null]
+    [recipientUserId, search ? `%${search}%` : null]
   );
   return rows;
 }
 
 // Used by getAnalysis-style routes to confirm a user may view a report they don't own,
 // because it was specifically shared with their email.
-export async function isSharedWithUser(analysisId, userEmail) {
+export async function isSharedWithUser(analysisId, userId) {
   const { rows } = await pool.query(
     `SELECT 1 FROM analysis_recipients r JOIN users u ON u.email = r.recipient_email
-     WHERE r.analysis_id = $1 AND r.recipient_email = $2
+     WHERE r.analysis_id = $1 AND u.id = $2
        AND u.email_verified_at IS NOT NULL AND u.verified_email = u.email`,
-    [analysisId, userEmail.toLowerCase().trim()]
+    [analysisId, userId]
   );
   return rows.length > 0;
 }

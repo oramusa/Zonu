@@ -308,6 +308,13 @@ function computeCompScore(comp, sv, allFields) {
 }
 
 export function computeScore(result) {
+  // A missing saved server score is not permission to synthesize a low-risk
+  // result. This path also handles older history/print rows without _scoreDetail.
+  if (result.qualityScore == null) return {
+    score: null, rec: 'review', recommendation: 'review', red: 0, yellow: 0,
+    total: 0, rp: 0, yp: 0, compScores: [], flags: [],
+    assessment: { status: 'insufficient-data', issues: [{field: 'analysis.score', reason: 'A saved server risk score is unavailable; source review is required.'}] },
+  };
   var comps = (result.salesComparison && result.salesComparison.comps) || [];
   var sv = buildSubjectValues(result);
   var allFields = getAllFields();
@@ -351,7 +358,7 @@ export function computeScore(result) {
 }
 
 export function plainLanguageSummary(result) {
-  if ((result.assessment || result._scoreDetail?.assessment)?.status === "insufficient-data") return "Insufficient data — source review required. No risk score was produced.";
+  if (result.qualityScore === null || (result.assessment || result._scoreDetail?.assessment)?.status === "insufficient-data") return "Insufficient data — source review required. No risk score was produced.";
   var sd = result._scoreDetail;
   if (!sd) return "Analysis complete.";
   // Backend's real shape uses .recommendation; the local fallback (see the
