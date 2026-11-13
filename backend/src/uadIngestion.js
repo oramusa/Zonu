@@ -22,8 +22,49 @@
  * ============================================================================ */
 import fs from 'fs';
 import path from 'path';
+import { execFile } from 'node:child_process';
+import { promisify } from 'node:util';
+import { fileURLToPath } from 'node:url';
 import { extractZipBuffer } from './zipExtract.js';
 import { parseUadXml, mapUadToInternalSchema, detectUadReportMetadata } from './uadMapping.js';
+
+const run = promisify(execFile);
+const schemaScript = fileURLToPath(new URL('../scripts/validate-uad-schema.py', import.meta.url));
+const schemaVersion = 'GSE UAD 3.6.0 v1.3 (2024-08-05)';
+
+async function checkSchema(xmlPath, bundle) {
+  if (!bundle || !xmlPath) return 'not-validated';
+  try {
+    await run('python3', [schemaScript, path.resolve(bundle), path.resolve(xmlPath)], {
+      timeout: 5000, maxBuffer: 8192,
+    });
+    return 'valid';
+  } catch (error) {
+    return error.code === 3 ? 'invalid' : 'not-validated';
+  }
+}
+
+// Compare references against the extracted inventory only; never open a path
+// supplied by XML. Official sample fixtures use two leading backslashes.
+function imageReferenceFindings(parsed, xmlPath, imagePaths) {
+  const names = new Set(imagePaths.map(p => path.relative(path.dirname(xmlPath), p).split(path.sep).join('/')));
+  const pending = [parsed];
+  let invalid = 0;
+  let missing = 0;
+  while (pending.length) {
+    const node = pending.pop();
+    if (!node || typeof node !== 'object') continue;
+    if (Object.hasOwn(node, 'ImageFileLocationIdentifier')) {
+      const value = node.ImageFileLocationIdentifier;
+      const ref = typeof value === 'string' ? value.replace(/^\\\\/, '').replaceAll('\\', '/') : '';
+      if (!ref.startsWith('Images/') || ref.split('/').some(part => !part || part === '.' || part === '..') ||
+          /[:?#%\x00-\x1f]/.test(ref)) invalid++;
+      else if (!names.has(ref)) missing++;
+    }
+    for (const value of Object.values(node)) if (value && typeof value === 'object') pending.push(value);
+  }
+  return { invalid, missing };
+}
 
 const IMAGE_EXTENSIONS = new Set(['.jpg', '.jpeg', '.png', '.avif', '.bmp', '.gif', '.heic', '.heif', '.tif', '.tiff', '.webp']);
 
@@ -88,7 +129,7 @@ function walkExtractedFiles(dir) {
  * pattern. Left as a buffer for now since this is scaffolding, not yet
  * wired into any high-volume path.
  */
-export async function ingestUadZip(buffer, extractDir) {
+export async function ingestUadZip(buffer, extractDir, { schemaBundle = process.env.UAD_SCHEMA_BUNDLE } = {}) {
   const warnings = [];
   const packageFindings = [];
 
@@ -106,31 +147,48 @@ export async function ingestUadZip(buffer, extractDir) {
   if (pdfPaths.length !== 1) review('PDF_COUNT', 'Confirm the human-readable URAR PDF in this delivery package.');
   if (imagePaths.some(p => !path.relative(extractDir, p).split(path.sep).includes('Images'))) review('IMAGE_FOLDER', 'UCDP requires associated images in a case-sensitive Images folder.');
   if (!imagePaths.length) review('IMAGES_UNCONFIRMED', 'No associated image files were found; confirm delivery package completeness.');
-  review('SCHEMA_NOT_VALIDATED', 'Official UAD 3.6 subschema is absent from this repository. Mapping success does not establish UCDP schema compliance.');
 
   if (xmlPaths.length === 0) warnings.push('No XML file found in the ZIP — this may not be a valid UAD 3.6 delivery.');
-  if (xmlPaths.length > 1) warnings.push(`Found ${xmlPaths.length} XML files — expected exactly 1. Using the first: ${xmlPaths[0]}`);
+  if (xmlPaths.length > 1) warnings.push(`Found ${xmlPaths.length} XML files — expected exactly 1. No XML selected`);
   if (pdfPaths.length === 0) warnings.push('No human-readable PDF found in the ZIP.');
-  if (pdfPaths.length > 1) warnings.push(`Found ${pdfPaths.length} PDF files — expected exactly 1. Using the first: ${pdfPaths[0]}`);
+  if (pdfPaths.length > 1) warnings.push(`Found ${pdfPaths.length} PDF files — expected exactly 1. No PDF selected`);
 
   // Ambiguous XML cannot be safely selected as the appraisal source.
   const xmlPath = xmlPaths.length === 1 ? xmlPaths[0] : null;
-  const pdfPath = pdfPaths[0] || null;
-  const xmlContent = xmlPath ? fs.readFileSync(xmlPath, 'utf8') : null;
+  const pdfPath = pdfPaths.length === 1 ? pdfPaths[0] : null;
+  const xmlTooLarge = xmlPath && fs.statSync(xmlPath).size > 16 * 1024 * 1024;
+  if (xmlTooLarge) {
+    review('XML_SIZE_LIMIT', 'XML exceeds the local 16 MiB processing limit.');
+    warnings.push('XML exceeds the local processing limit.');
+  }
+  const xmlContent = xmlPath && !xmlTooLarge ? fs.readFileSync(xmlPath, 'utf8') : null;
 
   // Field mapping — see uadMapping.js for the real logic (verified against
   // backend/test/fixtures/uad36/SF1_Appraisal_v1.4.xml and Appendix G-1) and
   // uadMapping.test.js for regression coverage.
   let normalized = null;
+  let schemaStatus = 'not-validated';
   if (xmlContent) {
     try {
       const parsedXml = parseUadXml(xmlContent);
       if (detectUadReportMetadata(parsedXml).reportFormat !== '3.6') throw new Error('XML is not a supported UAD 3.6 subject valuation message.');
-      normalized = mapUadToInternalSchema(parsedXml);
+      const { invalid, missing } = imageReferenceFindings(parsedXml, xmlPath, imagePaths);
+      if (invalid) review('IMAGE_REFERENCE_INVALID', `${invalid} image reference(s) are not supported package-relative Images paths.`);
+      if (missing) review('IMAGE_REFERENCE_MISSING', `${missing} image reference(s) do not match files in the package.`);
+      schemaStatus = await checkSchema(xmlPath, schemaBundle);
+      // A confirmed schema failure must not proceed to scoring.
+      if (schemaStatus === 'invalid') warnings.push('XML failed local GSE UAD 3.6 subschema validation.');
+      else normalized = mapUadToInternalSchema(parsedXml);
     } catch (err) {
       warnings.push(`Could not map XML to internal schema: ${err.message}`);
     }
   }
 
+  packageFindings.push({
+    code: { valid: 'SCHEMA_VALID', invalid: 'SCHEMA_INVALID', 'not-validated': 'SCHEMA_NOT_VALIDATED' }[schemaStatus],
+    category: 'xml-schema', severity: schemaStatus === 'valid' ? 'info' : 'review',
+    schemaVersion, status: schemaStatus,
+    message: `${schemaVersion}: ${schemaStatus}. Local XSD status does not establish UCDP acceptance.`,
+  });
   return { extractDir, xmlPath, xmlContent, pdfPath, imagePaths, normalized, warnings, packageFindings };
 }
