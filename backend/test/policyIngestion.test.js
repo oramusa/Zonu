@@ -50,3 +50,47 @@ test('report detection records MISMO version without claiming schema validation'
   assert.equal(metadata.reportFormat, '3.6'); assert.equal(metadata.schemaValidated, false);
   assert.equal(detectUadReportMetadata({}).reportFormat, null);
 });
+
+test('multiple PDFs produce a finding without selecting a source', async () => withDirectory(async dir => {
+  const result = await ingestUadZip(zip({ 'report.xml': xml, 'one.pdf': '%PDF-1.7', 'two.pdf': '%PDF-1.7' }), dir);
+  assert.equal(result.pdfPath, null);
+  assert.ok(result.packageFindings.some(f => f.code === 'PDF_COUNT'));
+}));
+
+test('image references are checked against the package inventory', async () => withDirectory(async dir => {
+  const sample = xml.replace(/<ImageFileLocationIdentifier>[^<]*<\/ImageFileLocationIdentifier>/g,
+    '<ImageFileLocationIdentifier>Images/subject.png</ImageFileLocationIdentifier>');
+  const matched = await ingestUadZip(zip({ 'report.xml': sample, 'Images/subject.png': 'fixture' }), dir);
+  assert.ok(!matched.packageFindings.some(f => f.code.startsWith('IMAGE_REFERENCE_')));
+  await withDirectory(async missingDir => {
+    const missing = await ingestUadZip(zip({ 'report.xml': sample.replace('Images/subject.png', 'Images/../subject.png') }), missingDir);
+    assert.ok(missing.packageFindings.some(f => f.code === 'IMAGE_REFERENCE_MISSING'));
+    assert.ok(missing.packageFindings.some(f => f.code === 'IMAGE_REFERENCE_INVALID'));
+  });
+}));
+
+test('official XSD accepts the sample and rejects an unexpected element before scoring', {
+  skip: !process.env.TEST_UAD_SCHEMA_BUNDLE,
+}, async () => {
+  const options = { schemaBundle: process.env.TEST_UAD_SCHEMA_BUNDLE };
+  await withDirectory(async dir => {
+    const result = await ingestUadZip(zip({ 'report.xml': xml }), dir, options);
+    assert.ok(result.normalized);
+    assert.ok(result.packageFindings.some(f => f.code === 'SCHEMA_VALID'));
+  });
+  await withDirectory(async dir => {
+    const bad = xml.replace('</MESSAGE>', '<NotARealUadField/></MESSAGE>');
+    assert.notEqual(bad, xml);
+    const result = await ingestUadZip(zip({ 'report.xml': bad }), dir, options);
+    assert.equal(result.normalized, null);
+    assert.ok(result.packageFindings.some(f => f.code === 'SCHEMA_INVALID'));
+  });
+});
+
+test('an unrecognized schema bundle never yields a validated finding', async () => withDirectory(async dir => {
+  const bundle = path.join(dir, 'bundle.zip');
+  fs.writeFileSync(bundle, zip({ 'fake.xsd': 'not the official schema' }));
+  const result = await withDirectory(out => ingestUadZip(zip({ 'report.xml': xml }), out, { schemaBundle: bundle }));
+  assert.ok(result.normalized);
+  assert.ok(result.packageFindings.some(f => f.code === 'SCHEMA_NOT_VALIDATED'));
+}));
