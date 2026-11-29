@@ -1,11 +1,19 @@
+import { reconcileFields } from './fieldReconciliation.js';
 import { reviewPdfExtraction } from './pdfExtractionValidation.js';
 import { computeScore, buildBiasAnalysis } from './scoring.js';
 
 // Shared by the worker, Batch API poller and validation harness. A valid JSON
 // object is not proof of correct extraction. All checks precede score generation.
-export function finalizePdfAnalysis(parsed) {
+export function finalizePdfAnalysis(parsed, { sourceEvidence } = {}) {
+  // Model-supplied reconciliation objects never establish agreement.
+  delete parsed.fieldReconciliation;
+  const reconciliationIssues = [];
+  if (sourceEvidence) {
+    parsed.fieldReconciliation = reconcileFields(sourceEvidence, parsed);
+    reconciliationIssues.push(...parsed.fieldReconciliation.fields.filter(f => f.status !== 'VERIFIED').map(f => `${f.field}: ${f.status} — ${f.reason}`));
+  }
   parsed._pdfValidation = reviewPdfExtraction(parsed);
-  const scoreDetail = computeScore(parsed, { validationIssues: parsed._pdfValidation.issues });
+  const scoreDetail = computeScore(parsed, { validationIssues: [...(parsed._pdfValidation.issues || []), ...reconciliationIssues] });
   parsed.assessment = scoreDetail.assessment;
   parsed.qualityScore = scoreDetail.score;
   parsed.recommendation = scoreDetail.recommendation;
