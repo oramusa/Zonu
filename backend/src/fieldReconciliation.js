@@ -1,8 +1,8 @@
 // Explicit evidence adapter boundary. No model calls or document content repair.
-export const RECONCILIATION_VERSION = 'pdf-xml-fields-v1';
+export const RECONCILIATION_VERSION = 'pdf-xml-fields-v1.1';
 export const FIELD_MAPPING = Object.freeze({
   grossLivingArea: { path: 'siteAndImprovements.grossLivingArea', basis: 'subject-above-grade-finished-area', kind: 'area' },
-  effectiveDate: { path: 'salesComparison.effectiveDate', basis: 'appraisal-effective-date', kind: 'date' },
+  effectiveDate: { path: 'appraiser.effectiveDate', basis: 'appraisal-effective-date', kind: 'date' },
   finalValue: { path: 'salesComparison.appraisedValue', basis: 'final-opinion-of-market-value', kind: 'money' },
 });
 const missing = e => !e || e.value === null || e.value === undefined || e.value === '';
@@ -31,7 +31,8 @@ function supported(e, source) {
     e.methodVersion && e.method && (source === 'pdf' ? Number.isInteger(e.page) && e.page > 0 : typeof e.xmlPath === 'string' && e.xmlPath.startsWith('/')) &&
     e.evidenceStatus === 'source-located';
 }
-export function reconcileFields({ pdf = {}, xml = {} } = {}, parsed) {
+export function reconcileFields({ pdf = {}, xml = {} } = {}, parsed, { bindSource = 'pdf' } = {}) {
+  if (!['pdf', 'xml'].includes(bindSource)) throw new Error('Unsupported scoring evidence source.');
   const fields = Object.entries(FIELD_MAPPING).map(([field, mapping]) => {
     const a = pdf[field], b = xml[field];
     const result = { field, status: null, pdf: a || null, xml: b || null, normalizedPdf: null, normalizedXml: null };
@@ -44,7 +45,13 @@ export function reconcileFields({ pdf = {}, xml = {} } = {}, parsed) {
     const x = normalize(a, mapping.kind), y = normalize(b, mapping.kind);
     result.normalizedPdf = x; result.normalizedXml = y;
     if (x === null || y === null) return finish('REVIEW_REQUIRED', 'Unsupported value, unit or date format.');
-    if (parsed && String(get(parsed, mapping.path)) !== String(a.value)) return finish('REVIEW_REQUIRED', 'PDF evidence is not bound to the value used by scoring.');
+    if (parsed) {
+      const origin = bindSource === 'xml' ? b : a;
+      const compared = bindSource === 'xml' ? y : x;
+      const bound = normalize({ value: get(parsed, mapping.path), unit: mapping.kind === 'area' ? 'ft2' : origin.unit }, mapping.kind);
+      const boundMatches = bound !== null && (mapping.kind === 'area' ? Math.abs(bound - compared) <= 0.000001 : bound === compared);
+      if (!boundMatches) return finish('REVIEW_REQUIRED', 'Source evidence is not bound to the value used by scoring.');
+    }
     const equal = mapping.kind === 'area' ? Math.abs(x - y) <= 0.000001 : x === y;
     return finish(equal ? 'VERIFIED' : 'MISMATCH', equal ? 'Cross-format agreement only; not independent factual or policy verification.' : 'Unresolved critical cross-format difference.');
   });

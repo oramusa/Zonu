@@ -114,7 +114,7 @@ uadRouter.post('/uad', upload.single('file'), asyncHandler(async (req, res, next
     await markProcessing(analysisId);
 
     const parsed = result.normalized;
-    const scoreDetail = computeScore(parsed);
+    const scoreDetail = computeScore(parsed, { validationIssues: result.reconciliationIssues });
     parsed.qualityScore = scoreDetail.score;
     parsed.recommendation = scoreDetail.recommendation;
     parsed._scoreDetail = scoreDetail;
