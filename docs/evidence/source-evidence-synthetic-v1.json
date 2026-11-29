@@ -1,0 +1,108 @@
+{
+  "version": "source-evidence-synthetic-v1",
+  "cases": 6,
+  "fieldComparisons": 18,
+  "passingCases": 6,
+  "externalProviderCalls": 0,
+  "providerCostUSD": 0,
+  "localComputeCost": "not measured",
+  "limitation": "Six native-text synthetic pairs with reviewed regions; not a representative OCR benchmark, UAD certification or measured 99.5% accuracy.",
+  "rows": [
+    {
+      "case": "equal",
+      "actual": [
+        "VERIFIED",
+        "VERIFIED",
+        "VERIFIED"
+      ],
+      "expected": [
+        "VERIFIED",
+        "VERIFIED",
+        "VERIFIED"
+      ],
+      "outcomesMatched": true,
+      "pdfGlaMatched": true,
+      "extractionMs": 236
+    },
+    {
+      "case": "gla-mismatch",
+      "actual": [
+        "MISMATCH",
+        "VERIFIED",
+        "VERIFIED"
+      ],
+      "expected": [
+        "MISMATCH",
+        "VERIFIED",
+        "VERIFIED"
+      ],
+      "outcomesMatched": true,
+      "pdfGlaMatched": true,
+      "extractionMs": 238
+    },
+    {
+      "case": "missing-pdf",
+      "actual": [
+        "MISSING_PDF",
+        "VERIFIED",
+        "VERIFIED"
+      ],
+      "expected": [
+        "MISSING_PDF",
+        "VERIFIED",
+        "VERIFIED"
+      ],
+      "outcomesMatched": true,
+      "pdfGlaMatched": true,
+      "extractionMs": 241
+    },
+    {
+      "case": "ambiguous-pdf",
+      "actual": [
+        "MISSING_PDF",
+        "VERIFIED",
+        "VERIFIED"
+      ],
+      "expected": [
+        "MISSING_PDF",
+        "VERIFIED",
+        "VERIFIED"
+      ],
+      "outcomesMatched": true,
+      "pdfGlaMatched": true,
+      "extractionMs": 185
+    },
+    {
+      "case": "negative-value",
+      "actual": [
+        "VERIFIED",
+        "VERIFIED",
+        "MISMATCH"
+      ],
+      "expected": [
+        "VERIFIED",
+        "VERIFIED",
+        "MISMATCH"
+      ],
+      "outcomesMatched": true,
+      "pdfGlaMatched": true,
+      "extractionMs": 152
+    },
+    {
+      "case": "invalid-date",
+      "actual": [
+        "VERIFIED",
+        "REVIEW_REQUIRED",
+        "VERIFIED"
+      ],
+      "expected": [
+        "VERIFIED",
+        "REVIEW_REQUIRED",
+        "VERIFIED"
+      ],
+      "outcomesMatched": true,
+      "pdfGlaMatched": true,
+      "extractionMs": 231
+    }
+  ]
+}

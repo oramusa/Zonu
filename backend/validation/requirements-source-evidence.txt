@@ -1,0 +1,4 @@
+# Offline source-evidence tests/benchmark, not the production upload runtime.
+pdfplumber==0.11.9
+lxml==6.1.1
+reportlab==4.4.9

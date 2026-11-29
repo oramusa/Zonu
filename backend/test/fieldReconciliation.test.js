@@ -54,8 +54,8 @@ test('comparable rows and unsupported mappings cannot be compared without a mapp
   const p = pair(); p.pdf.comp1Price = { value: 100000 }; p.xml.comp2Price = { value: 100000 };
   assert.ok(reconcileFields(p).fields.slice(3).every(f => f.status === 'NOT_COMPARABLE'));
 });
-function parsed() { return { siteAndImprovements: { grossLivingArea: '1850' }, salesComparison: {
-  effectiveDate: '2026-10-01', appraisedValue: '250000',
+function parsed() { return { appraiser: { effectiveDate: '2026-10-01' }, siteAndImprovements: { grossLivingArea: '1850' }, salesComparison: {
+  appraisedValue: '250000',
   comps: [{ compNumber: 1, salePrice: '185000', grossLivingArea: '1850', pricePerSqft: '100' }] } }; }
 test('critical mismatches remain unscored through shared PDF finalization', () => {
   const p = pair(); p.xml.grossLivingArea.value = '1580';
@@ -77,4 +77,23 @@ test('fully matching evidence does not itself impose a risk score or new weights
   const result = finalizePdfAnalysis(parsed(), { sourceEvidence: pair() });
   assert.equal(result.qualityScore, baseline.qualityScore); assert.equal(result.recommendation, baseline.recommendation);
   assert.equal(result.fieldReconciliation.reviewRequired, false);
+});
+
+// Uses the actual PDF extractor/UAD mapper contract, not a synthetic shadow field.
+test('effective date binds to appraiser.effectiveDate, never a shadow salesComparison date', () => {
+  const data = parsed(); data.salesComparison.effectiveDate = '2026-10-02';
+  const good = finalizePdfAnalysis(data, { sourceEvidence: pair() });
+  assert.equal(good.fieldReconciliation.fields[1].status, 'VERIFIED');
+  const wrong = pair(); wrong.pdf.effectiveDate.value = '2026-10-02'; wrong.xml.effectiveDate.value = '2026-10-02';
+  const result = finalizePdfAnalysis(parsed(), { sourceEvidence: wrong });
+  assert.equal(result.qualityScore, null);
+  assert.equal(result.fieldReconciliation.fields[1].status, 'REVIEW_REQUIRED');
+});
+
+test('score binding compares normalized numeric values, while retaining raw evidence', () => {
+  const p = pair(); p.pdf.grossLivingArea.value = '1,850'; p.pdf.finalValue.value = '$250,000';
+  const result = finalizePdfAnalysis(parsed(), { sourceEvidence: p });
+  assert.equal(result.fieldReconciliation.reviewRequired, false);
+  assert.equal(result.fieldReconciliation.version, 'pdf-xml-fields-v1.1');
+  assert.equal(result.fieldReconciliation.fields[0].pdf.value, '1,850');
 });

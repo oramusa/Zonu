@@ -21,6 +21,8 @@
  * path's AI call; see routes/uad.js's module comment for the full tradeoff).
  * ============================================================================ */
 import fs from 'fs';
+import { extractSourceEvidence } from './sourceEvidenceAdapter.js';
+import { reconcileFields } from './fieldReconciliation.js';
 import path from 'path';
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
@@ -129,8 +131,9 @@ function walkExtractedFiles(dir) {
  * pattern. Left as a buffer for now since this is scaffolding, not yet
  * wired into any high-volume path.
  */
-export async function ingestUadZip(buffer, extractDir, { schemaBundle = process.env.UAD_SCHEMA_BUNDLE } = {}) {
+export async function ingestUadZip(buffer, extractDir, { schemaBundle = process.env.UAD_SCHEMA_BUNDLE, sourceEvidenceProfile = process.env.UAD_SOURCE_EVIDENCE_PROFILE } = {}) {
   const warnings = [];
+  const reconciliationIssues = [];
   const packageFindings = [];
 
   // extractZipBuffer, not unzipper.Extract directly — see zipExtract.js for
@@ -184,11 +187,22 @@ export async function ingestUadZip(buffer, extractDir, { schemaBundle = process.
     }
   }
 
+  if (sourceEvidenceProfile && normalized) {
+    try {
+      if (!pdfPath || !xmlPath) throw new Error('Unique source pair unavailable');
+      const evidence = await extractSourceEvidence({ pdfPath, xmlPath, profilePath: sourceEvidenceProfile });
+      normalized.fieldReconciliation = reconcileFields(evidence, normalized, { bindSource: 'xml' });
+    } catch {
+      normalized.fieldReconciliation = reconcileFields();
+      review('SOURCE_EVIDENCE_UNAVAILABLE', 'Configured source evidence extraction could not be completed; source review required.');
+    }
+    reconciliationIssues.push(...normalized.fieldReconciliation.fields.filter(f => f.status !== 'VERIFIED').map(f => `${f.field}: ${f.status} — ${f.reason}`));
+  }
   packageFindings.push({
     code: { valid: 'SCHEMA_VALID', invalid: 'SCHEMA_INVALID', 'not-validated': 'SCHEMA_NOT_VALIDATED' }[schemaStatus],
     category: 'xml-schema', severity: schemaStatus === 'valid' ? 'info' : 'review',
     schemaVersion, status: schemaStatus,
     message: `${schemaVersion}: ${schemaStatus}. Local XSD status does not establish UCDP acceptance.`,
   });
-  return { extractDir, xmlPath, xmlContent, pdfPath, imagePaths, normalized, warnings, packageFindings };
+  return { extractDir, xmlPath, xmlContent, pdfPath, imagePaths, normalized, warnings, packageFindings, reconciliationIssues };
 }

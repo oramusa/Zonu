@@ -1,5 +1,7 @@
 # PDF/XML reconciliation v1 — implementation boundary
 
+Follow-up: [controlled source adapter](source-evidence-adapter.md) corrects effective-date binding, records v1.1 and adds an opt-in reviewed-profile UAD path. The original v1 scope and receipts below are historical.
+
 This change is stacked on PR #7 (1675e0b60c8fc49f952fb314d08eca1a330870be).
 No provider calls, production data changes, migration or scoring-weight changes.
 
