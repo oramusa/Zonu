@@ -1,3 +1,4 @@
+import { FieldEvidence } from './FieldEvidence';
 const box = { padding: 16, marginBottom: 18, border: '1px solid #D8DEE7', borderRadius: 8, background: '#fff', color: '#0F1B2E' };
 
 export function PolicyContextForm({ value, onChange }) {
@@ -26,10 +27,10 @@ export function PolicyContextForm({ value, onChange }) {
 
 export function PolicyReviewPanel({ result, print = false }) {
   const review = result.complianceReview;
-  if (!review) return null;
+  if (!review) return <FieldEvidence result={result} />;
   const findings = [...(review.findings || []), ...(review.propertyFindings || []), ...(review.packageFindings || [])];
   const portal = review.portal || 'UCDP';
-  return <section aria-label={`${portal} policy review`} style={box}>
+  return <><FieldEvidence result={result} /><section aria-label={`${portal} policy review`} style={box}>
     <h3 style={{ marginTop: 0 }}>{portal} policy review: {review.status}</h3>
     <p>Separate from the AppraisalIQ risk score. Phase: {review.phase}. This review covers format rules and selected source consistency checks; it does not certify investor or loan-program compliance.</p>
     {portal === 'UCDP' && <p><strong>Context source:</strong> Seller exception status and submission history are user-supplied and not independently verified by AppraisalIQ or UCDP. The appraiser or AMC cannot authorize a Seller exception.</p>}
@@ -38,5 +39,5 @@ export function PolicyReviewPanel({ result, print = false }) {
     <ul>{findings.map((finding, index) => <li key={index} style={{ marginBottom: 8 }}>{finding.message}{finding.evidence?.length > 0 && <details open={print || undefined}><summary>Supporting source fields</summary><ul>{finding.evidence.map((e, i) => <li key={i}>{e.source}: {String(e.value ?? 'not established')}</li>)}</ul></details>}</li>)}</ul>
     <p>{result.analysisAudit?.notice}</p>
     <details open={print || undefined}><summary>Analysis provenance</summary><p>Processed: {result.analysisAudit?.processedAt}. Policy: {review.version}. Extraction: {result.analysisAudit?.extraction?.method}. {result.analysisAudit?.extraction?.model || ''}</p><p style={{ overflowWrap: 'anywhere' }}>Scoring source: {result.analysisAudit?.scoringSourceSha256}</p></details>
-  </section>;
+  </section></>;
 }
