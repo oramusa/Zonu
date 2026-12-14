@@ -1,0 +1,245 @@
+"""Offline Form 1004 grid extraction. Never computes an appraisal score."""
+import re
+from decimal import Decimal
+from pathlib import Path
+
+import pdfplumber
+
+NUMBER = r"(?:\d{1,3}(?:,\d{3})+|\d+)(?:\.\d{1,2})?"
+COMP = re.compile(r"comparable\s+(?:sale\s*#|(?:no\.?|number)\s*#?)\s*(\d{1,3})", re.I)
+ALIASES = {
+    "sale price": "salePrice", "sales price": "salePrice",
+    "gross living area": "grossLivingArea", "gross liv. area": "grossLivingArea",
+    "net adjustment (total)": "netAdjustment", "net adj. (total)": "netAdjustment",
+    "adjusted sale price of comparables": "adjustedValue",
+    "adjusted sales price of comparable": "adjustedValue",
+}
+REQUIRED = set(ALIASES.values())
+
+
+def clean(s):
+    return " ".join(s.split())
+
+
+def words(page, box):
+    # Use word centres to avoid borrowing text from a neighboring cell.
+    x0, top, x1, bottom = box
+    return [w for w in page if x0 <= (w["x0"] + w["x1"]) / 2 < x1
+            and top <= (w["top"] + w["bottom"]) / 2 < bottom]
+
+
+def read(page, box):
+    return " ".join(w["text"] for w in words(page, box))
+
+
+def numeric(raw, area=False, signed=False):
+    s = clean(raw).replace("−", "-")
+    if area:
+        s = re.sub(r"\s*(?:sq\.?\s*ft\.?|ft²|sf)$", "", s, flags=re.I)
+    if s in ("", "$"):
+        return "missing", None
+    s = re.sub(r"\$\s*", "", s) if s.count("$") <= 1 and re.fullmatch(
+        rf"(?:[+-]?\s*\$?\s*{NUMBER}|\$\s*[+-]\s*{NUMBER}|\(\s*\$?\s*{NUMBER}\s*\)|\$\s*\(\s*{NUMBER}\s*\))", s) else s
+    s = re.sub(r"^([+-])\s+", r"\1", s)
+    if not re.fullmatch(rf"(?:[+-]?{NUMBER}|\(\s*{NUMBER}\s*\))", s):
+        return "ambiguous", None
+    n = Decimal(s.strip("() ").replace(",", ""))
+    if s.startswith("("):
+        n = -n
+    if not signed and n <= 0:
+        return "ambiguous", None
+    return "extracted", format(n.normalize(), "f")
+
+
+def evidence(raw, page, bbox, **options):
+    status, value = numeric(raw, **options)
+    return dict(raw=raw, value=value, status=status, page=page,
+                bbox=[round(v, 3) for v in bbox] if bbox else None)
+
+
+def grid(table, page_words, page_no):
+    rows = [sorted((c for c in row.cells if c), key=lambda c: c[0]) for row in table.rows]
+    if not rows:
+        return None
+    for index, row in enumerate(rows):
+        if len(row) < 3 or clean(read(page_words, row[0])).lower() != "feature":
+            continue
+        subject = row[1]
+        if clean(read(page_words, subject)).lower() != "subject":
+            continue
+        headers = [(c, read(page_words, c), COMP.fullmatch(clean(read(page_words, c)))) for c in row[2:]]
+        if not all(m for _, _, m in headers):
+            continue
+        tagged = {}
+        adjustment_header = None
+        for cells in rows[index + 1:]:
+            if not cells:
+                continue
+            label = clean(read(page_words, cells[0])).lower()
+            key = ALIASES.get(label)
+            if key:
+                if key in tagged:
+                    return None
+                tagged[key] = cells
+            if label == "value adjustments":
+                adjustment_header = cells
+        if REQUIRED <= tagged.keys() and adjustment_header:
+            break
+    else:
+        return None
+
+    def column(cells, span):
+        return [c for c in cells[1:] if c[0] >= span[0] - 2 and c[2] <= span[2] + 2]
+
+    def extract(cells, span, page_words, *, area=False, adjustment=False, split_required=False, adjusted_price=False):
+        slots = column(cells, span)
+        if len(slots) == 2:
+            box = slots[1 if adjustment or adjusted_price else 0]
+        elif len(slots) == 1 and not split_required:
+            box = slots[0]
+        else:
+            return dict(raw="", value=None, status="ambiguous", page=page_no, bbox=None)
+        return evidence(read(page_words, box), page_no, box, area=area, signed=adjustment)
+
+    # Only adjustment columns independently identified by a split header.
+    def adjustment_span(span):
+        slots = column(adjustment_header, span)
+        if len(slots) != 2 or not re.search(r"adjustment", read(page_words, slots[1]), re.I):
+            return None
+        return slots[1]
+
+    comps = []
+    for span, raw, m in headers:
+        a = adjustment_span(span)
+        vals = {}
+        for k, cells in tagged.items():
+            vals[k] = extract(cells, span, page_words, area=k == "grossLivingArea",
+                              adjustment=k == "netAdjustment", split_required=k == "netAdjustment",
+                              adjusted_price=k == "adjustedValue")
+        adjustments = []
+        if a:
+            first = adjustment_header[0][3]
+            last = tagged["netAdjustment"][0][1]
+            for cells in rows:
+                if not cells or not first - 1 <= cells[0][1] < last - 1:
+                    continue
+                slots = column(cells, span)
+                if len(slots) == 2 and abs(slots[1][0] - a[0]) <= 2:
+                    e = evidence(read(page_words, slots[1]), page_no, slots[1], signed=True)
+                    adjustments.append(dict(label=clean(read(page_words, cells[0])), **e))
+                else:
+                    adjustments.append(dict(label=clean(read(page_words, cells[0])),
+                                            raw="", value=None, status="ambiguous", page=page_no, bbox=None))
+        net = vals["netAdjustment"]
+        if net["value"] not in (None, "0") and not any(sign in net["raw"] for sign in "+-−("):
+            # The legacy form can print sign boxes separately. Without a readable
+            # explicit sign this prototype cannot distinguish positive from negative.
+            net.update(status="ambiguous", value=None)
+        if not a:
+            vals["netAdjustment"] = dict(raw="", value=None, status="ambiguous", page=page_no, bbox=None)
+        comps.append(dict(number=int(m[1]), numberEvidence=dict(raw=raw, value=int(m[1]),
+                          status="extracted", page=page_no, bbox=list(span)), fields=vals,
+                          adjustments=adjustments))
+    return dict(subject=extract(tagged["grossLivingArea"], subject, page_words, area=True), comps=comps)
+
+# Explicit labels only; do not substitute the sales comparison indicated value.
+SUMMARY = {
+    "subject": re.compile(r"^(?:above grade finished area|gross living area)\s*:\s*(.*)$", re.I),
+    "value": re.compile(r"^(?:final opinion of market value|appraised value)\s*:\s*(.*)$", re.I),
+}
+
+LEGACY_VALUE = re.compile(
+    rf"^(?:.*\breport is\s+)?(\$\s*{NUMBER})\s*,?\s+as of\b.*$", re.I)
+
+
+def parse(path):
+    out = dict(status="review_required", score=None, subjectGla=None, appraisedValue=None,
+               comparables=[], issues=[], ignoredPages=[], providerCalls=0)
+    if Path(path).stat().st_size > 24 * 1024 * 1024:
+        raise ValueError("PDF exceeds local 24 MiB limit")
+    subject, final, grid_count, text_seen = [], [], 0, False
+    issue = lambda code, **where: out["issues"].append(dict(code=code, **where))
+    with pdfplumber.open(path) as doc:
+        if len(doc.pages) > 40:
+            raise ValueError("PDF exceeds local page limit")
+        for n, page in enumerate(doc.pages, 1):
+            try:
+                ws = page.extract_words()
+                if len(ws) > 12000 or len(page.edges) > 3000:
+                    raise ValueError("Page exceeds local layout limits")
+                text_seen |= bool(ws)
+                lines = page.extract_text_lines()
+                page_text = " ".join(w["text"] for w in ws)
+                found = [g for t in page.find_tables() if (g := grid(t, ws, n))]
+                if len(found) == 1:
+                    g = found[0]
+                    grid_count += 1
+                    subject.append(g["subject"])
+                    out["comparables"].extend(g["comps"])
+                elif found or re.search(r"comparable\s+(?:sale|no\.)", page_text, re.I):
+                    issue("unverified_grid", page=n)
+                if not ws:
+                    out["ignoredPages"].append(n)
+                for line_idx, line in enumerate(lines):
+                    current = clean(line["text"])
+                    previous = clean(lines[line_idx - 1]["text"]) if line_idx else ""
+                    if len(found) == 1 and ("subject of this report is" in current.lower() or
+                            previous.lower().endswith("subject of this report is")):
+                        match = LEGACY_VALUE.fullmatch(current)
+                        if match:
+                            final.append(evidence(match[1], n, [line[k] for k in ("x0", "top", "x1", "bottom")]))
+                    # Do not interpret grid text as an independent summary.
+                    for kind, regex in SUMMARY.items():
+                        m = regex.fullmatch(clean(line["text"]))
+                        if m:
+                            e = evidence(m[1], n, [line[k] for k in ("x0", "top", "x1", "bottom")],
+                                         area=kind == "subject")
+                            (subject if kind == "subject" else final).append(e)
+            finally:
+                page.close()
+    def consensus(items, field):
+        values = {e["value"] for e in items if e["status"] == "extracted"}
+        if len(values) > 1:
+            issue("contradictory_values", field=field)
+            return dict(value=None, status="contradictory", evidence=items)
+        if any(e["status"] == "ambiguous" for e in items):
+            issue("ambiguous_value", field=field)
+            return dict(value=None, status="ambiguous", evidence=items)
+        if not values:
+            issue("missing_value", field=field)
+            return dict(value=None, status="missing", evidence=items)
+        return dict(value=next(iter(values)), status="extracted", evidence=items)
+
+    out["subjectGla"] = consensus(subject, "subjectGla")
+    out["appraisedValue"] = consensus(final, "appraisedValue")
+    if not grid_count:
+        issue("no_verified_grid")
+    if out["ignoredPages"] and text_seen:
+        issue("pages_without_text", pages=out["ignoredPages"])
+    seen = set()
+    for comp in out["comparables"]:
+        number = comp["number"]
+        if number in seen:
+            issue("duplicate_comparable_number", comparable=number)
+        seen.add(number)
+        fields = comp["fields"]
+        for k, e in fields.items():
+            if e["status"] != "extracted":
+                issue(e["status"] + "_value", field=k, comparable=number)
+        if any(e["status"] == "ambiguous" for e in comp["adjustments"]):
+            issue("ambiguous_adjustment", comparable=number)
+        if not comp["adjustments"]:
+            issue("unverified_adjustment_columns", comparable=number)
+        if all(fields[k]["value"] is not None for k in ("salePrice", "netAdjustment", "adjustedValue")):
+            sale, net, adjusted = (Decimal(fields[k]["value"]) for k in ("salePrice", "netAdjustment", "adjustedValue"))
+            if sale + net != adjusted:
+                issue("adjusted_price_discrepancy", comparable=number)
+        if fields["netAdjustment"]["value"] is not None and comp["adjustments"] and all(
+                e["value"] is not None for e in comp["adjustments"]):
+            if sum(Decimal(e["value"]) for e in comp["adjustments"]) != Decimal(fields["netAdjustment"]["value"]):
+                issue("net_adjustment_discrepancy", comparable=number)
+    if not text_seen:
+        out["status"] = "ocr_needed"
+    elif not out["issues"]:
+        out["status"] = "extracted_for_review"
+    return out
