@@ -10,7 +10,7 @@ from reportlab.pdfgen.canvas import Canvas
 from reportlab.lib.utils import ImageReader
 from PIL import Image
 
-from cli import benchmark
+from cli import benchmark, measured
 from parser import parse
 
 
@@ -129,7 +129,11 @@ class ParserTests(unittest.TestCase):
 
     def test_duplicate_comparable_is_review_required(self):
         fixture(self.pdf, duplicate=True)
-        self.assertIn("duplicate_comparable_number", {i["code"] for i in parse(self.pdf)["issues"]})
+        result = parse(self.pdf)
+        self.assertIn("duplicate_comparable_number", {i["code"] for i in result["issues"]})
+        _, states = measured(result)
+        self.assertEqual(states["comparableOrder"], "contradictory")
+        self.assertEqual(states["comp.2.salePrice"], "contradictory")
 
     def test_legacy_reconciliation_does_not_borrow_indicated_value(self):
         fixture(self.pdf, legacy_value=True)
