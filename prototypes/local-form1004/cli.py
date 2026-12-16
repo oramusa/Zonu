@@ -24,6 +24,8 @@ def measured(result):
         states.update({prefix + k: e["status"] for k, e in c["fields"].items()})
         states.update({f"{prefix}adjustment.{i}": e["status"] for i, e in enumerate(c["adjustments"], 1)})
     counts = Counter(c["number"] for c in result["comparables"])
+    if any(count > 1 for count in counts.values()):
+        states["comparableOrder"] = "contradictory"
     for number, count in counts.items():
         if count > 1:
             prefix = f"comp.{number}."
