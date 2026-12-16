@@ -23,6 +23,13 @@ def measured(result):
         prefix = f'comp.{c["number"]}.'
         states.update({prefix + k: e["status"] for k, e in c["fields"].items()})
         states.update({f"{prefix}adjustment.{i}": e["status"] for i, e in enumerate(c["adjustments"], 1)})
+    counts = Counter(c["number"] for c in result["comparables"])
+    for number, count in counts.items():
+        if count > 1:
+            prefix = f"comp.{number}."
+            for key in fields:
+                if key.startswith(prefix):
+                    states[key] = "contradictory"
     return fields, states
 
 
@@ -31,6 +38,8 @@ def benchmark(manifest):
     for row in json.loads(manifest.read_text()):
         start = time.perf_counter()
         result = parse(manifest.parent / row["pdf"])
+        if result.get("score", "missing") is not None or result.get("providerCalls") != 0:
+            raise ValueError("Offline benchmark safety invariant violated")
         group = vendors[row["vendor"]]
         group["reports"] += 1
         group["runtimeMs"] += round((time.perf_counter() - start) * 1000, 2)
@@ -48,6 +57,8 @@ def benchmark(manifest):
             else:
                 outcome = "exact" if a == value else "miss" if a is None else "different"
             group["fields"][field][outcome] += 1
+            if outcome == "different" and not result["issues"]:
+                group.setdefault("unflaggedDifferences", Counter())[field] += 1
     return dict(vendors=vendors, providerCalls=0, hostedAiCostUsd=0)
 
 
