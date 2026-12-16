@@ -57,7 +57,7 @@ def benchmark(manifest):
             else:
                 outcome = "exact" if a == value else "miss" if a is None else "different"
             group["fields"][field][outcome] += 1
-            if outcome == "different" and not result["issues"]:
+            if outcome in ("different", "miss", "ambiguous", "contradictory") and not result["issues"]:
                 group.setdefault("unflaggedDifferences", Counter())[field] += 1
     return dict(vendors=vendors, providerCalls=0, hostedAiCostUsd=0)
 
