@@ -14,7 +14,7 @@ from cli import benchmark
 from parser import parse
 
 
-def fixture(path, *, conflict=False, bad_total=False, scan=False, continuation=True, duplicate=False, legacy_value=False):
+def fixture(path, *, conflict=False, bad_total=False, scan=False, continuation=True, duplicate=False, legacy_value=False, positive=False):
     c = Canvas(str(path), pagesize=(612, 792), invariant=1)
     if scan:
         c.drawImage(ImageReader(Image.new("RGB", (75, 75), "gray")), 30, 300)
@@ -29,10 +29,10 @@ def fixture(path, *, conflict=False, bad_total=False, scan=False, continuation=T
                 ("Feature", "Subject", [f"Comparable Sale #{n}" for n in numbers], False),
                 ("Sale Price", "", ["$300,000"] * len(numbers), False),
                 ("Value Adjustments", "Description", [("Description", "$ Adjustment")] * len(numbers), True),
-                ("Gross Living Area", "1,850", [("1,700 sq. ft.", "($5,000)")] * len(numbers), True),
+                ("Gross Living Area", "1,850", [("1,700 sq. ft.", "+$5,000" if positive else "($5,000)")] * len(numbers), True),
                 ("Site", "4,000", [("4,500", "0" if n == 1 else "") for n in numbers], True),
-                ("Net Adjustment (Total)", "", [("", "-$5,000")] * len(numbers), True),
-                ("Adjusted Sale Price of Comparables", "", ["$294,000" if bad_total else "$295,000"] * len(numbers), False),
+                ("Net Adjustment (Total)", "", [("", "$+5,000" if positive else "-$5,000")] * len(numbers), True),
+                ("Adjusted Sale Price of Comparables", "", ["$294,000" if bad_total else "$305,000" if positive else "$295,000"] * len(numbers), False),
             ]
             for j, (label, sub, values, split) in enumerate(rows):
                 top = 700 - j*25
@@ -87,6 +87,21 @@ class ParserTests(unittest.TestCase):
         self.assertIsNone(comps[1]["adjustments"][1]["value"])
         self.assertEqual(comps[1]["adjustments"][1]["status"], "missing")
         self.assertEqual(comps[0]["adjustments"][0]["bbox"], [375, 167, 435, 192])
+
+    def test_positive_signs_on_main_and_continuation_grids(self):
+        fixture(self.pdf, positive=True)
+        with patch("socket.socket", side_effect=AssertionError("Network forbidden")):
+            result = parse(self.pdf)
+        self.assertIsNone(result["score"])
+        self.assertEqual(result["issues"], [])
+        self.assertEqual([c["number"] for c in result["comparables"]], [1, 2, 4])
+        for comp, page, left in zip(result["comparables"], (1, 1, 2), (375, 505, 375)):
+            cell = comp["adjustments"][0]
+            self.assertEqual((cell["raw"], cell["value"]), ("+$5,000", "5000"))
+            self.assertEqual(cell["page"], page)
+            self.assertEqual(cell["bbox"], [left, 167, left + 60, 192])
+            self.assertEqual(comp["fields"]["netAdjustment"]["value"], "5000")
+            self.assertEqual(comp["fields"]["adjustedValue"]["value"], "305000")
 
     def test_conflicting_gla_and_adjusted_sale_arithmetic(self):
         fixture(self.pdf, conflict=True, bad_total=True)
