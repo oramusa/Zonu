@@ -45,7 +45,7 @@ values, issue counts and elapsed extraction time by vendor. An unlisted
 expected field is excluded from the denominator. The benchmark rejects results with a non-null score or a nonzero/missing
 providerCalls count. Duplicate comparable numbers are counted as contradictory
 rather than allowing the last occurrence to overwrite the benchmark outcome.
-Differences in reports with no issues are counted separately; this is a
+Non-exact outcomes in reports with no issues are counted separately; this is a
 report-level indicator, not proof that every incorrect field was warned about.
 Provider calls and provider charges are zero; local compute is not costed here.
 
@@ -92,3 +92,12 @@ this benchmark as supporting either vendor’s layouts or real-world accuracy.
 Next evidence needed for **each** vendor: authorized de-identified digital
 samples with true legacy reconciliation wording, multiple page grids, signed
 adjustments (including sign boxes) and manual expected values.
+
+## CI and release gate
+
+The isolated branch workflow runs synthetic tests only. A startup failure or
+missing run is not a test pass. If CI cannot start, run the commands above on
+a trusted local machine at the exact PR head and record the commit and output.
+Do not enable the upload route until the synthetic suite and authorized vendor
+benchmarks pass and resource isolation is independently tested. No hosted AI
+fallback is permitted in the local-only mode.
