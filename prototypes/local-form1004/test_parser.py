@@ -14,7 +14,7 @@ from cli import benchmark
 from parser import parse
 
 
-def fixture(path, *, conflict=False, bad_total=False, scan=False, continuation=True, duplicate=False, legacy_value=False, positive=False):
+def fixture(path, *, conflict=False, bad_total=False, scan=False, continuation=True, duplicate=False, legacy_value=False, positive=False, bad_net=False):
     c = Canvas(str(path), pagesize=(612, 792), invariant=1)
     if scan:
         c.drawImage(ImageReader(Image.new("RGB", (75, 75), "gray")), 30, 300)
@@ -29,7 +29,7 @@ def fixture(path, *, conflict=False, bad_total=False, scan=False, continuation=T
                 ("Feature", "Subject", [f"Comparable Sale #{n}" for n in numbers], False),
                 ("Sale Price", "", ["$300,000"] * len(numbers), False),
                 ("Value Adjustments", "Description", [("Description", "$ Adjustment")] * len(numbers), True),
-                ("Gross Living Area", "1,850", [("1,700 sq. ft.", "+$5,000" if positive else "($5,000)")] * len(numbers), True),
+                ("Gross Living Area", "1,850", [("1,700 sq. ft.", "+$5,000" if positive else "($4,000)" if bad_net else "($5,000)")] * len(numbers), True),
                 ("Site", "4,000", [("4,500", "0" if n == 1 else "") for n in numbers], True),
                 ("Net Adjustment (Total)", "", [("", "$+5,000" if positive else "-$5,000")] * len(numbers), True),
                 ("Adjusted Sale Price of Comparables", "", ["$294,000" if bad_total else "$305,000" if positive else "$295,000"] * len(numbers), False),
@@ -110,6 +110,22 @@ class ParserTests(unittest.TestCase):
         self.assertIsNone(result["subjectGla"]["value"])
         self.assertEqual({e["value"] for e in result["subjectGla"]["evidence"]}, {"1850", "1580"})
         self.assertIn("adjusted_price_discrepancy", {i["code"] for i in result["issues"]})
+
+    def test_net_discrepancy_with_blank_cells(self):
+        fixture(self.pdf, bad_net=True)
+        result = parse(self.pdf)
+        self.assertEqual(result["status"], "review_required")
+        self.assertIsNone(result["score"])
+        self.assertEqual({i["comparable"] for i in result["issues"] if i["code"] == "net_adjustment_discrepancy"}, {1, 2, 4})
+        self.assertIsNone(result["comparables"][1]["adjustments"][1]["value"])
+
+    def test_benchmark_rejects_scored_result(self):
+        fixture(self.pdf)
+        manifest = Path(self.dir.name) / "manifest.json"
+        manifest.write_text(json.dumps([{"pdf": self.pdf.name, "vendor": "synthetic", "expected": {}}]))
+        for unsafe in ({"score": 1, "providerCalls": 0}, {"score": None, "providerCalls": 1}):
+            with patch("cli.parse", return_value=unsafe), self.assertRaises(ValueError):
+                benchmark(manifest)
 
     def test_duplicate_comparable_is_review_required(self):
         fixture(self.pdf, duplicate=True)
