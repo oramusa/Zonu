@@ -154,6 +154,15 @@ class ParserTests(unittest.TestCase):
         self.assertEqual(report["vendors"]["synthetic"]["fields"]["salePrice"]["exact"], 1)
         self.assertNotIn("305000", json.dumps(report))
 
+    def test_benchmark_counts_silent_missing_fields(self):
+        fixture(self.pdf)
+        manifest = Path(self.dir.name) / "manifest.json"
+        manifest.write_text(json.dumps([{"pdf": self.pdf.name, "vendor": "synthetic",
+            "expected": {"comp.99.salePrice": "300000"}}]))
+        report = benchmark(manifest)["vendors"]["synthetic"]
+        self.assertEqual(report["fields"]["salePrice"]["miss"], 1)
+        self.assertEqual(report["unflaggedDifferences"]["salePrice"], 1)
+
     def test_cli_returns_no_score(self):
         fixture(self.pdf)
         raw = subprocess.check_output([sys.executable, str(Path(__file__).with_name("cli.py")), str(self.pdf)])
