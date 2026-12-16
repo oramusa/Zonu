@@ -1,0 +1,25 @@
+name: Local Form 1004 tests
+on:
+  push:
+    branches: [codex/local-form1004-extraction]
+    paths:
+      - 'prototypes/local-form1004/**'
+      - '.github/workflows/local-form1004-tests.yml'
+permissions:
+  contents: read
+jobs:
+  synthetic:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    defaults:
+      run:
+        working-directory: prototypes/local-form1004
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - run: python -m pip install -r requirements.txt -r requirements-test.txt
+      - run: python -m unittest -v
