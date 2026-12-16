@@ -42,8 +42,12 @@ one-based physical row order. Manually verify and label every target field,
 including each comparable's identity/order and each signed cell. Report
 sample count, exact matches, misses, differences, ambiguous or contradictory
 values, issue counts and elapsed extraction time by vendor. An unlisted
-expected field is excluded from the denominator. Provider calls and provider
-charges are zero; local compute is not costed here.
+expected field is excluded from the denominator. The benchmark rejects results with a non-null score or a nonzero/missing
+providerCalls count. Duplicate comparable numbers are counted as contradictory
+rather than allowing the last occurrence to overwrite the benchmark outcome.
+Differences in reports with no issues are counted separately; this is a
+report-level indicator, not proof that every incorrect field was warned about.
+Provider calls and provider charges are zero; local compute is not costed here.
 
 ## Supported geometry and boundaries
 
@@ -57,7 +61,9 @@ summary lines when present. Final value requires a supported explicit label or a
 an indicated approach value is never substituted. Final/subject summary
 bounding boxes are line-level; grid evidence uses cell bounds, in PDF points
 from the top left. Arithmetic checks compare sale plus net against adjusted
-price, and line sum against net only when every recognized line has a value.
+price, and line sum against net when every recognized line is numeric or blank.
+Blank cells contribute nothing to arithmetic but retain missing evidence;
+ambiguous cells prevent the sum check.
 
 Blank and zero remain distinct. An unreadable number, unsupported grid or
 nonzero net total with no text sign is not inferred. Checkbox-only sign marks,
