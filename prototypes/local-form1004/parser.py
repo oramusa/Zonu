@@ -235,8 +235,9 @@ def parse(path):
             if sale + net != adjusted:
                 issue("adjusted_price_discrepancy", comparable=number)
         if fields["netAdjustment"]["value"] is not None and comp["adjustments"] and all(
-                e["value"] is not None for e in comp["adjustments"]):
-            if sum(Decimal(e["value"]) for e in comp["adjustments"]) != Decimal(fields["netAdjustment"]["value"]):
+                e["status"] in ("extracted", "missing") for e in comp["adjustments"]):
+            # Blank cells contribute nothing to the sum, but remain missing in evidence.
+            if sum(Decimal(e["value"]) for e in comp["adjustments"] if e["value"] is not None) != Decimal(fields["netAdjustment"]["value"]):
                 issue("net_adjustment_discrepancy", comparable=number)
     if not text_seen:
         out["status"] = "ocr_needed"
