@@ -42,6 +42,16 @@ function ambiguousRoomDescription(value) {
   return value != null && /^\$?\s*[+-]?\d[\d,]*(?:\.\d+)?\s*$/.test(String(value).trim());
 }
 
+// ACI refinance forms can print a zero rate beside an empty sale-price cell.
+export function refinanceSubjectPriceNotApplicable(parsed) {
+  const assignment = parsed?.subject?.assignmentType;
+  const price = parsed?.salesComparison?.subjectSalePrice;
+  const rate = parsed?.salesComparison?.subjectPricePerSqft;
+  return typeof assignment === 'string' && /^refinance(?: transaction)?$/i.test(assignment.trim())
+    && (price == null || (typeof price === 'string' && price.trim() === ''))
+    && (rate === 0 || (typeof rate === 'string' && /^\$?\s*0+(?:\.0+)?\s*(?:sq\.?\s*ft\.?|sqft|sf|\/\s*(?:sq\.?\s*ft\.?|sf))?$/i.test(rate.trim())));
+}
+
 export function validatePdfExtraction(parsed) {
   const issues = [];
   if (parsed?._modelOutputRepaired || parsed?._modelOutputTruncated) issues.push('Model output was truncated or repaired; completeness requires source review.');
@@ -55,7 +65,7 @@ export function validatePdfExtraction(parsed) {
   const subjectPriceRaw = parsed?.salesComparison?.subjectSalePrice;
   const subjectRateRaw = parsed?.salesComparison?.subjectPricePerSqft;
   const provided = value => value != null && String(value).trim() !== '';
-  if (provided(subjectPriceRaw) || provided(subjectRateRaw)) {
+  if (!refinanceSubjectPriceNotApplicable(parsed) && (provided(subjectPriceRaw) || provided(subjectRateRaw))) {
     const price = positiveNumber(subjectPriceRaw), rate = positiveNumber(subjectRateRaw);
     if (!price || !rate) issues.push('Subject grid sale price and independently printed price per square foot must both be usable when either is present.');
     else if (subjectGla && Math.abs(price / subjectGla - rate) > Math.max(1, rate * 0.01)) {
