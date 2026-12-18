@@ -253,3 +253,36 @@ test('batch extraction preserves contradictory rows for unscored review and allo
   assertUnscored(results[0].data, /conflicts/);
   assert.equal(results[1].ok, true);
 });
+
+test('refinance blank sale price and printed zero rate are not applicable', () => {
+  for (const rate of ['0.00 sq. ft.', '$0.00/sf', '0.00', 0]) {
+    const data = independentSubjectSources();
+    data.subject = { assignmentType: 'Refinance Transaction' };
+    data.salesComparison.subjectSalePrice = '';
+    data.salesComparison.subjectPricePerSqft = rate;
+    finalizePdfAnalysis(data);
+    assert.notEqual(data.qualityScore, null);
+    assert.equal(data._scoreDetail.subjectValues.salePrice, '—');
+    assert.equal(data._scoreDetail.subjectValues.pricePerSqft, '—');
+    assert.equal(data.salesComparison.subjectPricePerSqft, rate);
+    assert.equal(data.salesComparison.subjectSalePrice, '');
+    assert.equal(data._scoreDetail.flags.some(f => ['salePrice', 'pricePerSqft'].includes(f.fieldKey)), false);
+  }
+});
+
+test('refinance exception does not hide malformed or contradictory subject fields', () => {
+  for (const [assignmentType, price, rate] of [
+    ['Purchase Transaction', '', '0.00'], ['', '', '0.00'],
+    ['Refinance Transaction', '230000', '0.00'],
+    ['Refinance Transaction', '', '230.00'],
+    ['Refinance Transaction', '', 'unknown'],
+    ['Refinance Transaction', 'unknown', '0.00'],
+    ['Refinance Transaction', '230000', '200.00']
+  ]) {
+    const data = independentSubjectSources();
+    data.subject = { assignmentType };
+    data.salesComparison.subjectSalePrice = price;
+    data.salesComparison.subjectPricePerSqft = rate;
+    assertUnscored(data, /Subject grid sale price/);
+  }
+});
