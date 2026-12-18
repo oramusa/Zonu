@@ -1,3 +1,4 @@
+import { refinanceSubjectPriceNotApplicable } from './pdfExtractionValidation.js';
 /* ============================================================================
  * CompCheck — Risk Scoring Engine v3
  *
@@ -834,7 +835,7 @@ function buildSubjectValues(result) {
     porchPatioDeck: si.porchPatioDeck || '—',
     fireplace: si.fireplace ?? '—',
     otherFeatures: grid('subjectOtherFeatures', si.otherFeatures || '—'),
-    pricePerSqft: grid('subjectPricePerSqft', (v && g) ? `$${(v / g).toFixed(0)}/sf` : '—'),
+    pricePerSqft: pdf && refinanceSubjectPriceNotApplicable(result) ? '—' : grid('subjectPricePerSqft', (v && g) ? `$${(v / g).toFixed(0)}/sf` : '—'),
     netAdjustment: '—', netAdjustmentPct: '—', grossAdjustmentPct: '—',
     adjustedValue: av, dataSourceValue: result.salesComparison?.subjectDataSourceValue || '—',
     effectiveDateSource: result.salesComparison?.subjectEffectiveDateSource || '—',
