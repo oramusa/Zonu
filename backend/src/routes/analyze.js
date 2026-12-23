@@ -26,6 +26,8 @@ async function analyzeHandler(req, res, next) {
       return res.status(400).json({ error: 'File does not appear to be a valid PDF.' });
     }
 
+    return res.status(503).json({ error: 'Local PDF extraction is not yet available. Hosted AI is disabled. No upload allowance was consumed.' });
+
     const userId = req.user.id;
     let policyContext;
     try { policyContext = normalizePolicyContext(req.body?.policyContext || {}); }
