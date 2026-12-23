@@ -90,14 +90,14 @@ export const worker = new Worker(
         resultJson: parsed,
         qualityScore: scoreDetail.score,
         recommendation: scoreDetail.recommendation,
-        biasRiskLevel: null,
+        biasRiskLevel: 'unknown',
       });
     } catch (err) {
       await markError(analysisId, err.message || 'Analysis failed');
       throw err;
     }
   },
-  { connection, concurrency: config.queueConcurrency }
+  { connection, concurrency: Math.min(config.queueConcurrency, 2) }
 );
 
 worker.on('failed', (job, err) => {
