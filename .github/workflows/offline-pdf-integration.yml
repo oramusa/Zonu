@@ -1,0 +1,33 @@
+name: Offline PDF integration
+on:
+  pull_request:
+    paths:
+      - 'backend/**'
+      - '.github/workflows/offline-pdf-integration.yml'
+  push:
+    branches: [codex/no-paid-ai-pdf]
+permissions:
+  contents: read
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - run: pip install -r requirements.txt -r requirements-test.txt
+        working-directory: backend/local_pdf
+      - run: python -m unittest -v
+        working-directory: backend/local_pdf
+      - run: |
+          python -c "from test_parser import fixture; fixture('/tmp/local-test.pdf')"
+        working-directory: backend/local_pdf
+      - run: |
+          node --input-type=module -e "import {readFileSync} from 'node:fs'; import {extractLocalPdf} from './src/localPdf.js'; const r=await extractLocalPdf(readFileSync('/tmp/local-test.pdf').toString('base64')); if(r.qualityScore!==null || r.extractionAudit.providerCalls!==0 || r.salesComparison.comps.length!==3) process.exit(1);"
+        working-directory: backend
+      - run: docker build -t offline-pdf-test ./backend
