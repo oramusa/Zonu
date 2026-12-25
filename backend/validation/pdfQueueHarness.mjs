@@ -1,6 +1,10 @@
 import { mock } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs/promises';
+import { execFileSync } from 'node:child_process';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import express from 'express';
 import { PGlite } from '@electric-sql/pglite';
 
@@ -8,7 +12,7 @@ import { PGlite } from '@electric-sql/pglite';
 // worker processor, scoring, policy rules and SQL persistence run unchanged.
 // This is not a live Redis/BullMQ scheduling or provider-accuracy test.
 const jobs = [];
-let processor, providerCalls = 0, failProvider = false;
+let processor, providerCalls = 0;
 mock.module('ioredis', { defaultExport: class Redis {} });
 mock.module('bullmq', { namedExports: {
   Queue: class Queue {
@@ -21,18 +25,7 @@ mock.module('bullmq', { namedExports: {
   },
 } });
 mock.module('@anthropic-ai/sdk', { defaultExport: class Anthropic {
-  messages = { create: async request => {
-    providerCalls++;
-    assert.equal(request.messages[0].content[0].source.media_type, 'application/pdf');
-    assert.equal(Buffer.from(request.messages[0].content[0].source.data, 'base64').subarray(0, 5).toString(), '%PDF-');
-    if (failProvider) throw new Error('Synthetic provider failure');
-    return { id: 'synthetic-response', model: 'synthetic-model', stop_reason: 'end_turn',
-      content: [{ type: 'text', text: JSON.stringify({
-        subject: { address: 'Synthetic Test Property' }, siteAndImprovements: {},
-        salesComparison: { appraisedValue: '300000', comps: [{ compNumber: 1, salePrice: '300000' }] },
-        narrativeTexts: { neighborhoodDescription: 'Synthetic narrative for source verification.' },
-      }) }] };
-  } };
+  messages = { create: async () => { providerCalls++; throw new Error('Hosted AI forbidden'); } };
 } });
 const { config } = await import('../src/config.js');
 config.jwtSecret = 'synthetic-pdf-queue-test-secret';
@@ -41,26 +34,36 @@ const { signToken } = await import('../src/auth.js');
 const { analyzeRouter } = await import('../src/routes/analyze.js');
 const db = new PGlite();
 const originalQuery = pool.query;
+const originalConnect = pool.connect;
+const fixtureDir = await fs.mkdtemp(join(tmpdir(), 'pdf-queue-test-'));
 let server;
 try {
   await db.exec(await fs.readFile(new URL('../db/schema.sql', import.meta.url), 'utf8'));
   pool.query = (sql, params) => db.query(sql, params);
+  pool.connect = async () => ({ query: (sql, params) => db.query(sql, params), release() {} });
+  const fixturePath = join(fixtureDir, 'fixture.pdf');
+  execFileSync(process.env.LOCAL_PDF_PYTHON || 'python3', ['-c', 'from test_parser import fixture; import sys; fixture(sys.argv[1])', fixturePath], { cwd: fileURLToPath(new URL('../local_pdf/', import.meta.url)), timeout: 30000 });
+  const pdf = await fs.readFile(fixturePath);
   const owner = (await db.query("INSERT INTO users(email,password_hash) VALUES ('pdf-owner@example.test','unused') RETURNING *")).rows[0];
   const other = (await db.query("INSERT INTO users(email,password_hash) VALUES ('pdf-other@example.test','unused') RETURNING *")).rows[0];
+  const account = (await db.query('INSERT INTO accounts(owner_id, monthly_uploads_included) VALUES ($1, 2) RETURNING id', [owner.id])).rows[0];
+  await db.query("INSERT INTO account_members(account_id,user_id,role) VALUES ($1,$2,'owner')", [account.id, owner.id]);
   const app = express();
   app.use('/api', analyzeRouter);
   app.use((err, req, res, next) => res.status(500).json({ error: err.message }));
   server = await new Promise(resolve => { const s = app.listen(0, '127.0.0.1', () => resolve(s)); });
   const base = 'http://127.0.0.1:' + server.address().port + '/api/analyze';
   const headers = user => ({ Authorization: 'Bearer ' + signToken(user) });
-  async function upload(context) {
+  async function upload(context, user = owner, bytes = pdf) {
     const body = new FormData();
-    body.append('file', new Blob(['%PDF-1.7\nSynthetic test payload'], { type: 'application/pdf' }), 'synthetic.pdf');
+    body.append('file', new Blob([bytes], { type: 'application/pdf' }), 'synthetic.pdf');
     body.append('policyContext', typeof context === 'string' ? context : JSON.stringify(context));
-    return fetch(base, { method: 'POST', headers: headers(owner), body });
+    return fetch(base, { method: 'POST', headers: headers(user), body });
   }
   const context = { programProfile: 'fha', fhaLoanProgram: 'titleII', fhaCaseNumber: 'SYNTHETIC-PDF-CASE',
     reportFormat: '2.6', submissionType: 'new', currentSubmissionDate: '2026-10-18' };
+  assert.equal((await upload(context, other)).status, 403);
+  assert.equal(jobs.length, 0);
   const response = await upload(context);
   assert.equal(response.status, 200);
   const { id } = await response.json();
@@ -79,34 +82,44 @@ try {
   assert.equal(result.complianceReview.status, 'permitted');
   assert.equal(result.complianceReview.context.originalFhaCaseNumber, context.fhaCaseNumber);
   assert.equal(result.complianceReview.context.originalReportFormat, '2.6');
-  assert.equal(result.analysisAudit.extraction.method, 'probabilistic-ai-extraction');
-  assert.equal(result.analysisAudit.extraction.model, 'synthetic-model');
-  assert.ok(result.analysisAudit.extraction.auditRecordedAt);
+  assert.equal(result.analysisAudit.extraction.method, 'local-pdfplumber');
+  assert.equal(result.analysisAudit.extraction.providerCalls, 0);
+  assert.equal(result.salesComparison.appraisedValue, '305000');
+  assert.equal(result.siteAndImprovements.grossLivingArea, '1850');
+  assert.equal(result.salesComparison.comps.length, 3);
+  assert.equal(result.qualityScore, null);
+  assert.equal(row.quality_score, null);
+  assert.equal(result.recommendation, 'review');
   assert.equal(result.analysisAudit.extraction.responseCreatedAt, undefined);
   assert.equal(result.analysisAudit.reportMetadata.reportFormat, '2.6');
   assert.equal(result.qualityScore, row.quality_score);
   assert.equal(result.recommendation, row.recommendation);
   assert.equal((await fetch(base + '/' + id, { headers: headers(other) })).status, 403);
   assert.equal((await fetch(base + '/' + id)).status, 401);
-  assert.equal(providerCalls, 1);
+  assert.equal(providerCalls, 0);
   for (const invalid of ['{bad', { currentSubmissionDate: '2026-02-30' }]) {
     assert.equal((await upload(invalid)).status, 400);
   }
   assert.equal(jobs.length, 1);
-  assert.equal(providerCalls, 1);
+  assert.equal(providerCalls, 0);
   // A later provider failure must not leave a misleading completed report.
-  failProvider = true;
-  const failedUpload = await upload({});
+  const failedUpload = await upload({}, owner, Buffer.from('%PDF-1.7\nInvalid PDF'));
+  assert.equal(failedUpload.status, 200);
   const failedId = (await failedUpload.json()).id;
-  await assert.rejects(processor(jobs[1]), /Synthetic provider failure/);
+  await assert.rejects(processor(jobs[1]), /Local PDF extraction failed/);
   const failed = await fetch(base + '/' + failedId, { headers: headers(owner) });
   const failedRow = await failed.json();
   assert.equal(failedRow.status, 'error');
   assert.equal(failedRow.result_json, null);
+  assert.equal((await upload(context)).status, 402);
+  assert.equal(jobs.length, 2);
+  assert.equal(providerCalls, 0);
   console.log('PDF queue validation passed');
 } finally {
   if (server) await new Promise(resolve => server.close(resolve));
   pool.query = originalQuery;
+  pool.connect = originalConnect;
+  await fs.rm(fixtureDir, { recursive: true, force: true });
   await db.close();
   await pool.end();
 }
