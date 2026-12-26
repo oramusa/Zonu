@@ -436,8 +436,11 @@ def parse(path):
                 issue("net_adjustment_discrepancy", comparable=number)
         gross = comp.get("grossAdjustmentPercent")
         if gross and fields["salePrice"]["value"] is not None and comp["adjustments"] and all(
-                e["status"] == "extracted" for e in comp["adjustments"]):
-            total = sum(abs(Decimal(e["value"])) for e in comp["adjustments"])
+                (e["status"] == "extracted" and e["value"] is not None) or
+                (e["status"] == "missing" and not e["raw"].strip() and e["bbox"] is not None)
+                for e in comp["adjustments"]):
+            # Verified blank cells contribute nothing without changing their evidence.
+            total = sum(abs(Decimal(e["value"])) for e in comp["adjustments"] if e["value"] is not None)
             printed = Decimal(gross["value"])
             calculated = (total / Decimal(fields["salePrice"]["value"]) * 100).quantize(
                 Decimal("0.1"), rounding=ROUND_HALF_UP)
