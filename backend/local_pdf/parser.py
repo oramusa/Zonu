@@ -266,7 +266,8 @@ def coordinate_grid(lines, ws, page_no):
         for line in sorted(candidates, key=lambda l: l["top"]):
             if not adj["top"] < line["top"] < net["top"]:
                 continue
-            label_words = [w for w in row_words(line) if 25 <= w["x0"] < 110]
+            # Require the label to belong to this text line, not an overlapping watermark line.
+            label_words = [w for w in row_words(line) if 25 <= w["x0"] < 110 and abs(w["top"] - line["top"]) <= 3]
             label_text = clean(" ".join(w["text"] for w in label_words))
             label = next((l for l in labels if label_text.lower().startswith(l.lower())), None)
             if not label:
