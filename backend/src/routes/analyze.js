@@ -38,7 +38,8 @@ async function analyzeHandler(req, res, next) {
     // submitting to Anthropic" ordering. Team/Enterprise accounts are
     // untouched (this billing model is Individual-plan-specific).
     const account = await getAccountForUser(userId);
-    if (account && account.plan === 'individual') {
+    if (!account) return res.status(403).json({ error: 'Account required' });
+    {
       try {
         await checkAndConsumeUpload(account.id, { reason: 'Single PDF upload' });
       } catch (err) {

@@ -384,7 +384,7 @@ bulkRouter.post('/bulk', requireAuth, blockIndividualPlanBulk, aiLimiter, upload
       fileEntries = validRaw.map((f) => ({ fullPath: f.path, fileName: f.originalname }));
     }
 
-    await submitBulkFiles(userId, res, fileEntries, skippedCount);
+    return res.status(503).json({ error: 'Local bulk PDF extraction is not yet available. Hosted AI is disabled. No upload allowance was consumed.' });
   } catch (err) {
     next(err);
   } finally {
