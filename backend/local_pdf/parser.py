@@ -281,7 +281,11 @@ def coordinate_grid(lines, ws, page_no):
             if not label:
                 continue
             selected, _ = region(line, i)
-            selected = [w for w in selected if w["x0"] >= signs[i]["x0"]]
+            # Assign each amount to its own baseline, not the full height of a
+            # multiline description. A neighboring row must never borrow it.
+            baseline = sum(w["top"] for w in label_words) / len(label_words)
+            selected = [w for w in selected if w["x0"] >= signs[i]["x0"]
+                        and abs(w["top"] - baseline) <= 3]
             raw = clean(" ".join(w["text"] for w in selected))
             box = [min(w["x0"] for w in selected), min(w["top"] for w in selected),
                    max(w["x1"] for w in selected), max(w["bottom"] for w in selected)] if selected else None
