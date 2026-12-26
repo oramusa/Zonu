@@ -143,7 +143,7 @@ def grid(table, page_words, page_no):
     return dict(subject=extract(tagged["grossLivingArea"], subject, page_words, area=True), comps=comps)
 
 
-def coordinate_grid(lines, ws, page_no, edges=()):
+def coordinate_grid(lines, ws, page_no, edges=(), vertical_edges=()):
     """Conservative partial extraction for a complex three-comparable main grid."""
     headers = [i for i, line in enumerate(lines) if re.fullmatch(
         r"FEATURE\s+SUBJECT\s+COMPARABLE SALE #\s*1\s+COMPARABLE SALE #\s*2\s+COMPARABLE SALE #\s*3",
@@ -311,6 +311,16 @@ def coordinate_grid(lines, ws, page_no, edges=()):
             if not spans:
                 return []
             left, right = min(spans, key=lambda p:p[1]-p[0])
+            if right-left > 100:
+                borders = sorted(e["x0"] for e in vertical_edges
+                    if e["top"] <= top + 1 and e["bottom"] >= bottom - 1)
+                before = [v for v in borders if v <= x]
+                after = [v for v in borders if v > x]
+                if not before or not after:
+                    return []
+                left, right = max(before), min(after)
+                if not 30 <= right-left <= 100:
+                    return []
             box = [left, top, right, bottom]
             selected = sorted(words(ws, box), key=lambda w:(w["top"],w["x0"]))
             raw = clean(" ".join(w["text"] for w in selected))
@@ -401,7 +411,7 @@ def parse(path):
                 page_text = " ".join(w["text"] for w in ws)
                 found = [g for t in page.find_tables() if (g := grid(t, ws, n))] if len(page.edges) <= 3000 else []
                 if not found:
-                    fallback = coordinate_grid(lines, ws, n, page.horizontal_edges)
+                    fallback = coordinate_grid(lines, ws, n, page.horizontal_edges, page.vertical_edges)
                     if fallback:
                         found = [fallback]
                         issue("partial_coordinate_grid", page=n)
