@@ -244,14 +244,50 @@ def coordinate_grid(lines, ws, page_no):
                                   page=page_no, bbox=nb, signEvidence=dict(raw=pt, page=page_no, bbox=pb))
                 except ArithmeticError:
                     pass
+        # Checkbox glyph precedes its associated sign in this layout.
+        check = re.fullmatch(r"(√\s*)?\+\s*(√\s*)?-\s*\$\s*"+NUMBER, nt)
+        if check and bool(check[1]) != bool(check[2]) and ne["value"] is not None:
+            checkbox = "+" if check[1] else "-"
+            ne["checkboxSign"] = checkbox
+            if Decimal(ne["value"]) != 0 and (Decimal(ne["value"]) < 0) != (checkbox == "-"):
+                ne["percentageSignedValue"] = ne["value"]
+                ne.update(value=None, status="contradictory")
         return ne, ve
+
+    labels = ("Sale or Financing", "Date of Sale/Time", "Location",
+              "Leasehold/Fee Simple", "Site", "View", "Design (Style)",
+              "Quality of Construction", "Actual Age", "Condition",
+              "Above Grade", "Room Count", "Gross Living Area",
+              "Basement & Finished", "Rooms Below Grade", "Functional Utility",
+              "Heating/Cooling", "Energy Efficient Items", "Garage/Carport",
+              "Porch/Patio/Deck", "AMENITIES")
+    def individual(i):
+        result = []
+        for line in sorted(candidates, key=lambda l: l["top"]):
+            if not adj["top"] < line["top"] < net["top"]:
+                continue
+            label_words = [w for w in row_words(line) if 25 <= w["x0"] < 110]
+            label_text = clean(" ".join(w["text"] for w in label_words))
+            label = next((l for l in labels if label_text.lower().startswith(l.lower())), None)
+            if not label:
+                continue
+            selected, _ = region(line, i)
+            selected = [w for w in selected if w["x0"] >= signs[i]["x0"]]
+            raw = clean(" ".join(w["text"] for w in selected))
+            box = [min(w["x0"] for w in selected), min(w["top"] for w in selected),
+                   max(w["x1"] for w in selected), max(w["bottom"] for w in selected)] if selected else None
+            result.append(dict(label=label, **evidence(raw, page_no, box, signed=True)))
+        # Do not claim completeness for an unfamiliar or incomplete row layout.
+        if any(sum(e["label"] == l for e in result) != 1 for l in labels if l != "AMENITIES"):
+            return []
+        return result
     comps = []
     for i in range(3):
         ne, ve = totals(i)
         comps.append(dict(number=i+1, numberEvidence=dict(raw=lines[start]["text"], value=i+1,
             status="extracted", page=page_no, bbox=[lines[start][k] for k in ("x0","top","x1","bottom")]),
             fields=dict(salePrice=from_word(amounts[i+1]), grossLivingArea=areas[i+1],
-                        netAdjustment=ne, adjustedValue=ve), adjustments=[]))
+                        netAdjustment=ne, adjustedValue=ve), adjustments=individual(i)))
     return dict(subject=areas[0], comps=comps, partial=True)
 
 
@@ -344,6 +380,8 @@ def parse(path):
         for k, e in fields.items():
             if e["status"] != "extracted":
                 issue(e["status"] + "_value", field=k, comparable=number)
+        if fields["netAdjustment"].get("percentageSignedValue") is not None:
+            issue("net_sign_conflict", comparable=number)
         if any(e["status"] == "ambiguous" for e in comp["adjustments"]):
             issue("ambiguous_adjustment", comparable=number)
         if not comp["adjustments"]:
@@ -352,10 +390,10 @@ def parse(path):
             sale, net, adjusted = (Decimal(fields[k]["value"]) for k in ("salePrice", "netAdjustment", "adjustedValue"))
             if sale + net != adjusted:
                 issue("adjusted_price_discrepancy", comparable=number)
-        if fields["netAdjustment"]["value"] is not None and comp["adjustments"] and all(
+        if (reported_net := fields["netAdjustment"].get("percentageSignedValue", fields["netAdjustment"]["value"])) is not None and comp["adjustments"] and all(
                 e["status"] in ("extracted", "missing") for e in comp["adjustments"]):
             # Blank cells contribute nothing to the sum, but remain missing in evidence.
-            if sum(Decimal(e["value"]) for e in comp["adjustments"] if e["value"] is not None) != Decimal(fields["netAdjustment"]["value"]):
+            if sum(Decimal(e["value"]) for e in comp["adjustments"] if e["value"] is not None) != Decimal(reported_net):
                 issue("net_adjustment_discrepancy", comparable=number)
     if not text_seen:
         out["status"] = "ocr_needed"
