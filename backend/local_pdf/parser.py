@@ -182,7 +182,17 @@ def coordinate_grid(lines, ws, page_no):
     gw = row_words(gla)
     areas = []
     for i, center in enumerate(centers):
-        left = (centers[0] + 85) / 2 if i == 0 else (centers[0]+centers[1])/2 if i == 1 else (ac[i-2]+centers[i])/2
+        # Separate descriptions from the preceding adjustment amount, not
+        # merely its sign header (which sits far to the left of the amount).
+        if i == 0:
+            left = (centers[0] + 85) / 2
+        elif i == 1:
+            left = (centers[0] + centers[1]) / 2
+        else:
+            previous = [w for w in aw if signs[i-2]["x0"] <= w["x0"] < desc[i]["x0"]]
+            if not previous:
+                return None
+            left = (max(w["x1"] for w in previous) + desc[i]["x0"]) / 2
         right = (center + (centers[1] if i == 0 else ac[i-1])) / 2
         # Description may extend to the adjustment header's left edge.
         if i:
