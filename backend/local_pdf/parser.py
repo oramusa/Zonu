@@ -369,7 +369,13 @@ def parse(path):
                     grid_count += 1
                     subject.append(g["subject"])
                     out["comparables"].extend(g["comps"])
-                elif found or re.search(r"comparable\s+(?:sale|no\.)", page_text, re.I):
+                elif found or (
+                    any(re.search(r"\bFEATURE\b", line["text"], re.I)
+                        and COMP.search(line["text"]) for line in lines)
+                    or (COMP.search(page_text)
+                        and re.search(r"\bVALUE ADJUSTMENTS\b", page_text, re.I)
+                        and re.search(r"\b(?:DESCRIPTION|Net Adjustment)\b", page_text, re.I))
+                ):
                     issue("unverified_grid", page=n)
                 if not ws:
                     out["ignoredPages"].append(n)
