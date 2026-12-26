@@ -172,12 +172,23 @@ def coordinate_grid(lines, ws, page_no, edges=()):
     ac = [(w["x0"] + w["x1"]) / 2 for w in signs]
     if not all(centers[i+1] < ac[i] for i in range(3)):
         return None
-    # Sale prices are printed as four currency amounts in reading order.
+    # Currency markers delimit the four printed sale-price slots.
     sw = row_words(sale)
-    amounts = [w for w in sw if re.fullmatch(NUMBER, w["text"])]
-    if len(amounts) != 4 or sum(w["text"] == "$" for w in sw) != 4:
+    starts = [j for j,w in enumerate(sw) if w["text"] == "$"]
+    if len(starts) != 4:
         return None
+    amounts = []
+    for i,j in enumerate(starts):
+        group = sw[j+1:starts[i+1] if i < 3 else len(sw)]
+        if not group and i == 0:
+            amounts.append(None)
+        elif len(group) == 1 and re.fullmatch(NUMBER, group[0]["text"]):
+            amounts.append(group[0])
+        else:
+            return None
     def from_word(w):
+        if w is None:
+            return evidence("", page_no, None)
         return evidence(w["text"], page_no, [w[k] for k in ("x0","top","x1","bottom")])
     gw = row_words(gla)
     areas = []
@@ -227,7 +238,7 @@ def coordinate_grid(lines, ws, page_no, edges=()):
         nt = " ".join(w["text"] for w in nw)
         pt = " ".join(w["text"] for w in pw)
         vt = " ".join(w["text"] for w in vw)
-        nm = re.search(rf"\$\s*({NUMBER})$", nt)
+        nm = re.search(rf"\$\s*([+-]?{NUMBER})$", nt)
         vm = re.search(rf"\$\s*({NUMBER})$", vt)
         pm = re.fullmatch(r"Net Adj\.\s*([+-]?\s*[\d. ]+)\s*%", pt, re.I)
         ne = evidence("", page_no, nb, signed=True)
@@ -237,9 +248,11 @@ def coordinate_grid(lines, ws, page_no, edges=()):
             if pm:
                 try:
                     p = Decimal(pm[1].replace(" ", ""))
-                    magnitude = Decimal(nm[1].replace(",", ""))
+                    magnitude = abs(Decimal(nm[1].replace(",", "")))
                     if p != 0 or magnitude == 0:
                         signed = -magnitude if p < 0 else magnitude
+                        if nm[1].startswith(("-", "+")):
+                            signed = Decimal(nm[1].replace(",", ""))
                         ne = dict(raw=nt, value=format(signed, "f"), status="extracted",
                                   page=page_no, bbox=nb, signEvidence=dict(raw=pt, page=page_no, bbox=pb))
                 except ArithmeticError:
@@ -252,6 +265,8 @@ def coordinate_grid(lines, ws, page_no, edges=()):
             if Decimal(ne["value"]) != 0 and (Decimal(ne["value"]) < 0) != (checkbox == "-"):
                 ne["percentageSignedValue"] = ne["value"]
                 ne.update(value=None, status="contradictory")
+        if nm and nm[1].startswith(("-", "+")):
+            ne = evidence(nm[1], page_no, nb, signed=True)
         gm = re.fullmatch(r"Gross Adj\.\s*([\d. ]+)\s*%\s*\$(?:\s*"+NUMBER+")?", vt, re.I)
         gross = None
         if gm:
@@ -331,6 +346,8 @@ def coordinate_grid(lines, ws, page_no, edges=()):
                 group = pw[a:starts[j+1] if j < 3 else len(pw)]
                 raw = " ".join(w["text"] for w in group)
                 m = re.fullmatch(r"\$\s*([\d,. ]+)\s*sq\.?\s*ft\.?", raw, re.I)
+                if j == 0 and re.fullmatch(r"\$\s*sq\.?\s*ft\.?", raw, re.I):
+                    printed[j] = evidence("", page_no, [min(w["x0"] for w in group), min(w["top"] for w in group), max(w["x1"] for w in group), max(w["bottom"] for w in group)])
                 if m:
                     box = [min(w["x0"] for w in group), min(w["top"] for w in group),
                            max(w["x1"] for w in group), max(w["bottom"] for w in group)]
@@ -372,6 +389,15 @@ def parse(path):
                     raise ValueError("Page exceeds local layout limits")
                 text_seen |= bool(ws)
                 lines = page.extract_text_lines()
+                # Reconstruct only anchored reconciliation rows from nearby words.
+                for line in lines:
+                    if re.match(r"^(?:Indicated Value by Sales Comparison Approach\s*\$|\$\s*,?\s*as of\b)", clean(line["text"]), re.I):
+                        row = sorted((w for w in ws if abs(w["top"]-line["top"]) <= 2), key=lambda w:w["x0"])
+                        if row:
+                            line["text"] = " ".join(w["text"] for w in row)
+                            line["x0"] = min(w["x0"] for w in row)
+                            line["x1"] = max(w["x1"] for w in row)
+                            line["bottom"] = max(w["bottom"] for w in row)
                 page_text = " ".join(w["text"] for w in ws)
                 found = [g for t in page.find_tables() if (g := grid(t, ws, n))] if len(page.edges) <= 3000 else []
                 if not found:
@@ -443,6 +469,8 @@ def parse(path):
     def check_ppsf(fields, **where):
         p = fields.get("pricePerSqFt")
         if p is None:
+            return
+        if where.get("field") == "subject" and fields["salePrice"]["status"] == p["status"] == "missing":
             return
         if any(fields[k]["status"] != "extracted" for k in ("salePrice", "grossLivingArea", "pricePerSqFt")):
             issue("unverified_price_per_sqft", **where)
