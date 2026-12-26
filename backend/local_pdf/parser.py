@@ -1,6 +1,6 @@
 """Offline Form 1004 grid extraction. Never computes an appraisal score."""
 import re
-from decimal import Decimal
+from decimal import Decimal, ROUND_HALF_UP
 from pathlib import Path
 
 import pdfplumber
@@ -252,7 +252,15 @@ def coordinate_grid(lines, ws, page_no):
             if Decimal(ne["value"]) != 0 and (Decimal(ne["value"]) < 0) != (checkbox == "-"):
                 ne["percentageSignedValue"] = ne["value"]
                 ne.update(value=None, status="contradictory")
-        return ne, ve
+        gm = re.fullmatch(r"Gross Adj\.\s*([\d. ]+)\s*%\s*\$(?:\s*"+NUMBER+")?", vt, re.I)
+        gross = None
+        if gm:
+            try:
+                p = Decimal(gm[1].replace(" ", ""))
+                gross = dict(raw=gm[1], value=format(p, "f"), status="extracted", page=page_no, bbox=vb)
+            except ArithmeticError:
+                pass
+        return ne, ve, gross
 
     labels = ("Sale or Financing", "Date of Sale/Time", "Location",
               "Leasehold/Fee Simple", "Site", "View", "Design (Style)",
@@ -284,11 +292,11 @@ def coordinate_grid(lines, ws, page_no):
         return result
     comps = []
     for i in range(3):
-        ne, ve = totals(i)
+        ne, ve, gross = totals(i)
         comps.append(dict(number=i+1, numberEvidence=dict(raw=lines[start]["text"], value=i+1,
             status="extracted", page=page_no, bbox=[lines[start][k] for k in ("x0","top","x1","bottom")]),
             fields=dict(salePrice=from_word(amounts[i+1]), grossLivingArea=areas[i+1],
-                        netAdjustment=ne, adjustedValue=ve), adjustments=individual(i)))
+                        netAdjustment=ne, adjustedValue=ve), adjustments=individual(i), grossAdjustmentPercent=gross))
     return dict(subject=areas[0], comps=comps, partial=True)
 
 
@@ -396,6 +404,16 @@ def parse(path):
             # Blank cells contribute nothing to the sum, but remain missing in evidence.
             if sum(Decimal(e["value"]) for e in comp["adjustments"] if e["value"] is not None) != Decimal(reported_net):
                 issue("net_adjustment_discrepancy", comparable=number)
+        gross = comp.get("grossAdjustmentPercent")
+        if gross and fields["salePrice"]["value"] is not None and comp["adjustments"] and all(
+                e["status"] == "extracted" for e in comp["adjustments"]):
+            total = sum(abs(Decimal(e["value"])) for e in comp["adjustments"])
+            printed = Decimal(gross["value"])
+            calculated = (total / Decimal(fields["salePrice"]["value"]) * 100).quantize(
+                Decimal("0.1"), rounding=ROUND_HALF_UP)
+            if calculated != printed:
+                issue("gross_adjustment_discrepancy", comparable=number,
+                      calculated=str(calculated), printed=str(printed))
     if not text_seen:
         out["status"] = "ocr_needed"
     elif not out["issues"]:
