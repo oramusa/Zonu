@@ -320,14 +320,29 @@ def coordinate_grid(lines, ws, page_no, edges=()):
                for l in labels if l != "AMENITIES"):
             return []
         return result
+    # Require four independently printed currency/unit groups in the PPSF row.
+    ppsf = unique(r"^Sale Price/Gross Liv\. Area\b")
+    printed = [unknown() for _ in range(4)]
+    if ppsf and sale["top"] < ppsf["top"] < adj["top"]:
+        pw = row_words(ppsf)
+        starts = [j for j,w in enumerate(pw) if w["text"] == "$"]
+        if len(starts) == 4:
+            for j, a in enumerate(starts):
+                group = pw[a:starts[j+1] if j < 3 else len(pw)]
+                raw = " ".join(w["text"] for w in group)
+                m = re.fullmatch(r"\$\s*([\d,. ]+)\s*sq\.?\s*ft\.?", raw, re.I)
+                if m:
+                    box = [min(w["x0"] for w in group), min(w["top"] for w in group),
+                           max(w["x1"] for w in group), max(w["bottom"] for w in group)]
+                    printed[j] = dict(evidence(m[1].replace(" ", ""), page_no, box), raw=raw)
     comps = []
     for i in range(3):
         ne, ve, gross = totals(i)
         comps.append(dict(number=i+1, numberEvidence=dict(raw=lines[start]["text"], value=i+1,
             status="extracted", page=page_no, bbox=[lines[start][k] for k in ("x0","top","x1","bottom")]),
             fields=dict(salePrice=from_word(amounts[i+1]), grossLivingArea=areas[i+1],
-                        netAdjustment=ne, adjustedValue=ve), adjustments=individual(i), grossAdjustmentPercent=gross))
-    return dict(subject=areas[0], comps=comps, partial=True)
+                        netAdjustment=ne, adjustedValue=ve, pricePerSqFt=printed[i+1]), adjustments=individual(i), grossAdjustmentPercent=gross))
+    return dict(subject=areas[0], comps=comps, partial=True, subjectSalePrice=from_word(amounts[0]), subjectPricePerSqFt=printed[0])
 
 
 # Explicit labels only; do not substitute the sales comparison indicated value.
@@ -368,6 +383,10 @@ def parse(path):
                     g = found[0]
                     grid_count += 1
                     subject.append(g["subject"])
+                    if "subjectSalePrice" in g:
+                        out.setdefault("subjectPriceEvidence", []).append(dict(
+                            salePrice=g["subjectSalePrice"], grossLivingArea=g["subject"],
+                            pricePerSqFt=g["subjectPricePerSqFt"]))
                     out["comparables"].extend(g["comps"])
                 elif found or (
                     any(re.search(r"\bFEATURE\b", line["text"], re.I)
@@ -421,6 +440,19 @@ def parse(path):
         issue("no_verified_grid")
     if out["ignoredPages"] and text_seen:
         issue("pages_without_text", pages=out["ignoredPages"])
+    def check_ppsf(fields, **where):
+        p = fields.get("pricePerSqFt")
+        if p is None:
+            return
+        if any(fields[k]["status"] != "extracted" for k in ("salePrice", "grossLivingArea", "pricePerSqFt")):
+            issue("unverified_price_per_sqft", **where)
+            return
+        calculated = (Decimal(fields["salePrice"]["value"]) / Decimal(fields["grossLivingArea"]["value"])).quantize(
+            Decimal("0.01"), rounding=ROUND_HALF_UP)
+        if calculated != Decimal(p["value"]):
+            issue("price_per_sqft_discrepancy", calculated=str(calculated), printed=p["value"], **where)
+    for fields in out.get("subjectPriceEvidence", []):
+        check_ppsf(fields, field="subject")
     seen = set()
     for comp in out["comparables"]:
         number = comp["number"]
@@ -428,6 +460,7 @@ def parse(path):
             issue("duplicate_comparable_number", comparable=number)
         seen.add(number)
         fields = comp["fields"]
+        check_ppsf(fields, comparable=number)
         for k, e in fields.items():
             if e["status"] != "extracted":
                 issue(e["status"] + "_value", field=k, comparable=number)
