@@ -11,7 +11,7 @@ from reportlab.lib.utils import ImageReader
 from PIL import Image
 
 from cli import benchmark, measured
-from parser import parse
+from parser import parse, evidence
 
 
 def fixture(path, *, conflict=False, bad_total=False, scan=False, continuation=True, duplicate=False, legacy_value=False, positive=False, bad_net=False):
@@ -138,6 +138,50 @@ class ParserTests(unittest.TestCase):
     def test_legacy_reconciliation_does_not_borrow_indicated_value(self):
         fixture(self.pdf, legacy_value=True)
         self.assertEqual(parse(self.pdf)["appraisedValue"]["value"], "305000")
+
+    def test_indicated_value_is_separate_from_blank_final(self):
+        fixture(self.pdf, continuation=False)
+        # Append a verified grid-page line via a real synthetic PDF fixture.
+        c = Canvas(str(self.pdf), pagesize=(612, 792), invariant=1)
+        c.drawString(30, 700, "Indicated Value by Sales Comparison Approach $500,000")
+        c.drawString(30, 680, "the real property that is the subject of this report is")
+        c.drawString(30, 660, "$ , as of , which is the effective date.")
+        c.save()
+        g = dict(subject=evidence("1850", 1, [30, 30, 60, 40]), comps=[])
+        with patch("parser.coordinate_grid", return_value=g):
+            result = parse(self.pdf)
+        self.assertEqual(result["indicatedSalesComparisonValue"]["value"], "500000")
+        self.assertIsNone(result["appraisedValue"]["value"])
+        self.assertIsNone(result["score"])
+
+    def test_ppsf_and_gross_validation_with_verified_blank(self):
+        fixture(self.pdf, continuation=False)
+        def ev(raw, **kw):
+            return evidence(raw, 1, [30, 30, 60, 40], **kw)
+        comp = dict(number=1, fields=dict(salePrice=ev("300000"),
+            grossLivingArea=ev("1500"), pricePerSqFt=ev("201.00"),
+            netAdjustment=ev("-5000", signed=True), adjustedValue=ev("295000")),
+            adjustments=[ev("-5000", signed=True), ev("", signed=True)],
+            grossAdjustmentPercent=ev("1.0"))
+        g = dict(subject=ev("1850"), comps=[comp])
+        with patch("parser.grid", return_value=g):
+            result = parse(self.pdf)
+        issues = {i["code"]: i for i in result["issues"]}
+        self.assertEqual(issues["price_per_sqft_discrepancy"]["calculated"], "200.00")
+        self.assertEqual(issues["gross_adjustment_discrepancy"]["calculated"], "1.7")
+        self.assertIsNone(comp["adjustments"][1]["value"])
+        comp["adjustments"][1]["bbox"] = None
+        with patch("parser.grid", return_value=g):
+            result = parse(self.pdf)
+        self.assertNotIn("gross_adjustment_discrepancy", {i["code"] for i in result["issues"]})
+
+    def test_narrative_comparable_mentions_do_not_flag_grid(self):
+        c = Canvas(str(self.pdf), pagesize=(612, 792), invariant=1)
+        c.drawString(30, 700, "The comparable sale was reviewed by the appraiser.")
+        c.save()
+        result = parse(self.pdf)
+        self.assertNotIn("unverified_grid", {i["code"] for i in result["issues"]})
+        self.assertIn("no_verified_grid", {i["code"] for i in result["issues"]})
 
     def test_image_only_needs_ocr(self):
         fixture(self.pdf, scan=True)
