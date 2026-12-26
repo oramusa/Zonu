@@ -207,12 +207,51 @@ def coordinate_grid(lines, ws, page_no):
         areas.append(dict(evidence(match[1], page_no, box, area=True), raw=raw))
     def unknown():
         return dict(raw="", value=None, status="ambiguous", page=page_no, bbox=None)
+    # Independently printed totals: use the signed percentage only to
+    # establish direction, never derive a missing currency amount.
+    pct = unique(r"^(?:A\s+)?Adjusted Sale Price\s+Net Adj\.")
+    adjusted = unique(r"^(?:P\s+)?of Comparables\s+Gross Adj\.")
+    def region(line, i):
+        if line is None:
+            return [], None
+        left = (centers[0]+centers[1])/2 if i == 0 else (max(w["x1"] for w in aw if signs[i-1]["x0"] <= w["x0"] < desc[i+1]["x0"])+desc[i+1]["x0"])/2
+        right = (max(w["x1"] for w in aw if signs[i]["x0"] <= w["x0"] < desc[i+2]["x0"])+desc[i+2]["x0"])/2 if i < 2 else 10000
+        selected = [w for w in row_words(line) if left <= (w["x0"]+w["x1"])/2 < right]
+        box = [min(w["x0"] for w in selected), min(w["top"] for w in selected),
+               max(w["x1"] for w in selected), max(w["bottom"] for w in selected)] if selected else None
+        return selected, box
+    def totals(i):
+        nw, nb = region(net, i)
+        pw, pb = region(pct, i)
+        vw, vb = region(adjusted, i)
+        nt = " ".join(w["text"] for w in nw)
+        pt = " ".join(w["text"] for w in pw)
+        vt = " ".join(w["text"] for w in vw)
+        nm = re.search(rf"\$\s*({NUMBER})$", nt)
+        vm = re.search(rf"\$\s*({NUMBER})$", vt)
+        pm = re.fullmatch(r"Net Adj\.\s*([+-]?\s*[\d. ]+)\s*%", pt, re.I)
+        ne = evidence("", page_no, nb, signed=True)
+        ve = evidence(vm[1] if vm else "", page_no, vb)
+        if nm:
+            ne = dict(raw=nt, value=None, status="ambiguous", page=page_no, bbox=nb)
+            if pm:
+                try:
+                    p = Decimal(pm[1].replace(" ", ""))
+                    magnitude = Decimal(nm[1].replace(",", ""))
+                    if p != 0 or magnitude == 0:
+                        signed = -magnitude if p < 0 else magnitude
+                        ne = dict(raw=nt, value=format(signed, "f"), status="extracted",
+                                  page=page_no, bbox=nb, signEvidence=dict(raw=pt, page=page_no, bbox=pb))
+                except ArithmeticError:
+                    pass
+        return ne, ve
     comps = []
     for i in range(3):
+        ne, ve = totals(i)
         comps.append(dict(number=i+1, numberEvidence=dict(raw=lines[start]["text"], value=i+1,
             status="extracted", page=page_no, bbox=[lines[start][k] for k in ("x0","top","x1","bottom")]),
             fields=dict(salePrice=from_word(amounts[i+1]), grossLivingArea=areas[i+1],
-                        netAdjustment=unknown(), adjustedValue=unknown()), adjustments=[]))
+                        netAdjustment=ne, adjustedValue=ve), adjustments=[]))
     return dict(subject=areas[0], comps=comps, partial=True)
 
 
