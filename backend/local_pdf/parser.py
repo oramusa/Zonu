@@ -289,11 +289,33 @@ def coordinate_grid(lines, ws, page_no, edges=()):
             label = clean(" ".join(w["text"] for w in lw))
             if not label:
                 label = "Unlabeled adjustment"
-            right = desc[i+2]["x0"] if i < 2 else 10000
-            selected = sorted(words(ws, (signs[i]["x0"], top, right, bottom)), key=lambda w:w["x0"])
+            # The same border that defines the row also defines the column.
+            spans = [(e["x0"], e["x1"]) for e in edges
+                     if e["x0"] <= x <= e["x1"] and e["x1"]-e["x0"] >= 30
+                     and abs(e["top"]-top)<1]
+            if not spans:
+                return []
+            left, right = min(spans, key=lambda p:p[1]-p[0])
+            box = [left, top, right, bottom]
+            selected = sorted(words(ws, box), key=lambda w:(w["top"],w["x0"]))
             raw = clean(" ".join(w["text"] for w in selected))
-            box = [signs[i]["x0"], top, right if i < 2 else max(e["x1"] for e in edges if e["x0"] <= x <= e["x1"] and abs(e["top"]-top)<1), bottom]
-            result.append(dict(label=label, **evidence(raw, page_no, box, signed=True)))
+            ev = evidence(raw, page_no, box, signed=True)
+            # A merged cell can contain distinct amounts on different baselines.
+            if ev["status"] == "ambiguous" and ("Basement & Finished" in label or "Sale or Financing" in label):
+                groups = []
+                for w in selected:
+                    if not groups or abs(w["top"]-groups[-1][0]["top"]) > 2:
+                        groups.append([])
+                    groups[-1].append(w)
+                parts = [evidence(clean(" ".join(w["text"] for w in sorted(g,key=lambda w:w["x0"]))),
+                                  page_no, [min(w["x0"] for w in g), min(w["top"] for w in g),
+                                            max(w["x1"] for w in g), max(w["bottom"] for w in g)], signed=True)
+                         for g in groups]
+                if len(parts)>1 and all(p["status"]=="extracted" for p in parts):
+                    for p in parts:
+                        result.append(dict(label=label, **p))
+                    continue
+            result.append(dict(label=label, **ev))
         if any(not any(l.lower() in e["label"].lower() for e in result)
                for l in labels if l != "AMENITIES"):
             return []
