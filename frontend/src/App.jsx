@@ -1,3 +1,4 @@
+import LocalPdfReviewPanel from "./LocalPdfReviewPanel";
 import { isLocalPdf, FIELD_GROUPS, FIELD_TOOLTIPS, parseDollar, parseSqft, recFromScore, diffLevel, buildSubjectValues, getAllFields, computeCompScore, scoreColor, sevColor, normalizeFlagSeverity, flagDisplayTitle, flagDisplayMessage, recBadge, computeScore, plainLanguageSummary, plainLanguageIcon } from "./reportHelpers";
 import FieldLabel from "./FieldLabel";
 import { kv, kvTip } from "./reportCells";
@@ -416,6 +417,7 @@ function ResultView(props) {
   return (
     <div>
       <PolicyReviewPanel result={result} />
+      <LocalPdfReviewPanel result={result} />
       <div style={{ background: headlineBg, border: "1px solid " + headlineBorder, borderRadius: 10, padding: "18px 22px", marginBottom: 18, display: "flex", alignItems: "flex-start", gap: 14 }}>
         <div style={{ fontSize: 26, lineHeight: 1 }}>{plainLanguageIcon(result.recommendation)}</div>
         <div style={{ flex: 1 }}>
