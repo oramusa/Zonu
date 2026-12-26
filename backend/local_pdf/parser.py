@@ -143,7 +143,7 @@ def grid(table, page_words, page_no):
     return dict(subject=extract(tagged["grossLivingArea"], subject, page_words, area=True), comps=comps)
 
 
-def coordinate_grid(lines, ws, page_no):
+def coordinate_grid(lines, ws, page_no, edges=()):
     """Conservative partial extraction for a complex three-comparable main grid."""
     headers = [i for i, line in enumerate(lines) if re.fullmatch(
         r"FEATURE\s+SUBJECT\s+COMPARABLE SALE #\s*1\s+COMPARABLE SALE #\s*2\s+COMPARABLE SALE #\s*3",
@@ -270,28 +270,32 @@ def coordinate_grid(lines, ws, page_no):
               "Heating/Cooling", "Energy Efficient Items", "Garage/Carport",
               "Porch/Patio/Deck", "AMENITIES")
     def individual(i):
+        # Use actual horizontal borders spanning the adjustment column.
+        x = ac[i]
+        ys = sorted(e["top"] for e in edges
+                    if e["x0"] <= x <= e["x1"] and e["x1"]-e["x0"] >= 30
+                    and adj["top"] < e["top"] < net["top"])
+        bounds = []
+        for y in ys:
+            if not bounds or y-bounds[-1] > 1.0:
+                bounds.append(y)
+        if len(bounds) < 19 or bounds[0]-adj["top"] > 15 or net["top"]-bounds[-1] > 8:
+            return []
         result = []
-        for line in sorted(candidates, key=lambda l: l["top"]):
-            if not adj["top"] < line["top"] < net["top"]:
-                continue
-            # Require the label to belong to this text line, not an overlapping watermark line.
-            label_words = [w for w in row_words(line) if 25 <= w["x0"] < 110 and abs(w["top"] - line["top"]) <= 3]
-            label_text = clean(" ".join(w["text"] for w in label_words))
-            label = next((l for l in labels if label_text.lower().startswith(l.lower())), None)
+        for top, bottom in zip(bounds, bounds[1:]):
+            if not 7 <= bottom-top <= 26:
+                return []
+            lw = sorted(words(ws, (25, top, 110, bottom)), key=lambda w:(w["top"],w["x0"]))
+            label = clean(" ".join(w["text"] for w in lw))
             if not label:
-                continue
-            selected, _ = region(line, i)
-            # Assign each amount to its own baseline, not the full height of a
-            # multiline description. A neighboring row must never borrow it.
-            baseline = sum(w["top"] for w in label_words) / len(label_words)
-            selected = [w for w in selected if w["x0"] >= signs[i]["x0"]
-                        and abs(w["top"] - baseline) <= 3]
+                label = "Unlabeled adjustment"
+            right = desc[i+2]["x0"] if i < 2 else 10000
+            selected = sorted(words(ws, (signs[i]["x0"], top, right, bottom)), key=lambda w:w["x0"])
             raw = clean(" ".join(w["text"] for w in selected))
-            box = [min(w["x0"] for w in selected), min(w["top"] for w in selected),
-                   max(w["x1"] for w in selected), max(w["bottom"] for w in selected)] if selected else None
+            box = [signs[i]["x0"], top, right if i < 2 else max(e["x1"] for e in edges if e["x0"] <= x <= e["x1"] and abs(e["top"]-top)<1), bottom]
             result.append(dict(label=label, **evidence(raw, page_no, box, signed=True)))
-        # Do not claim completeness for an unfamiliar or incomplete row layout.
-        if any(sum(e["label"] == l for e in result) != 1 for l in labels if l != "AMENITIES"):
+        if any(not any(l.lower() in e["label"].lower() for e in result)
+               for l in labels if l != "AMENITIES"):
             return []
         return result
     comps = []
@@ -334,7 +338,7 @@ def parse(path):
                 page_text = " ".join(w["text"] for w in ws)
                 found = [g for t in page.find_tables() if (g := grid(t, ws, n))] if len(page.edges) <= 3000 else []
                 if not found:
-                    fallback = coordinate_grid(lines, ws, n)
+                    fallback = coordinate_grid(lines, ws, n, page.horizontal_edges)
                     if fallback:
                         found = [fallback]
                         issue("partial_coordinate_grid", page=n)
