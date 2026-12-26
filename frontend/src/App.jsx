@@ -1,4 +1,4 @@
-import { FIELD_GROUPS, FIELD_TOOLTIPS, parseDollar, parseSqft, recFromScore, diffLevel, buildSubjectValues, getAllFields, computeCompScore, scoreColor, sevColor, normalizeFlagSeverity, flagDisplayTitle, flagDisplayMessage, recBadge, computeScore, plainLanguageSummary, plainLanguageIcon } from "./reportHelpers";
+import { isLocalPdf, FIELD_GROUPS, FIELD_TOOLTIPS, parseDollar, parseSqft, recFromScore, diffLevel, buildSubjectValues, getAllFields, computeCompScore, scoreColor, sevColor, normalizeFlagSeverity, flagDisplayTitle, flagDisplayMessage, recBadge, computeScore, plainLanguageSummary, plainLanguageIcon } from "./reportHelpers";
 import FieldLabel from "./FieldLabel";
 import { kv, kvTip } from "./reportCells";
 import React, { useState, useCallback, useEffect } from "react";
@@ -122,6 +122,7 @@ var BR = radius;
 
 export function CompareTable(props) {
   var result = props.result;
+  var localPdf = isLocalPdf(result);
   var printMode = !!props.printMode; // static PDF: always-expanded, no fullscreen, no scroll-clipping
   var comps = (result.salesComparison && result.salesComparison.comps) || [];
   // Real backend scoreDetail (subjectValues/compScores/flags) — see the
@@ -134,7 +135,7 @@ export function CompareTable(props) {
   var gl = (result.siteAndImprovements && result.siteAndImprovements.grossLivingArea) || "";
   var allFields = getAllFields();
 
-  var priceValues = [parseDollar(av)];
+  var priceValues = [localPdf ? 0 : parseDollar(av)];
   comps.forEach(function (c) { priceValues.push(parseDollar(c.salePrice)); });
   var maxP = Math.max.apply(null, priceValues);
 
@@ -153,7 +154,7 @@ export function CompareTable(props) {
   var isFullscreen = printMode ? false : fullscreenState[0];
   var setIsFullscreen = fullscreenState[1];
 
-  var priceRows = [{ label: "Subject", value: parseDollar(av), sub: true }];
+  var priceRows = [{ label: "Subject", value: localPdf ? 0 : parseDollar(av), sub: true }];
   comps.forEach(function (c, i) {
     priceRows.push({ label: "Comp " + (c.compNumber || (i + 1)), value: parseDollar(c.salePrice), sub: false });
   });
@@ -258,7 +259,7 @@ export function CompareTable(props) {
                   <div style={{ fontSize: 10.5, opacity: 0.9 }}>{((result.subject && result.subject.address) || "").split(",")[0]}</div>
                 </th>
                 {comps.map(function (c, i) {
-                  var compResult = compScoresList[i] || computeCompScore(c, sv, allFields);
+                  var compResult = localPdf ? { total: 0, score: null } : (compScoresList[i] || computeCompScore(c, sv, allFields));
                   return (
                     <th key={i} style={{ background: "#1e3a56", color: "#fff", padding: big ? "6px 14px" : "11px 14px", textAlign: "center", minWidth: 110, fontWeight: 600 }}>
                       <div style={{ display: big ? "flex" : "block", alignItems: "center", justifyContent: "center", gap: 8, flexWrap: "wrap" }}>
@@ -299,7 +300,7 @@ export function CompareTable(props) {
                           </td>
                           <td style={{ padding: "9px 14px", textAlign: "center", fontWeight: 700, color: "#0D9488", background: "rgba(13,148,136,0.08)", borderRight: "1px solid #D8DEE7" }}>{s}</td>
                           {comps.map(function (c, ci) {
-                            var v = c[f.key] || "—";
+                            var v = (localPdf && f.key === 'pricePerSqft' ? c.pricePerSqFt : c[f.key]) ?? "—";
                             // Real backend-computed severity for this exact
                             // (comp, field) pair — scoring.js's real
                             // thresholds/weights/ordinal-step logic, not the
@@ -310,7 +311,10 @@ export function CompareTable(props) {
                             // not as "unknown".
                             var compFlags = compScoresList[ci] && compScoresList[ci].flags;
                             var maj, minr;
-                            if (compFlags) {
+                            if (localPdf) {
+                              maj = false;
+                              minr = false;
+                            } else if (compFlags) {
                               var matchedFlag = compFlags.find(function (fl) { return fl.fieldKey === f.key; });
                               maj = !!matchedFlag && matchedFlag.severity === "red";
                               minr = !!matchedFlag && matchedFlag.severity === "yellow";
