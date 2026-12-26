@@ -142,6 +142,70 @@ def grid(table, page_words, page_no):
                           adjustments=adjustments))
     return dict(subject=extract(tagged["grossLivingArea"], subject, page_words, area=True), comps=comps)
 
+
+def coordinate_grid(lines, ws, page_no):
+    """Conservative partial extraction for a complex three-comparable main grid."""
+    headers = [i for i, line in enumerate(lines) if re.fullmatch(
+        r"FEATURE\s+SUBJECT\s+COMPARABLE SALE #\s*1\s+COMPARABLE SALE #\s*2\s+COMPARABLE SALE #\s*3",
+        clean(line["text"]), re.I)]
+    if len(headers) != 1:
+        return None
+    start = headers[0]
+    candidates = lines[start + 1:]
+    def unique(pattern):
+        matches = [line for line in candidates if re.match(pattern, clean(line["text"]), re.I)]
+        return matches[0] if len(matches) == 1 else None
+    adj = unique(r"^VALUE ADJUSTMENTS\b")
+    gla = unique(r"^Gross Living Area\b")
+    sale = unique(r"^Sale Price\s+\$")
+    net = unique(r"^(?:N\s+)?Net Adjustment \(Total\)")
+    if not all((adj, gla, sale, net)) or not sale["top"] < adj["top"] < gla["top"] < net["top"]:
+        return None
+    def row_words(line):
+        return sorted(words(ws, (0, line["top"] - 1, 10000, line["bottom"] + 1)), key=lambda w: w["x0"])
+    aw = row_words(adj)
+    desc = [w for w in aw if w["text"].upper() == "DESCRIPTION"]
+    signs = [w for w in aw if w["text"] == "+(-)"]
+    if len(desc) != 4 or len(signs) != 3:
+        return None
+    centers = [(w["x0"] + w["x1"]) / 2 for w in desc]
+    ac = [(w["x0"] + w["x1"]) / 2 for w in signs]
+    if not all(centers[i+1] < ac[i] for i in range(3)):
+        return None
+    # Sale prices are printed as four currency amounts in reading order.
+    sw = row_words(sale)
+    amounts = [w for w in sw if re.fullmatch(NUMBER, w["text"])]
+    if len(amounts) != 4 or sum(w["text"] == "$" for w in sw) != 4:
+        return None
+    def from_word(w):
+        return evidence(w["text"], page_no, [w[k] for k in ("x0","top","x1","bottom")])
+    gw = row_words(gla)
+    areas = []
+    for i, center in enumerate(centers):
+        left = (centers[0] + 85) / 2 if i == 0 else (centers[0]+centers[1])/2 if i == 1 else (ac[i-2]+centers[i])/2
+        right = (center + (centers[1] if i == 0 else ac[i-1])) / 2
+        # Description may extend to the adjustment header's left edge.
+        if i:
+            right = signs[i-1]["x0"]
+        selected = [w for w in gw if left <= (w["x0"]+w["x1"])/2 < right]
+        raw = clean(" ".join(w["text"] for w in selected))
+        match = re.fullmatch(rf"({NUMBER})\s*sq\.?\s*ft\.?", raw, re.I)
+        if not match or not selected:
+            return None
+        box = [min(w["x0"] for w in selected), min(w["top"] for w in selected),
+               max(w["x1"] for w in selected), max(w["bottom"] for w in selected)]
+        areas.append(dict(evidence(match[1], page_no, box, area=True), raw=raw))
+    def unknown():
+        return dict(raw="", value=None, status="ambiguous", page=page_no, bbox=None)
+    comps = []
+    for i in range(3):
+        comps.append(dict(number=i+1, numberEvidence=dict(raw=lines[start]["text"], value=i+1,
+            status="extracted", page=page_no, bbox=[lines[start][k] for k in ("x0","top","x1","bottom")]),
+            fields=dict(salePrice=from_word(amounts[i+1]), grossLivingArea=areas[i+1],
+                        netAdjustment=unknown(), adjustedValue=unknown()), adjustments=[]))
+    return dict(subject=areas[0], comps=comps, partial=True)
+
+
 # Explicit labels only; do not substitute the sales comparison indicated value.
 SUMMARY = {
     "subject": re.compile(r"^(?:above grade finished area|gross living area)\s*:\s*(.*)$", re.I),
@@ -165,12 +229,17 @@ def parse(path):
         for n, page in enumerate(doc.pages, 1):
             try:
                 ws = page.extract_words()
-                if len(ws) > 12000 or len(page.edges) > 3000:
+                if len(ws) > 12000 or len(page.edges) > 8000:
                     raise ValueError("Page exceeds local layout limits")
                 text_seen |= bool(ws)
                 lines = page.extract_text_lines()
                 page_text = " ".join(w["text"] for w in ws)
-                found = [g for t in page.find_tables() if (g := grid(t, ws, n))]
+                found = [g for t in page.find_tables() if (g := grid(t, ws, n))] if len(page.edges) <= 3000 else []
+                if not found:
+                    fallback = coordinate_grid(lines, ws, n)
+                    if fallback:
+                        found = [fallback]
+                        issue("partial_coordinate_grid", page=n)
                 if len(found) == 1:
                     g = found[0]
                     grid_count += 1
