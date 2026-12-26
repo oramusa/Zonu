@@ -345,7 +345,7 @@ def parse(path):
                comparables=[], issues=[], ignoredPages=[], providerCalls=0)
     if Path(path).stat().st_size > 24 * 1024 * 1024:
         raise ValueError("PDF exceeds local 24 MiB limit")
-    subject, final, grid_count, text_seen = [], [], 0, False
+    subject, final, indicated, grid_count, text_seen = [], [], [], 0, False
     issue = lambda code, **where: out["issues"].append(dict(code=code, **where))
     with pdfplumber.open(path) as doc:
         if len(doc.pages) > 40:
@@ -387,6 +387,10 @@ def parse(path):
                         match = LEGACY_VALUE.fullmatch(current)
                         if match:
                             final.append(evidence(match[1], n, [line[k] for k in ("x0", "top", "x1", "bottom")]))
+                    if len(found) == 1:
+                        m = re.fullmatch(rf"Indicated Value by Sales Comparison Approach\s*\$\s*({NUMBER})", current, re.I)
+                        if m:
+                            indicated.append(evidence(m[1], n, [line[k] for k in ("x0", "top", "x1", "bottom")]))
                     # Do not interpret grid text as an independent summary.
                     for kind, regex in SUMMARY.items():
                         m = regex.fullmatch(clean(line["text"]))
@@ -411,6 +415,8 @@ def parse(path):
 
     out["subjectGla"] = consensus(subject, "subjectGla")
     out["appraisedValue"] = consensus(final, "appraisedValue")
+    out["indicatedSalesComparisonValue"] = (consensus(indicated, "indicatedSalesComparisonValue")
+        if indicated else dict(value=None, status="missing", evidence=[]))
     if not grid_count:
         issue("no_verified_grid")
     if out["ignoredPages"] and text_seen:
