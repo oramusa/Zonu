@@ -143,7 +143,7 @@ def grid(table, page_words, page_no):
     return dict(subject=extract(tagged["grossLivingArea"], subject, page_words, area=True), comps=comps)
 
 
-def coordinate_grid(lines, ws, page_no, edges=(), vertical_edges=()):
+def coordinate_grid(lines, ws, page_no, edges=(), vertical_edges=(), chars=()):
     """Conservative partial extraction for a complex three-comparable main grid."""
     headers = [i for i, line in enumerate(lines) if re.fullmatch(
         r"FEATURE\s+SUBJECT\s+COMPARABLE SALE #\s*1\s+COMPARABLE SALE #\s*2\s+COMPARABLE SALE #\s*3",
@@ -311,7 +311,8 @@ def coordinate_grid(lines, ws, page_no, edges=(), vertical_edges=()):
             if not spans:
                 return []
             left, right = min(spans, key=lambda p:p[1]-p[0])
-            if right-left > 100:
+            wide = right-left > 100
+            if wide:
                 borders = sorted(e["x0"] for e in vertical_edges
                     if e["top"] <= top + 1 and e["bottom"] >= bottom - 1)
                 before = [v for v in borders if v <= x]
@@ -324,6 +325,13 @@ def coordinate_grid(lines, ws, page_no, edges=(), vertical_edges=()):
             box = [left, top, right, bottom]
             selected = sorted(words(ws, box), key=lambda w:(w["top"],w["x0"]))
             raw = clean(" ".join(w["text"] for w in selected))
+            if wide and chars:
+                # Re-tokenize inside the physical cell, not across its border.
+                cell_chars = words(chars, box)
+                if cell_chars:
+                    from pdfplumber.utils import extract_words
+                    selected = sorted(extract_words(cell_chars), key=lambda w:(w["top"],w["x0"]))
+                    raw = clean(" ".join(w["text"] for w in selected))
             ev = evidence(raw, page_no, box, signed=True)
             # A merged cell can contain distinct amounts on different baselines.
             if ev["status"] == "ambiguous" and ("Basement & Finished" in label or "Sale or Financing" in label):
@@ -341,7 +349,7 @@ def coordinate_grid(lines, ws, page_no, edges=(), vertical_edges=()):
                         result.append(dict(label=label, **p))
                     continue
             result.append(dict(label=label, **ev))
-        if any(not any(l.lower() in e["label"].lower() for e in result)
+        if any(not any(l.lower() in e["label"].lower().replace("sales or financing", "sale or financing") for e in result)
                for l in labels if l != "AMENITIES"):
             return []
         return result
@@ -411,7 +419,7 @@ def parse(path):
                 page_text = " ".join(w["text"] for w in ws)
                 found = [g for t in page.find_tables() if (g := grid(t, ws, n))] if len(page.edges) <= 3000 else []
                 if not found:
-                    fallback = coordinate_grid(lines, ws, n, page.horizontal_edges, page.vertical_edges)
+                    fallback = coordinate_grid(lines, ws, n, page.horizontal_edges, page.vertical_edges, page.chars)
                     if fallback:
                         found = [fallback]
                         issue("partial_coordinate_grid", page=n)
