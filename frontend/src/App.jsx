@@ -444,8 +444,8 @@ function ResultView(props) {
         <div style={{ display: "grid", gridTemplateColumns: "repeat(3,1fr)", gap: 14, marginBottom: 22 }}>
           <div style={{ background: "#fff", borderRadius: 8, padding: 22, textAlign: "center", border: "1px solid #D8DEE7" }}>
             <div style={{ fontSize: 11.5, color: "#64748b", marginBottom: 8, fontWeight: 600, letterSpacing: "0.04em" }}>RISK SCORE</div>
-            <div style={{ fontSize: 38, fontWeight: 700, color: scoreColor(result.qualityScore) }}>{result.qualityScore}</div>
-            <div style={{ fontSize: 12, color: "#94a3b8" }}>average across comps · 0 = lowest risk</div>
+            <div style={{ fontSize: 38, fontWeight: 700, color: scoreColor(result.qualityScore) }}>{result.qualityScore == null ? "Not Scored" : result.qualityScore}</div>
+            <div style={{ fontSize: 12, color: "#94a3b8" }}>{result.qualityScore == null ? "Risk assessment pending" : "average across comps · 0 = lowest risk"}</div>
             {sd && sd.compScores && sd.compScores.length > 0 ? (
               <div style={{ fontSize: 11, color: "#94a3b8", marginTop: 8, lineHeight: 1.6, borderTop: "1px solid #EEF2F7", paddingTop: 8, textAlign: "left" }}>
                 {sd.compScores.map(function (cs, i) {
@@ -461,7 +461,7 @@ function ResultView(props) {
           </div>
           <div style={{ background: "#fff", borderRadius: 8, padding: 22, textAlign: "center", border: "1px solid #D8DEE7" }}>
             <div style={{ fontSize: 11.5, color: "#64748b", marginBottom: 8, fontWeight: 600, letterSpacing: "0.04em" }}>RECOMMENDATION</div>
-            <div style={{ background: recBg, color: recFg, display: "inline-block", padding: "7px 16px", borderRadius: BR, fontWeight: 700, fontSize: 14 }}>{recLabel}</div>
+            <div style={{ background: recBg, color: recFg, display: "inline-block", padding: "7px 16px", borderRadius: BR, fontWeight: 700, fontSize: 14 }}>{result.qualityScore == null ? "Review Required" : recLabel}</div>
           </div>
           <div style={{ background: "#fff", borderRadius: 8, padding: 22, textAlign: "center", border: "1px solid #D8DEE7" }}>
             <div style={{ fontSize: 11.5, color: "#64748b", marginBottom: 8, fontWeight: 600, letterSpacing: "0.04em" }}>FLAGS</div>
@@ -471,7 +471,7 @@ function ResultView(props) {
                 if (n === 0) return null;
                 return <div key={s} style={{ background: sevColor(s), color: "#fff", borderRadius: 6, padding: "4px 11px", fontWeight: 700, fontSize: 13 }}>{n} {s}</div>;
               })}
-              {(result.flags || []).length === 0 ? <div style={{ color: "#16a34a", fontWeight: 600 }}>None</div> : null}
+              {(result.flags || []).length === 0 ? <div style={{ color: result.qualityScore == null ? "#64748b" : "#16a34a", fontWeight: 600 }}>{result.qualityScore == null ? "Risk assessment pending" : "None"}</div> : null}
             </div>
           </div>
         </div>
