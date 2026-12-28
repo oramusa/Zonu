@@ -587,6 +587,79 @@ def first_page_fields(page, page_no):
     return result
 
 
+
+def first_page_subject_fields(page, page_no):
+    """Read subject rows anchored to the first-page property address label."""
+    start = page.search("Property Address", regex=False) or []
+    if len(start) != 1:
+        return {}
+    top = start[0]["top"]
+    specs = (
+        ("propertyAddress", "Property Address", "City", 0),
+        ("city", "City", "State", 0),
+        ("state", "State", "Zip Code", 0),
+        ("zipCode", "Zip Code", None, 0),
+        ("county", "County", None, 1),
+        ("legalDescription", "Legal Description", None, 2),
+        ("parcelNumber", "Parcel", "Tax Year", 3),
+        ("realEstateTaxes", "R.E. Taxes", None, 3),
+        ("neighborhoodName", "Neighborhood Name", "Map Reference", 4),
+        ("mapReference", "Map Reference", "Census Tract", 4),
+        ("censusTract", "Census Tract", None, 4),
+    )
+    def matches(label, row):
+        return sorted((m for m in page.search(label, regex=False) or []
+                       if abs(m["top"] - (top + row * 12)) <= 3),
+                      key=lambda m: m["x0"])
+    result = {}
+    for key, label, next_label, row in specs:
+        candidates = matches(label, row)
+        if not candidates:
+            result[key] = dict(raw="", value=None, status="missing", page=page_no, bbox=None)
+            continue
+        m = candidates[0]
+        right = page.width - 20
+        if next_label:
+            neighbors = [v["x0"] for v in matches(next_label, row)
+                         if v["x0"] > m["x1"] and abs(v["top"] - m["top"]) <= 3]
+            if not neighbors:
+                result[key] = dict(raw="", value=None, status="ambiguous", page=page_no, bbox=None)
+                continue
+            right = min(neighbors)
+        chars = sorted((c for c in page.chars
+                        if c["x0"] >= m["x1"] - 0.1 and c["x1"] <= right + 0.01
+                        and abs(c["top"] - m["top"]) <= 3), key=lambda c: c["x0"])
+        raw = ""
+        previous = None
+        for c in chars:
+            if previous and c["x0"] - previous["x1"] > 2:
+                raw += " "
+            raw += c["text"]
+            previous = c
+        raw = raw.strip()
+        box = [min(c["x0"] for c in chars), min(c["top"] for c in chars),
+               max(c["x1"] for c in chars), max(c["bottom"] for c in chars)] if chars else None
+        if key == "realEstateTaxes":
+            result[key] = evidence(raw, page_no, box, signed=True)
+            if result[key]["value"] is not None and Decimal(result[key]["value"]) < 0:
+                result[key].update(value=None, status="ambiguous")
+            continue
+        value = clean(raw)
+        if key == "parcelNumber":
+            value = value.removeprefix("#").strip()
+        valid = bool(value)
+        if key == "zipCode":
+            valid = bool(re.fullmatch(r"\d{5}(?:-\d{4})?", value))
+        elif key == "state":
+            valid = bool(re.fullmatch(r"[A-Z]{2}", value))
+        elif key == "censusTract":
+            valid = bool(re.fullmatch(r"\d{1,6}(?:\.\d{2})?", value))
+        result[key] = dict(raw=raw, value=value if valid else None,
+                           status="extracted" if valid else ("ambiguous" if raw else "missing"),
+                           page=page_no, bbox=[round(v, 3) for v in box] if box else None)
+    return result
+
+
 def parse(path):
     out = dict(status="review_required", score=None, subjectGla=None, appraisedValue=None,
                comparables=[], issues=[], ignoredPages=[], providerCalls=0)
@@ -605,6 +678,7 @@ def parse(path):
                 text_seen |= bool(ws)
                 first = first_page_fields(page, n) if ws else None
                 if first is not None:
+                    first.update(first_page_subject_fields(page, n))
                     out.setdefault("firstPageEvidence", []).append(first)
                 lines = page.extract_text_lines()
                 # Reconstruct only anchored reconciliation rows from nearby words.
