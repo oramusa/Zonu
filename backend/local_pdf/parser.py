@@ -175,13 +175,18 @@ def description_fields(lines, ws, page_no, vertical_edges, chars, centers, ac, a
         return result
     anchor_y = (anchors[0]["top"] + anchors[0]["bottom"]) / 2
     borders = sorted(e["x0"] for e in vertical_edges if e["top"] <= anchor_y <= e["bottom"])
+    tasks = []
     for key, pattern in patterns.items():
         matches = [l for l in lines if adj["top"] < l["top"] < net["top"]
-                   and re.match(pattern, clean(l["text"]), re.I)]
+                   and re.match(r"^(?:[A-Z]\s+){0,3}" + pattern.removeprefix("^"), clean(l["text"]), re.I)]
         if len(matches) != 1:
             continue
-        line = matches[0]
-        y = (line["top"] + line["bottom"]) / 2
+        tasks.append((key, matches[0]))
+    amenities = sorted((l for l in lines if adj["top"] < l["top"] < net["top"]
+                        and re.match(r"^(?:[A-Z]\s+){0,3}AMENITIES\b", clean(l["text"]), re.I)),
+                       key=lambda l: l["top"])
+    tasks.extend((f"amenities{i+1}", l) for i, l in enumerate(amenities))
+    for key, line in tasks:
         for i, center in enumerate(centers):
             lefts = [x for x in borders if x < center]
             rights = [x for x in borders if x > center]
