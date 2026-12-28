@@ -1016,6 +1016,72 @@ def first_page_site_descriptions(page, page_no, fields):
     return result
 
 
+
+def first_page_improvement_materials(page, page_no):
+    anchors = page.search("General Description", regex=False) or []
+    if len(anchors)!=1:
+        return {}
+    top = anchors[0]["top"]
+    result = {}
+    specs = (
+        ("stories","# of Stories",0,170,20,28,None,"number"),
+        ("designStyle","Design (Style)",0,170,55,66,None,"text"),
+        ("basementArea","Basement Area",170,310,32,40,"sq","integer"),
+        ("basementFinishPct","Basement Finish",170,310,44,53,"%","percent"),
+        ("foundationWalls","Foundation Walls",310,465,10,15,None,"text"),
+        ("exteriorWalls","Exterior Walls",310,465,20,28,None,"text"),
+        ("roofSurface","Roof Surface",310,465,32,40,None,"text"),
+        ("guttersDownspouts","Gutters & Downspouts",310,465,44,53,None,"text"),
+        ("windowType","Window Type",310,465,55,66,None,"text"),
+        ("stormSashInsulated","Storm Sash/Insulated",310,465,67,78,None,"text"),
+        ("screens","Screens",310,465,79,90,None,"text"),
+        ("floors","Floors",465,600,10,15,None,"text"),
+        ("interiorWalls","Walls",465,600,20,28,None,"text"),
+        ("trimFinish","Trim/Finish",465,600,32,40,None,"text"),
+        ("bathFloor","Bath Floor",465,600,44,53,None,"text"),
+        ("bathWainscot","Bath Wainscot",465,600,55,66,None,"text"),
+    )
+    for key,label,xmin,xmax,lo,hi,end,kind in specs:
+        rows = [m for m in page.search(label,regex=False) or []
+                if xmin<=m["x0"]<xmax and top+lo<=m["top"]<=top+hi]
+        if len(rows)!=1:
+            continue
+        row=rows[0]
+        right=xmax
+        if end:
+            ends=[m for m in page.search(end,regex=False) or []
+                  if row["x1"]<m["x0"]<xmax and abs(m["top"]-row["top"])<=2]
+            if len(ends)!=1:
+                continue
+            right=ends[0]["x0"]
+        chars=sorted((c for c in page.chars if c["x0"]>=row["x1"]-.1
+                      and c["x1"]<=right+.1 and abs(c["top"]-row["top"])<=3.6
+                      and c["text"].strip()),key=lambda c:c["x0"])
+        raw=""
+        prev=None
+        for c in chars:
+            if prev is not None and c["x0"]-prev>2:
+                raw+=" "
+            raw+=c["text"]
+            prev=c["x1"]
+        raw=clean(raw)
+        value=raw or None
+        status="extracted" if raw else "missing"
+        if raw and kind!="text":
+            if re.fullmatch(r"(?:\d+|\d{1,3}(?:,\d{3})+)(?:\.\d+)?",raw) and (kind=="number" or "." not in raw):
+                value=raw.replace(",","")
+                if kind=="percent" and int(value)>100:
+                    value=None
+            else:
+                value=None
+            if value is None:
+                status="ambiguous"
+        bbox=[min(c["x0"] for c in chars),min(c["top"] for c in chars),
+              max(c["x1"] for c in chars),max(c["bottom"] for c in chars)] if chars else None
+        result[key]=dict(value=value,raw=raw,status=status,page=page_no,bbox=bbox)
+    return result
+
+
 def site_area_checks(out):
     checks = []
     def valid(e):
@@ -1076,6 +1142,7 @@ def parse(path):
                     first.update(first_page_site(page, n))
                     first.update(first_page_site_checkboxes(page, n))
                     first.update(first_page_site_descriptions(page, n, first))
+                    first.update(first_page_improvement_materials(page, n))
                     out.setdefault("firstPageEvidence", []).append(first)
                 lines = page.extract_text_lines()
                 # Reconstruct only anchored reconciliation rows from nearby words.
