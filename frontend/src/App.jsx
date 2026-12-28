@@ -134,6 +134,17 @@ export function CompareTable(props) {
   var compScoresList = scoreDetail.compScores || [];
   var av = (result.salesComparison && result.salesComparison.appraisedValue) || "";
   var gl = (result.siteAndImprovements && result.siteAndImprovements.grossLivingArea) || "";
+  var groups = localPdf ? FIELD_GROUPS.map(function(g) {
+    var fields = g.fields.slice();
+    if (g.group === "Transaction Info") fields.unshift({key:"proximity",label:"Proximity to Subject"});
+    if (g.group === "Location & Site") {
+      fields = fields.filter(f => !["interiorQuality","exteriorQuality","interiorCondition","exteriorCondition","feeSimple"].includes(f.key));
+      var idx = fields.findIndex(f => f.key === "actualAge");
+      fields.splice(idx, 0, {key:"qualityOfConstruction",label:"Quality of Construction"}, {key:"condition",label:"Condition"});
+      fields = fields.map(f => f.key === "leasehold" ? {...f,label:"Leasehold / Fee Simple"} : f);
+    }
+    return {...g, fields};
+  }) : FIELD_GROUPS;
   var allFields = getAllFields();
 
   var priceValues = [localPdf ? 0 : parseDollar(av)];
@@ -228,10 +239,10 @@ export function CompareTable(props) {
         </div>
       ) : null}
 
-      <div style={{ marginTop: 8, display: "flex", gap: 16, flexWrap: "wrap", fontSize: 11.5, color: "#64748b" }}>
+      {localPdf ? <div style={{marginTop:8,fontSize:11.5,color:"#64748b"}}>Source values only — risk highlighting pending verification.</div> : <div style={{ marginTop: 8, display: "flex", gap: 16, flexWrap: "wrap", fontSize: 11.5, color: "#64748b" }}>
         <span style={{ display: "flex", alignItems: "center", gap: 6 }}><span style={{ width: 10, height: 10, borderRadius: 2, background: "#fecaca", display: "inline-block" }}></span> More than 10% difference</span>
         <span style={{ display: "flex", alignItems: "center", gap: 6 }}><span style={{ width: 10, height: 10, borderRadius: 2, background: "#fde68a", display: "inline-block" }}></span> Differs from subject</span>
-      </div>
+      </div>}
     </div>
   );
 
@@ -251,7 +262,7 @@ export function CompareTable(props) {
         </div>
         )}
         <div style={{ overflow: printMode ? "visible" : "auto", maxHeight: printMode ? "none" : (big ? "calc(94vh - 46px)" : "calc(100vh - 180px)"), minHeight: (printMode || big) ? undefined : "500px" }}>
-          <table style={{ width: "100%", borderCollapse: "collapse", fontSize: 12.5, tableLayout: "fixed", minWidth: 600 }}>
+          <table style={{ width: "100%", borderCollapse: "collapse", fontSize: 12.5, tableLayout: "fixed", minWidth: printMode ? 600 : Math.max(600, 170 + (comps.length + 1) * 140) }}>
             <thead style={{ position: "sticky", top: 0, zIndex: 3 }}>
               <tr>
                 <th style={{ background: "#0F1B2E", color: "#fff", padding: big ? "6px 14px" : "11px 14px", textAlign: "left", width: 170, position: "sticky", left: 0, fontWeight: 600, borderRight: "1px solid #2d4361" }}>Field</th>
@@ -284,7 +295,7 @@ export function CompareTable(props) {
               </tr>
             </thead>
             <tbody>
-              {FIELD_GROUPS.map(function (grp) {
+              {groups.map(function (grp) {
                 var group = grp.group;
                 var fields = grp.fields;
                 return (
@@ -293,7 +304,7 @@ export function CompareTable(props) {
                       <td colSpan={2 + comps.length} style={{ background: "#EEF2F7", padding: "6px 14px", fontWeight: 700, fontSize: 10.5, color: "#64748b", textTransform: "uppercase", letterSpacing: "0.06em" }}>{group}</td>
                     </tr>
                     {fields.map(function (f, ri) {
-                      var s = sv[f.key] || "—";
+                      var s = sv[f.key] ?? "—";
                       return (
                         <tr key={f.key} style={{ background: ri % 2 === 0 ? "#fff" : "#fafbfc" }}>
                           <td style={{ padding: "9px 14px", fontWeight: 600, color: "#5b6b80", background: ri % 2 === 0 ? "#EEF2F7" : "#EEF2F7", position: "sticky", left: 0, borderRight: "1px solid #D8DEE7", fontSize: 12, overflow: "visible" }}>
