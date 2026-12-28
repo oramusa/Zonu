@@ -71,12 +71,38 @@ export function evaluateLocalComparableFields(result, overrides = {}) {
   // Unknown issue types also block financial checks. Partial grid alone is
   // expected for coordinate extraction, but does not authorize full scoring.
   const financialReady = Array.isArray(raw?.issues) && raw.issues.length === 0;
+  function reconciledPartialGrid(source, comp) {
+    const rows = source?.adjustments;
+    const net = source?.fields?.netAdjustment;
+    if (!Array.isArray(raw?.issues) || !raw.issues.length ||
+        !raw.issues.every(i => i.code === 'partial_coordinate_grid' && Number.isInteger(i.page)) ||
+        !raw.issues.some(i => i.page === net?.page) ||
+        !Array.isArray(rows) || rows.length < 19 || !matches(net,comp.netAdjustment) ||
+        !matches(source.grossAdjustmentPercent,comp.grossAdjustmentPct) ||
+        !positive(comp.salePrice) || !numeric(comp.grossAdjustmentPct)) return false;
+    const labels = rows.map(r=>String(r.label).toLowerCase()).join('|');
+    if (!['financing','date of sale','location','leasehold','site','view','design','quality','actual age','condition','above grade','room count','gross living area','basement','rooms below grade','functional utility','heating','energy efficient','garage','porch'].every(k=>labels.includes(k))) return false;
+    let sum=0, gross=0, prev=null;
+    for (const r of rows) {
+      const b=r.bbox;
+      if (r.page!==net.page || !Array.isArray(b) || b.length!==4 || !b.every(Number.isFinite) ||
+          b[2]<=b[0] || b[3]<=b[1] || (prev && (Math.abs(b[0]-prev[0])>0.5 ||
+          Math.abs(b[2]-prev[2])>0.5 || Math.abs(b[1]-prev[3])>0.5))) return false;
+      if (r.status==='extracted' && signed(r.value) && matches(r,r.value)) {
+        sum+=Number(r.value); gross+=Math.abs(Number(r.value));
+      } else if (!(r.status==='missing' && r.value===null && r.raw==='')) return false;
+      prev=b;
+    }
+    return Math.abs(prev[3]-net.bbox[1])<=8 && Math.abs(prev[2]-net.bbox[2])<=3 &&
+      Math.abs(sum-Number(comp.netAdjustment))<=5 &&
+      Math.abs(gross/Number(comp.salePrice)*100-Number(comp.grossAdjustmentPct))<=0.05000001;
+  }
   for (const comp of result.salesComparison?.comps || []) {
     const sources = (raw?.comparables || []).filter(e => e.number === comp.compNumber);
     const unique = sources.length === 1 && (result.salesComparison?.comps || []).filter(e=>e.compNumber === comp.compNumber).length === 1;
     const source = unique ? sources[0] : null;
     const c = normalize(verifiedValues(comp,source));
-    if (financialReady && unique && ['salePrice','netAdjustment','adjustedValue'].every(k=>matches(source.fields?.[k],comp[k])) && positive(comp.salePrice) && signed(comp.netAdjustment) &&
+    if (unique && (financialReady || reconciledPartialGrid(source,comp)) && ['salePrice','netAdjustment','adjustedValue'].every(k=>matches(source.fields?.[k],comp[k])) && positive(comp.salePrice) && signed(comp.netAdjustment) &&
         positive(comp.adjustedValue) &&
         Math.abs(Number(comp.salePrice) + Number(comp.netAdjustment) - Number(comp.adjustedValue)) <= 5) {
       c.netAdjustmentPct = String(Number(comp.netAdjustment) / Number(comp.salePrice) * 100);
