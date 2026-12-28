@@ -14,8 +14,23 @@ from cli import benchmark, measured
 from parser import parse, evidence
 
 
-def fixture(path, *, conflict=False, bad_total=False, scan=False, continuation=True, duplicate=False, legacy_value=False, positive=False, bad_net=False):
+def fixture(path, *, conflict=False, bad_total=False, scan=False, continuation=True, duplicate=False, legacy_value=False, positive=False, bad_net=False, first_gla=None):
     c = Canvas(str(path), pagesize=(612, 792), invariant=1)
+    if first_gla is not None:
+        c.setFont("Helvetica", 8)
+        for x, y, value in (
+            (30, 750, "Property Address"), (30, 738, "Borrower"),
+            (30, 600, "Contract Price $"), (135, 600, "Date of Contract"),
+            (30, 300, "Year Built"), (95, 300, "2002"),
+            (30, 210, "Finished area above grade contains:"),
+            (185, 210, "8"), (196, 210, "Rooms"),
+            (260, 210, "4"), (270, 210, "Bedrooms"),
+            (320, 210, "3.1"), (340, 210, "Bath(s)"),
+            (390, 210, first_gla),
+            (420, 210, "Square Feet of Gross Living Area Above Grade"),
+        ):
+            c.drawString(x, y, value)
+        c.showPage()
     if scan:
         c.drawImage(ImageReader(Image.new("RGB", (75, 75), "gray")), 30, 300)
     else:
@@ -145,6 +160,28 @@ class ParserTests(unittest.TestCase):
                 self.assertGreater(e["bbox"][2], e["bbox"][0])
         self.assertIsNone(result["score"])
         self.assertEqual(result["providerCalls"], 0)
+
+    def test_first_page_gla_consensus_with_independent_grid(self):
+        for gla in ("1,850", "2,475"):
+            with self.subTest(gla=gla):
+                fixture(self.pdf, continuation=False, first_gla=gla)
+                result = parse(self.pdf)
+                fields, = result["firstPageEvidence"]
+                self.assertEqual(fields["grossLivingArea"]["value"], gla.replace(",", ""))
+                self.assertEqual(fields["bathrooms"]["value"], "3.1")
+                self.assertEqual(fields["totalRooms"]["value"], "8")
+                self.assertEqual(fields["bedrooms"]["value"], "4")
+                consensus = result["subjectGla"]
+                self.assertEqual({e["page"] for e in consensus["evidence"]}, {1, 2})
+                if gla == "1,850":
+                    self.assertEqual(consensus["value"], "1850")
+                    self.assertEqual(consensus["status"], "extracted")
+                else:
+                    self.assertIsNone(consensus["value"])
+                    self.assertEqual(consensus["status"], "contradictory")
+                    self.assertIn(dict(code="contradictory_values", field="subjectGla"), result["issues"])
+                self.assertIsNone(result["score"])
+                self.assertEqual(result["providerCalls"], 0)
 
     def test_first_page_not_inferred_from_comparable_grid(self):
         fixture(self.pdf)
