@@ -2,9 +2,10 @@ import {test} from 'node:test';
 import assert from 'node:assert/strict';
 import {evaluateLocalComparableFields} from '../src/localPdfRisk.js';
 
+const cell = value => ({value,status:'extracted',page:4,bbox:[10,20,30,40]});
 function fixture() {
   return {
-    extractionAudit:{evidence:{issues:[]}},
+    extractionAudit:{evidence:{issues:[],subjectGla:cell('1000'),subjectDescriptionEvidence:[{actualAge:cell('0'),quality:cell('Q3'),condition:cell('C3')}],comparables:[{number:1,fields:{grossLivingArea:cell('1180'),salePrice:cell('100000'),netAdjustment:cell('-18000'),adjustedValue:cell('82000')},descriptions:{actualAge:cell('10'),quality:cell('Q2'),condition:cell('C3')},grossAdjustmentPercent:cell('18')}]}},
     _scoreDetail:{subjectValues:{grossLivingArea:'1000',actualAge:'0',qualityOfConstruction:'Q3',condition:'C3'}},
     salesComparison:{comps:[{compNumber:1,grossLivingArea:'1180',actualAge:'10',qualityOfConstruction:'Q2',condition:'C3',salePrice:'100000',netAdjustment:'-18000',adjustedValue:'82000',grossAdjustmentPct:'18'}]}
   };
@@ -56,7 +57,27 @@ test('missing fields remain unevaluated, not clean',()=>{
 test('dynamic comparable count and identifiers are preserved',()=>{
   const input=fixture();
   input.salesComparison.comps=Array.from({length:6},(_,i)=>({...input.salesComparison.comps[0],compNumber:i+1}));
+  input.extractionAudit.evidence.comparables=Array.from({length:6},(_,i)=>({...input.extractionAudit.evidence.comparables[0],number:i+1}));
   const r=evaluateLocalComparableFields(input);
   assert.deepEqual(r.compScores.map(c=>c.compNumber),[1,2,3,4,5,6]);
   assert.ok(r.compScores.every(c=>c.score===null));
+});
+
+test('missing or mismatched provenance prevents field flags',()=>{
+  const input=fixture();
+  input.extractionAudit.evidence.comparables[0].fields.grossLivingArea.value='1190';
+  input.extractionAudit.evidence.comparables[0].descriptions.actualAge.bbox=null;
+  const r=evaluateLocalComparableFields(input);
+  assert.ok(r.compScores[0].unevaluatedFields.includes('grossLivingArea'));
+  assert.ok(r.compScores[0].unevaluatedFields.includes('actualAge'));
+});
+test('duplicate comparable source prevents evaluation',()=>{
+  const input=fixture();
+  input.extractionAudit.evidence.comparables.push(input.extractionAudit.evidence.comparables[0]);
+  assert.equal(evaluateLocalComparableFields(input).compScores[0].total,0);
+});
+test('conflicting subject evidence prevents ordinal evaluation',()=>{
+  const input=fixture();
+  input.extractionAudit.evidence.subjectDescriptionEvidence.push({quality:cell('Q4')});
+  assert.equal(flag(evaluateLocalComparableFields(input),'interiorQuality'),undefined);
 });
