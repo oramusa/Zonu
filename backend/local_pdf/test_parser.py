@@ -183,6 +183,41 @@ class ParserTests(unittest.TestCase):
                 self.assertIsNone(result["score"])
                 self.assertEqual(result["providerCalls"], 0)
 
+
+    def test_cross_page_checks_preserve_sources_and_skip_missing(self):
+        from parser import cross_page_checks
+
+        def cell(value, page, status="extracted"):
+            return dict(value=value, raw=value or "", status=status,
+                        page=page, bbox=[10, 20, 40, 30])
+
+        first = {k: cell(v, 1) for k, v in (
+            ("propertyAddress", "14 SAMPLE ST"), ("city", "LAKEWOOD"),
+            ("state", "NJ"), ("zipCode", "08701"),
+            ("totalRooms", "8"), ("bedrooms", "4"), ("bathrooms", "3.1"),
+            ("contractPrice", "495000"))}
+        grid = {k: cell(v, 2) for k, v in (
+            ("address", "14 Sample St Lakewood, NJ 08701"),
+            ("totalRooms", "7"), ("bedrooms", "4"), ("bathrooms", "2.1"))}
+        out = dict(firstPageEvidence=[first], subjectDescriptionEvidence=[grid],
+                   subjectPriceEvidence=[dict(salePrice=cell("495000", 2))], issues=[])
+        checks = cross_page_checks(out)
+        self.assertEqual({c["field"]: c["status"] for c in checks},
+                         dict(propertyAddress="match", totalRooms="different",
+                              bedrooms="match", bathrooms="different", contractPrice="match"))
+        self.assertEqual({e["field"] for e in out["issues"]}, {"totalRooms", "bathrooms"})
+        self.assertEqual(checks[0]["firstPage"]["components"], [
+            first[k] for k in ("propertyAddress", "city", "state", "zipCode")])
+        grid["address"] = cell("14 SAMPLE ST LAKEWOOD NJ 08071", 2)
+        out["subjectPriceEvidence"] = [dict(salePrice=cell(None, 2, "missing"))]
+        out["issues"] = []
+        checks = cross_page_checks(out)
+        self.assertEqual(len(checks), 4)
+        self.assertEqual(checks[0]["status"], "different")
+        self.assertEqual(checks[0]["grid"]["page"], 2)
+        self.assertEqual(checks[0]["firstPage"]["page"], 1)
+        self.assertEqual(first["zipCode"]["value"], "08701")
+
     def test_first_page_not_inferred_from_comparable_grid(self):
         fixture(self.pdf)
         self.assertNotIn("firstPageEvidence", parse(self.pdf))
