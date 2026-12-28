@@ -196,12 +196,16 @@ def description_fields(lines, ws, page_no, vertical_edges, chars, centers, ac, a
 
 def coordinate_grid(lines, ws, page_no, edges=(), vertical_edges=(), chars=()):
     """Conservative partial extraction for a complex three-comparable main grid."""
-    headers = [i for i, line in enumerate(lines) if re.fullmatch(
-        r"FEATURE\s+SUBJECT\s+COMPARABLE SALE #\s*1\s+COMPARABLE SALE #\s*2\s+COMPARABLE SALE #\s*3",
-        clean(line["text"]), re.I)]
+    header_pattern = re.compile(
+        r"FEATURE\s+SUBJECT\s+COMPARABLE SALE #\s*(\d{1,3})\s+COMPARABLE SALE #\s*(\d{1,3})\s+COMPARABLE SALE #\s*(\d{1,3})", re.I)
+    headers = [(i, m) for i, line in enumerate(lines)
+               if (m := header_pattern.fullmatch(clean(line["text"])))]
     if len(headers) != 1:
         return None
-    start = headers[0]
+    start, match = headers[0]
+    numbers = [int(n) for n in match.groups()]
+    if numbers[0] < 1 or numbers != list(range(numbers[0], numbers[0]+3)):
+        return None
     candidates = lines[start + 1:]
     def unique(pattern):
         matches = [line for line in candidates if re.match(pattern, clean(line["text"]), re.I)]
@@ -425,7 +429,7 @@ def coordinate_grid(lines, ws, page_no, edges=(), vertical_edges=(), chars=()):
     comps = []
     for i in range(3):
         ne, ve, gross = totals(i)
-        comps.append(dict(number=i+1, numberEvidence=dict(raw=lines[start]["text"], value=i+1,
+        comps.append(dict(number=numbers[i], numberEvidence=dict(raw=lines[start]["text"], value=numbers[i],
             status="extracted", page=page_no, bbox=[lines[start][k] for k in ("x0","top","x1","bottom")]),
             fields=dict(salePrice=from_word(amounts[i+1]), grossLivingArea=areas[i+1],
                         netAdjustment=ne, adjustedValue=ve, pricePerSqFt=printed[i+1]), descriptions=descriptions[i+1], adjustments=individual(i), grossAdjustmentPercent=gross))
