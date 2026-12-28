@@ -4,6 +4,7 @@ import { mkdtemp, writeFile, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { evaluateLocalComparableFields } from './localPdfRisk.js';
 const run = promisify(execFile);
 const cli = fileURLToPath(new URL('../local_pdf/cli.py', import.meta.url));
 export async function extractLocalPdf(base64Pdf) {
@@ -55,7 +56,7 @@ export async function extractLocalPdf(base64Pdf) {
       }
     }
     const sv = {...descriptions(subjectEvidence), grossLivingArea: value(raw.subjectGla)};
-    return {
+    const result = {
       subject: { propertyAddress: sv.address, address: sv.address, propertyRights: sv.leasehold }, marketConditions: {}, appraiser: {},
       siteAndImprovements: { grossLivingArea: sv.grossLivingArea, lotSize: sv.site, quality: sv.qualityOfConstruction, condition: sv.condition, roomCountTotal: sv.roomCountTotal, bedrooms: sv.aboveGradeBedrooms, bathrooms: sv.aboveGradeBaths, basement: sv.basementFinished, roomsBelowGrade: sv.roomsBelowGrade, functionalUtility: sv.functionalUtility, heatingCooling: sv.heatingCooling, energyEfficientItems: sv.energyEfficientItems, garage: sv.garageCarport, porchPatioDeck: sv.porchPatioDeck, otherFeatures: sv.otherFeatures },
       salesComparison: { appraisedValue: value(raw.appraisedValue), comps: raw.comparables.map(c => ({
@@ -72,5 +73,8 @@ export async function extractLocalPdf(base64Pdf) {
       extractionAudit: { method: 'local-pdfplumber', providerCalls: 0, status: raw.status, evidence: raw },
       _scoreDetail: { score: null, recommendation: 'review', flags: [], subjectValues: sv, compScores: [] }
     };
+    result._scoreDetail = evaluateLocalComparableFields(result);
+    result.flags = result._scoreDetail.flags;
+    return result;
   } finally { await rm(dir, { recursive: true, force: true }); }
 }
