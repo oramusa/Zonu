@@ -45,18 +45,37 @@ export function evaluateLocalComparableFields(result, overrides = {}) {
     if (rating(v.condition, 'C')) out.interiorCondition = out.exteriorCondition = v.condition;
     return out;
   }
-  const sv = normalize(subject);
+  // Require matching extracted evidence with a physical source location.
+  const matches = (e,v) => v != null && e?.status === 'extracted' &&
+    String(e.value) === String(v) && Number.isInteger(e.page) && e.page > 0 &&
+    Array.isArray(e.bbox) && e.bbox.length === 4 && e.bbox.every(Number.isFinite) &&
+    e.bbox[2] > e.bbox[0] && e.bbox[3] > e.bbox[1];
+  const descriptions = {site:'site',actualAge:'actualAge',qualityOfConstruction:'quality',condition:'condition'};
+  function verifiedValues(v, evidence, subjectMode = false) {
+    const out = {};
+    if (matches(subjectMode ? raw?.subjectGla : evidence?.fields?.grossLivingArea,v.grossLivingArea))
+      out.grossLivingArea = v.grossLivingArea;
+    for (const [key,source] of Object.entries(descriptions)) {
+      const cells = subjectMode ? (raw?.subjectDescriptionEvidence || []).map(d=>d[source]).filter(e=>e != null) : [evidence?.descriptions?.[source]];
+      if (cells.length && cells.every(e=>matches(e,v[key]))) out[key] = v[key];
+    }
+    return out;
+  }
+  const sv = normalize(verifiedValues(subject,null,true));
   const compScores = [];
   // Unknown issue types also block financial checks. Partial grid alone is
   // expected for coordinate extraction, but does not authorize full scoring.
   const financialReady = Array.isArray(raw?.issues) && raw.issues.length === 0;
   for (const comp of result.salesComparison?.comps || []) {
-    const c = normalize(comp);
-    if (financialReady && positive(comp.salePrice) && signed(comp.netAdjustment) &&
+    const sources = (raw?.comparables || []).filter(e => e.number === comp.compNumber);
+    const unique = sources.length === 1 && (result.salesComparison?.comps || []).filter(e=>e.compNumber === comp.compNumber).length === 1;
+    const source = unique ? sources[0] : null;
+    const c = normalize(verifiedValues(comp,source));
+    if (financialReady && unique && ['salePrice','netAdjustment','adjustedValue'].every(k=>matches(source.fields?.[k],comp[k])) && positive(comp.salePrice) && signed(comp.netAdjustment) &&
         positive(comp.adjustedValue) &&
         Math.abs(Number(comp.salePrice) + Number(comp.netAdjustment) - Number(comp.adjustedValue)) <= 5) {
       c.netAdjustmentPct = String(Number(comp.netAdjustment) / Number(comp.salePrice) * 100);
-      if (numeric(comp.grossAdjustmentPct)) c.grossAdjustmentPct = String(comp.grossAdjustmentPct);
+      if (matches(source.grossAdjustmentPercent,comp.grossAdjustmentPct) && numeric(comp.grossAdjustmentPct)) c.grossAdjustmentPct = String(comp.grossAdjustmentPct);
     }
     const checked = selected.filter(f => c[f.key] != null &&
       (f.key === 'netAdjustmentPct' || f.key === 'grossAdjustmentPct' || sv[f.key] != null));
