@@ -912,6 +912,66 @@ def first_page_site(page, page_no):
 
 
 
+
+def first_page_site_checkboxes(page, page_no):
+    anchors = page.search("Dimensions", regex=False) or []
+    if len(anchors) != 1:
+        return {}
+    top = anchors[0]["top"]
+    result = {}
+    specs = (
+        ("Zoning Compliance", 20, 28, (("zoningCompliance", ("Legal", "Legal Nonconforming", "No Zoning", "Illegal")),)),
+        ("Is the highest and best use", 31, 40, (("highestAndBestUse", ("Yes", "No")),)),
+        ("Electricity", 65, 79, (("electricity", ("Public", "Other")), ("water", ("Public", "Other")), ("streetOwnership", ("Public", "Private")))),
+        ("Gas", 76, 92, (("gas", ("Public", "Other")), ("sanitarySewer", ("Public", "Other")), ("alleyOwnership", ("Public", "Private")))),
+        ("FEMA Special Flood Hazard Area", 89, 103, (("femaSpecialFloodHazardArea", ("Yes", "No")),)),
+        ("Are the utilities and off-site improvements", 100, 116, (("typicalUtilities", ("Yes", "No")),)),
+        ("Are there any adverse site conditions", 111, 130, (("adverseSiteConditions", ("Yes", "No")),)),
+    )
+    for label, low, high, groups in specs:
+        rows = [m for m in page.search(label, regex=False) or []
+                if top+low <= m["top"] <= top+high]
+        if len(rows) != 1:
+            continue
+        row = rows[0]
+        rects = sorted((r for r in page.rects if not r.get("fill")
+                        and 5 <= r["width"] <= 12 and 5 <= r["height"] <= 12
+                        and abs(r["top"]-row["top"]) <= 2
+                        and r["x0"] > row["x1"]), key=lambda r:r["x0"])
+        expected = sum(len(options) for _, options in groups)
+        if len(rects) != expected:
+            for key, _ in groups:
+                result[key] = dict(value=None, raw="", status="ambiguous", page=page_no, bbox=None, options=[])
+            continue
+        offset = 0
+        for key, options in groups:
+            boxes = []
+            for option, r in zip(options, rects[offset:offset+len(options)]):
+                box = [r[k] for k in ("x0","top","x1","bottom")]
+                marks = [c for c in page.chars if c["text"] in ("√","✓","✔","X","x","☒")
+                         and r["x0"] <= (c["x0"]+c["x1"])/2 <= r["x1"]
+                         and r["top"]-1 <= (c["top"]+c["bottom"])/2 <= r["bottom"]+1.5]
+                directions = set()
+                for line in page.lines:
+                    if line["width"] <= 4 or line["height"] <= 4 or not all(abs(line[k]-r[k]) <= .8 for k in ("x0","top","x1","bottom")):
+                        continue
+                    pts = line.get("pts", [])
+                    if len(pts)==2:
+                        dx, dy = pts[1][0]-pts[0][0], pts[1][1]-pts[0][1]
+                        if dx and dy:
+                            directions.add(dx*dy>0)
+                mark = "".join(c["text"] for c in marks) or ("graphical_x" if len(directions)==2 else "")
+                boxes.append(dict(option=option,bbox=box,selected=bool(mark),mark=mark))
+            offset += len(options)
+            chosen = [b for b in boxes if b["selected"]]
+            valid = len(chosen)==1
+            result[key] = dict(value=chosen[0]["option"] if valid else None,
+                               raw=chosen[0]["mark"] if valid else "",
+                               status="extracted" if valid else ("ambiguous" if chosen else "missing"),
+                               page=page_no,bbox=chosen[0]["bbox"] if valid else None,options=boxes)
+    return result
+
+
 def site_area_checks(out):
     checks = []
     def valid(e):
@@ -970,6 +1030,7 @@ def parse(path):
                     first.update(first_page_neighborhood(page, n))
                     first.update(first_page_neighborhood_numbers(page, n))
                     first.update(first_page_site(page, n))
+                    first.update(first_page_site_checkboxes(page, n))
                     out.setdefault("firstPageEvidence", []).append(first)
                 lines = page.extract_text_lines()
                 # Reconstruct only anchored reconciliation rows from nearby words.
