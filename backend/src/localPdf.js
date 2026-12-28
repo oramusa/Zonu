@@ -22,6 +22,13 @@ export async function extractLocalPdf(base64Pdf) {
     const raw = JSON.parse(output.stdout);
     if (raw.score !== null || raw.providerCalls !== 0 || !Array.isArray(raw.comparables) || !Array.isArray(raw.issues)) throw new Error('Invalid local extraction result.');
     const value = e => e?.status === 'extracted' ? e.value : null;
+    const netPercent = c => {
+      const sale = value(c.fields.salePrice);
+      const net = value(c.fields.netAdjustment);
+      if (sale == null || net == null || !Number.isFinite(Number(sale)) ||
+          !Number.isFinite(Number(net)) || Number(sale) <= 0) return null;
+      return (Number(net) / Number(sale) * 100).toFixed(1);
+    };
     const descriptions = d => {
       const v = k => value(d?.[k]);
       return {
@@ -55,6 +62,8 @@ export async function extractLocalPdf(base64Pdf) {
         compNumber: c.number, page: c.numberEvidence?.page,
         ...descriptions(c.descriptions),
         grossAdjustmentPct: value(c.grossAdjustmentPercent),
+        netAdjustmentPct: netPercent(c),
+        netAdjustmentPctSource: 'calculated from extracted sale price and net adjustment',
         ...Object.fromEntries(Object.entries(c.fields).map(([k,e]) => [k,value(e)]))
       })) },
       narrativeTexts: {}, flags: [], qualityScore: null,
