@@ -35,3 +35,28 @@ test('local Form 1004 preserves unscored status and source evidence', async () =
     assert.equal(computeScore({ salesComparison: { comps: [] } }).score, 0);
   } finally { await server.close(); }
 });
+
+test('CompareTable renders only verified preliminary flags by comparable identity', async () => {
+  const server = await createServer({ server: { middlewareMode: true, hmr: false }, appType: 'custom', optimizeDeps: { noDiscovery: true, include: [] } });
+  try {
+    const { CompareTable } = await server.ssrLoadModule('/src/App.jsx');
+    const result = {
+      extractionAudit: { method: 'local-pdfplumber' },
+      salesComparison: { comps: [{compNumber: 4, qualityOfConstruction:'Q2', condition:'C2', grossLivingArea:'1300'}, {compNumber: 7, qualityOfConstruction:'Q4', condition:'C4'}] },
+      _scoreDetail: { score:null, preliminary:true, subjectValues:{qualityOfConstruction:'Q3',condition:'C3'}, compScores:[
+        {compNumber:7,total:1,evaluatedFields:['interiorQuality'],red:1,flags:[{fieldKey:'interiorQuality',severity:'red',preliminary:true}]},
+        {compNumber:4,total:1,evaluatedFields:['interiorQuality'],yellow:1,flags:[{fieldKey:'interiorQuality',severity:'yellow',preliminary:true},{fieldKey:'interiorCondition',severity:'red',preliminary:true}]}
+      ]}
+    };
+    const render = () => renderToStaticMarkup(React.createElement(CompareTable,{result,printMode:true}));
+    const html = render();
+    assert.match(html, /Comp #4/);
+    assert.match(html, /Comp #7/);
+    assert.match(html, /background:#fffbeb[^>]*>Q2<\/td>/);
+    assert.match(html, /background:#fef2f2[^>]*>Q4<\/td>/);
+    assert.match(html, /background:transparent[^>]*>C2<\/td>/);
+    assert.doesNotMatch(html, />risk score<\/div>/);
+    result._scoreDetail.preliminary = false;
+    assert.doesNotMatch(render(), /background:#(?:fffbeb|fef2f2)/);
+  } finally { await server.close(); }
+});
