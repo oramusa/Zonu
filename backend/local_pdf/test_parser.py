@@ -260,6 +260,50 @@ class ParserTests(unittest.TestCase):
                     self.assertIsNone(e["bbox"])
 
 
+
+    def test_site_checkboxes_and_descriptions(self):
+        import pdfplumber
+        from parser import first_page_site_checkboxes, first_page_site_descriptions
+        for mode in ("text", "vector", "multiple", "empty"):
+            with self.subTest(mode=mode):
+                c = Canvas(str(self.pdf), pagesize=(612,792), invariant=1)
+                c.setFont("Helvetica",8)
+                c.drawString(30,700,"Dimensions")
+                for y, labels in (
+                    (627, ((30,"Electricity"),(210,"Water"),(410,"Street"),(440,"Asphalt"))),
+                    (615, ((30,"Gas"),(210,"Sanitary Sewer"),(325,"SEPTIC"),(410,"Alley"),(440,"None"))),
+                ):
+                    for x, label in labels:
+                        c.drawString(x,y,label)
+                    for i,x in enumerate((78,108,280,310,538,570)):
+                        c.rect(x,y-1,8,8)
+                        selected = i in ((0,2,4) if y==627 else (0,3))
+                        if mode=="multiple" and i==1:
+                            selected=True
+                        if selected and mode=="text":
+                            c.drawString(x+1,y,"X")
+                        elif selected and mode in ("vector","multiple"):
+                            c.line(x,y-1,x+8,y+7)
+                            c.line(x,y+7,x+8,y-1)
+                c.save()
+                with pdfplumber.open(self.pdf) as pdf:
+                    page=pdf.pages[0]
+                    fields=first_page_site_checkboxes(page,1)
+                    descriptions=first_page_site_descriptions(page,1,fields)
+                self.assertEqual(fields["electricity"]["status"],
+                                 {"text":"extracted","vector":"extracted","multiple":"ambiguous","empty":"missing"}[mode])
+                self.assertEqual(fields["alleyOwnership"]["status"],"missing")
+                self.assertIsNone(fields["alleyOwnership"]["value"])
+                if mode in ("text","vector"):
+                    self.assertEqual(fields["sanitarySewer"]["value"],"Other")
+                    self.assertEqual(fields["streetOwnership"]["value"],"Public")
+                    self.assertEqual(fields["electricity"]["page"],1)
+                    self.assertIsNotNone(fields["electricity"]["bbox"])
+                for key,value in (("streetType","Asphalt"),("alleyType","None"),("sanitarySewerDescription","SEPTIC")):
+                    self.assertEqual(descriptions[key]["value"],value)
+                    self.assertEqual(descriptions[key]["status"],"extracted")
+                    self.assertIsNotNone(descriptions[key]["bbox"])
+
     def test_neighborhood_numbers_and_consistency(self):
         import pdfplumber
         from parser import first_page_neighborhood_numbers, neighborhood_number_checks
