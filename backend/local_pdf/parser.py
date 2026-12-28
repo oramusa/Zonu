@@ -696,6 +696,40 @@ def first_page_above_grade(page, page_no):
     return result
 
 
+
+def cross_page_checks(out):
+    """Compare available independent evidence without resolving discrepancies."""
+    checks = []
+    def verified(e):
+        return isinstance(e, dict) and e.get("status") == "extracted" and e.get("value") is not None and e.get("bbox") is not None
+    def compare(field, first, grid, normalize=lambda v: v):
+        if not verified(first) or not verified(grid) or first["page"] == grid["page"]:
+            return
+        status = "match" if normalize(first["value"]) == normalize(grid["value"]) else "different"
+        checks.append(dict(field=field, status=status, firstPage=first, grid=grid))
+        if status == "different":
+            out["issues"].append(dict(code="cross_page_discrepancy", field=field,
+                                      pages=[first["page"], grid["page"]]))
+    def address_key(v):
+        return clean(re.sub(r"[,]", " ", v.upper()))
+    for first in out.get("firstPageEvidence", []):
+        parts = [first.get(k) for k in ("propertyAddress", "city", "state", "zipCode")]
+        address = None
+        if all(verified(e) for e in parts):
+            address = dict(value=" ".join(e["value"] for e in parts), raw=" ".join(e["raw"] for e in parts),
+                           status="extracted", page=parts[0]["page"],
+                           bbox=[min(e["bbox"][0] for e in parts), min(e["bbox"][1] for e in parts),
+                                 max(e["bbox"][2] for e in parts), max(e["bbox"][3] for e in parts)],
+                           components=parts)
+        for grid in out.get("subjectDescriptionEvidence", []):
+            compare("propertyAddress", address, grid.get("address"), address_key)
+            for key in ("totalRooms", "bedrooms", "bathrooms"):
+                compare(key, first.get(key), grid.get(key), Decimal)
+        for grid in out.get("subjectPriceEvidence", []):
+            compare("contractPrice", first.get("contractPrice"), grid.get("salePrice"), Decimal)
+    return checks
+
+
 def parse(path):
     out = dict(status="review_required", score=None, subjectGla=None, appraisedValue=None,
                comparables=[], issues=[], ignoredPages=[], providerCalls=0)
@@ -855,6 +889,7 @@ def parse(path):
             if calculated != printed:
                 issue("gross_adjustment_discrepancy", comparable=number,
                       calculated=str(calculated), printed=str(printed))
+    out["crossPageChecks"] = cross_page_checks(out)
     if not text_seen:
         out["status"] = "ocr_needed"
     elif not out["issues"]:
