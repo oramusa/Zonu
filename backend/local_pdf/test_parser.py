@@ -310,6 +310,39 @@ class ParserTests(unittest.TestCase):
                 self.assertEqual(fields["housingPriceHigh"]["page"], 1)
                 self.assertIsNotNone(fields["housingPriceHigh"]["bbox"])
 
+
+    def test_site_area_checks_preserve_independent_evidence(self):
+        from parser import site_area_checks
+        def cell(value, page=1, status="extracted"):
+            return dict(value=value, raw=value or "", status=status,
+                        page=page, bbox=[10, 20, 40, 30])
+        for area, grid, dims, shape, expected in (
+            ("117612.0", "3886", "38.86 X 100", "RECTANGLE", ["different", "different"]),
+            ("5052", "5052", "11 ACRES", "RECTANGULAR", ["match", "different"]),
+            ("6219", "6219", "60x103.65", "Rectangular", ["match", "match"]),
+            ("6219", "6219", "60x103.65", "Irregular", ["match"]),
+            ("6219", "6219.5", "unknown", "Rectangular", ["match"]),
+            ("6219", "6220", "unknown", "Rectangular", ["different"]),
+        ):
+            with self.subTest(area=area, grid=grid, dims=dims, shape=shape):
+                first = dict(siteArea=cell(area), siteDimensions=cell(dims),
+                             siteShape=cell(shape))
+                source = cell(grid, 2)
+                out = dict(firstPageEvidence=[first],
+                           subjectDescriptionEvidence=[dict(site=source)])
+                checks = site_area_checks(out)
+                self.assertEqual([c["status"] for c in checks], expected)
+                self.assertEqual(checks[0]["reportedEvidence"], first["siteArea"])
+                self.assertEqual(checks[0]["comparisonEvidence"], source)
+                if len(checks) == 2 and "x" in dims.lower():
+                    self.assertIn("assumed", checks[1]["assumption"])
+                first["siteArea"] = cell(None, status="missing")
+                self.assertEqual(site_area_checks(out), [])
+                first["siteArea"] = cell(area)
+                first["siteDimensions"] = cell(None, status="missing")
+                source["page"] = 1
+                self.assertEqual(site_area_checks(out), [])
+
     def test_first_page_not_inferred_from_comparable_grid(self):
         fixture(self.pdf)
         self.assertNotIn("firstPageEvidence", parse(self.pdf))
