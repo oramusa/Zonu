@@ -259,6 +259,57 @@ class ParserTests(unittest.TestCase):
                 else:
                     self.assertIsNone(e["bbox"])
 
+
+    def test_neighborhood_numbers_and_consistency(self):
+        import pdfplumber
+        from parser import first_page_neighborhood_numbers, neighborhood_number_checks
+        for other, predominant, expected in (
+            ("---", "700", "incomplete"),
+            ("0", "700", "match"),
+            ("5", "1100", "different"),
+            ("101", "700", "incomplete"),
+        ):
+            with self.subTest(other=other, predominant=predominant):
+                c = Canvas(str(self.pdf), pagesize=(612, 792), invariant=1)
+                c.setFont("Helvetica", 8)
+                c.drawString(60, 700, "Neighborhood Characteristics")
+                c.drawString(515, 700, "Present Land Use")
+                c.drawString(434, 688, "PRICE")
+                c.drawString(480, 688, "AGE")
+                c.drawString(434, 676, "(000)")
+                for i, (label, price, age) in enumerate((
+                    ("Low", "500", "0"), ("High", "1,000", "120"),
+                    ("Pred.", predominant, "20"),
+                )):
+                    y = 664 - i*12
+                    c.drawString(434, y, price)
+                    c.drawString(459, y, label)
+                    c.drawString(480, y, age)
+                for i, (label, value) in enumerate(zip(
+                    ("One-Unit", "2-4 Unit", "Multi-Family", "Commercial", "Other"),
+                    ("75", "5", "5", "15", other),
+                )):
+                    y = 688 - i*12
+                    c.drawString(509, y, label)
+                    c.drawString(570, y, value + "%")
+                c.save()
+                with pdfplumber.open(self.pdf) as pdf:
+                    fields = first_page_neighborhood_numbers(pdf.pages[0], 1)
+                self.assertEqual(len(fields), 11)
+                self.assertEqual(fields["housingPriceHigh"]["value"], "1000000")
+                self.assertEqual(fields["housingAgeLow"]["value"], "0")
+                self.assertEqual(fields["landUseOther"]["status"],
+                                 "missing" if other == "---" else "ambiguous" if other == "101" else "extracted")
+                self.assertEqual(fields["landUseOther"]["value"],
+                                 None if other in ("---", "101") else other)
+                checks = {e["field"]: e for e in neighborhood_number_checks(fields)}
+                self.assertEqual(checks["landUseTotal"]["status"], expected)
+                self.assertEqual(checks["housingPrice"]["status"],
+                                 "different" if predominant == "1100" else "match")
+                self.assertEqual(checks["housingAge"]["status"], "match")
+                self.assertEqual(fields["housingPriceHigh"]["page"], 1)
+                self.assertIsNotNone(fields["housingPriceHigh"]["bbox"])
+
     def test_first_page_not_inferred_from_comparable_grid(self):
         fixture(self.pdf)
         self.assertNotIn("firstPageEvidence", parse(self.pdf))
