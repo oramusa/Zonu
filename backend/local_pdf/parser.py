@@ -911,6 +911,42 @@ def first_page_site(page, page_no):
     return result
 
 
+
+def site_area_checks(out):
+    checks = []
+    def valid(e):
+        return isinstance(e,dict) and e.get("status")=="extracted" and e.get("value") is not None and e.get("bbox") is not None
+    def compare(kind, area, source, calculated, assumption=None):
+        reported = Decimal(area["value"])
+        # Allow rounding to the nearest whole square foot.
+        status = "match" if abs(reported-calculated)<=Decimal("0.5") else "different"
+        checks.append(dict(field=kind,status=status,reportedSqft=str(reported),
+                           comparedSqft=str(calculated),reportedEvidence=area,
+                           comparisonEvidence=source,assumption=assumption))
+    for first in out.get("firstPageEvidence",[]):
+        area = first.get("siteArea")
+        if not valid(area):
+            continue
+        for grid in out.get("subjectDescriptionEvidence",[]):
+            site = grid.get("site")
+            if valid(site) and site["page"]!=area["page"]:
+                compare("siteAreaCrossPage",area,site,Decimal(site["value"]))
+        dims = first.get("siteDimensions")
+        shape = first.get("siteShape")
+        if not valid(dims):
+            continue
+        raw = dims["value"].strip()
+        m = re.fullmatch(r"(\d+(?:\.\d+)?)\s*(?:ac|acres?)",raw,re.I)
+        if m:
+            compare("siteAreaDimensions",area,dims,Decimal(m[1])*43560)
+        elif valid(shape) and shape["value"].strip().lower() in ("rectangle","rectangular"):
+            m = re.fullmatch(r"(\d+(?:\.\d+)?)\s*[x×]\s*(\d+(?:\.\d+)?)",raw,re.I)
+            if m:
+                compare("siteAreaDimensions",area,dims,Decimal(m[1])*Decimal(m[2]),
+                        "Rectangular dimensions assumed to be in feet; verify units.")
+    return checks
+
+
 def parse(path):
     out = dict(status="review_required", score=None, subjectGla=None, appraisedValue=None,
                comparables=[], issues=[], ignoredPages=[], providerCalls=0)
@@ -1074,6 +1110,7 @@ def parse(path):
                 issue("gross_adjustment_discrepancy", comparable=number,
                       calculated=str(calculated), printed=str(printed))
     out["neighborhoodChecks"] = [c for first in out.get("firstPageEvidence", []) for c in neighborhood_number_checks(first)]
+    out["siteAreaChecks"] = site_area_checks(out)
     out["crossPageChecks"] = cross_page_checks(out)
     if not text_seen:
         out["status"] = "ocr_needed"
