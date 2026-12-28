@@ -246,6 +246,18 @@ export function CompareTable(props) {
     </div>
   );
 
+  function displayValue(v, key) {
+    if (!localPdf || v == null || v === "—" || !/^-?\d+(?:\.\d+)?$/.test(String(v))) return v;
+    var n = Number(v);
+    if (!Number.isFinite(n)) return v;
+    if (["salePrice","adjustedValue","netAdjustment","pricePerSqft"].includes(key)) {
+      return n.toLocaleString("en-US", {style:"currency",currency:"USD",minimumFractionDigits:key === "pricePerSqft" ? 2 : 0,maximumFractionDigits:2});
+    }
+    if (["netAdjustmentPct","grossAdjustmentPct"].includes(key)) return n.toFixed(1) + "%";
+    if (["site","grossLivingArea"].includes(key)) return n.toLocaleString("en-US") + " sq ft";
+    return v;
+  }
+
   function renderCompareBox(big) {
     return (
       <div style={{ border: "1px solid #D8DEE7", borderRadius: 8, overflow: printMode ? "visible" : "hidden" }}>
@@ -268,7 +280,7 @@ export function CompareTable(props) {
                 <th style={{ background: "#0F1B2E", color: "#fff", padding: big ? "6px 14px" : "11px 14px", textAlign: "left", width: 170, position: "sticky", left: 0, fontWeight: 600, borderRight: "1px solid #2d4361" }}>Field</th>
                 <th style={{ background: "#0D9488", color: "#fff", padding: big ? "6px 14px" : "11px 14px", textAlign: "center", minWidth: 110 }}>
                   <div style={{ fontWeight: 700 }}>Subject</div>
-                  <div style={{ fontSize: 10.5, opacity: 0.9 }}>{((result.subject && result.subject.address) || "").split(",")[0]}</div>
+                  <div style={{ fontSize: 10.5, opacity: 0.9 }}>{localPdf ? (result.subject?.address || "") : ((result.subject && result.subject.address) || "").split(",")[0]}</div>
                 </th>
                 {comps.map(function (c, i) {
                   var compResult = localPdf ? { total: 0, score: null } : (compScoresList[i] || computeCompScore(c, sv, allFields));
@@ -276,8 +288,8 @@ export function CompareTable(props) {
                     <th key={i} style={{ background: "#1e3a56", color: "#fff", padding: big ? "6px 14px" : "11px 14px", textAlign: "center", minWidth: 110, fontWeight: 600 }}>
                       <div style={{ display: big ? "flex" : "block", alignItems: "center", justifyContent: "center", gap: 8, flexWrap: "wrap" }}>
                         <div style={{ fontWeight: 700 }}>Comp #{c.compNumber || (i + 1)}</div>
-                        <div style={{ fontSize: 10.5, opacity: 0.75 }}>{(c.address || "").split(",")[0]}</div>
-                        {c.page && !big ? <div style={{ fontSize: 9.5, opacity: 0.55, marginTop: 2 }}>{c.page}</div> : null}
+                        <div style={{ fontSize: 10.5, opacity: 0.75 }}>{localPdf ? (c.address || "") : (c.address || "").split(",")[0]}</div>
+                        {c.page && !big ? <div style={{ fontSize: 9.5, opacity: 0.55, marginTop: 2 }}>{localPdf ? "Page " + c.page : c.page}</div> : null}
                         {compResult.total > 0 ? (
                           <div style={{ marginTop: big ? 0 : 6, display: "flex", flexDirection: big ? "row" : "column", alignItems: "center", gap: big ? 6 : 3 }}>
                             <div style={{ fontSize: big ? 12 : 15, fontWeight: 800, color: scoreColor(compResult.score) }}>{compResult.score}</div>
@@ -310,7 +322,7 @@ export function CompareTable(props) {
                           <td style={{ padding: "9px 14px", fontWeight: 600, color: "#5b6b80", background: ri % 2 === 0 ? "#EEF2F7" : "#EEF2F7", position: "sticky", left: 0, borderRight: "1px solid #D8DEE7", fontSize: 12, overflow: "visible" }}>
                             <FieldLabel label={f.label} tooltip={FIELD_TOOLTIPS[f.key]} />
                           </td>
-                          <td style={{ padding: "9px 14px", textAlign: "center", fontWeight: 700, color: "#0D9488", background: "rgba(13,148,136,0.08)", borderRight: "1px solid #D8DEE7" }}>{s}</td>
+                          <td style={{ padding: "9px 14px", textAlign: "center", fontWeight: 700, color: "#0D9488", background: "rgba(13,148,136,0.08)", borderRight: "1px solid #D8DEE7" }}>{displayValue(s, f.key)}</td>
                           {comps.map(function (c, ci) {
                             var v = (localPdf && f.key === 'pricePerSqft' ? c.pricePerSqFt : c[f.key]) ?? "—";
                             // Real backend-computed severity for this exact
@@ -353,7 +365,7 @@ export function CompareTable(props) {
                                 overflow: "hidden",
                                 textOverflow: "ellipsis",
                                 whiteSpace: "nowrap"
-                              }}>{v}</td>
+                              }}>{displayValue(v, f.key)}</td>
                             );
                           })}
                         </tr>
