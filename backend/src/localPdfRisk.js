@@ -1,8 +1,31 @@
-import { computeCompScore, FIELD_GROUPS } from './scoring.js';
+import { validateRiskThresholds } from './localRiskProfile.js';
+import { computeCompScore, FIELD_GROUPS, diffLevelCompat, buildFieldExplanation } from './scoring.js';
 
 // Preliminary local Form 1004 checks only. Never issue an overall or comp score
 // until source completeness and narrative coverage have been validated.
-export function evaluateLocalComparableFields(result) {
+export function evaluateLocalComparableFields(result, overrides = {}) {
+  const thresholds = validateRiskThresholds(overrides);
+  const profileKey = key => /Quality$/.test(key) ? 'quality' : /Condition$/.test(key) ? 'condition' : key;
+  function measure(c, s, key) {
+    if (key.endsWith('AdjustmentPct')) return Math.abs(Number(c));
+    if (key === 'actualAge') return Math.abs(Number(c) - Number(s));
+    if (['quality','condition'].includes(profileKey(key))) return Math.abs(Number(c.slice(1)) - Number(s.slice(1)));
+    return Math.abs(Number(c) - Number(s)) / Number(s) * 100;
+  }
+  const options = {
+    evaluateField(c,s,key) {
+      const t = thresholds[profileKey(key)];
+      if (!t) return diffLevelCompat(c,s,key);
+      const n = measure(c,s,key);
+      return n >= t.major ? 'major' : n >= t.minor ? 'minor' : 'none';
+    },
+    explainField(key,label,s,c,level) {
+      const t = thresholds[profileKey(key)];
+      if (!t) return buildFieldExplanation(key,label,s,c,level);
+      const unit = key === 'actualAge' ? ' years' : ['quality','condition'].includes(profileKey(key)) ? ' rating steps' : '%';
+      return label + ': ' + Number(measure(c,s,key).toFixed(4)) + unit + '; internal review thresholds: yellow ' + t.minor + unit + ', red ' + t.major + unit + '.';
+    }
+  };
   const raw = result.extractionAudit?.evidence;
   const subject = result._scoreDetail?.subjectValues || {};
   const fields = FIELD_GROUPS.flatMap(g => g.fields);
@@ -37,12 +60,10 @@ export function evaluateLocalComparableFields(result) {
     }
     const checked = selected.filter(f => c[f.key] != null &&
       (f.key === 'netAdjustmentPct' || f.key === 'grossAdjustmentPct' || sv[f.key] != null));
-    const evaluated = computeCompScore(c, sv, checked);
+    const evaluated = computeCompScore(c, sv, checked, options);
     const flags = evaluated.flags.map(f => ({
       ...f, comp: comp.compNumber, compAddress: comp.address,
-      explanation: f.fieldKey.endsWith('AdjustmentPct')
-        ? f.field + ': ' + f.compValue + '%; exceeds or meets an internal CompCheck review threshold.'
-        : f.explanation,
+      explanation: f.explanation,
       preliminary: true
     }));
     compScores.push({compNumber: comp.compNumber, score: null, flags,
@@ -51,5 +72,6 @@ export function evaluateLocalComparableFields(result) {
       unevaluatedFields: fields.filter(f => !checked.some(k => k.key === f.key)).map(f => f.key)});
   }
   return {score: null, recommendation: 'review', subjectValues: subject,
-    compScores, flags: compScores.flatMap(c => c.flags), preliminary: true};
+    compScores, flags: compScores.flatMap(c => c.flags), preliminary: true,
+    riskProfile: {version: 1, thresholds}};
 }
