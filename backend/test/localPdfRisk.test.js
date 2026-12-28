@@ -81,3 +81,20 @@ test('conflicting subject evidence prevents ordinal evaluation',()=>{
   input.extractionAudit.evidence.subjectDescriptionEvidence.push({quality:cell('Q4')});
   assert.equal(flag(evaluateLocalComparableFields(input),'interiorQuality'),undefined);
 });
+
+test('nested subject GLA consensus requires matching physical evidence',()=>{
+  const input=fixture();
+  input.extractionAudit.evidence.subjectGla={value:'1000',status:'extracted',evidence:[cell('1000')]};
+  assert.equal(flag(evaluateLocalComparableFields(input),'grossLivingArea').severity,'yellow');
+  input.extractionAudit.evidence.subjectGla.evidence.push(cell('1001'));
+  assert.ok(evaluateLocalComparableFields(input).compScores[0].unevaluatedFields.includes('grossLivingArea'));
+  input.extractionAudit.evidence.subjectGla.evidence=[];
+  assert.ok(evaluateLocalComparableFields(input).compScores[0].unevaluatedFields.includes('grossLivingArea'));
+});
+test('legacy ratings produce one finding per rating with combined weights',()=>{
+  const r=evaluateLocalComparableFields(fixture());
+  const q=r.flags.filter(f=>/Quality/.test(f.field));
+  assert.equal(q.length,1);
+  assert.equal(q[0].field,'Quality of Construction');
+  assert.equal(q[0].points,6);
+});
