@@ -143,6 +143,50 @@ def grid(table, page_words, page_no):
     return dict(subject=extract(tagged["grossLivingArea"], subject, page_words, area=True), comps=comps)
 
 
+def description_fields(lines, ws, page_no, vertical_edges, chars, centers, ac, adj, net):
+    """Read descriptions only from independently bounded physical cells."""
+    from pdfplumber.utils import extract_words
+    patterns = {
+        "site": r"^Site(?:\\s|$)", "quality": r"^Quality of Construction\\b",
+        "actualAge": r"^Actual Age\\b", "condition": r"^Condition\\b",
+        "roomCount": r"^Room Count\\b",
+    }
+    result = [{} for _ in centers]
+    for key, pattern in patterns.items():
+        matches = [l for l in lines if adj["top"] < l["top"] < net["top"]
+                   and re.match(pattern, clean(l["text"]), re.I)]
+        if len(matches) != 1:
+            continue
+        line = matches[0]
+        y = (line["top"] + line["bottom"]) / 2
+        borders = sorted(e["x0"] for e in vertical_edges if e["top"] <= y <= e["bottom"])
+        for i, center in enumerate(centers):
+            lefts = [x for x in borders if x < center]
+            rights = [x for x in borders if x > center]
+            if not lefts or not rights:
+                continue
+            left, right = max(lefts), min(rights)
+            if not 40 <= right-left <= 100 or any(left < x < right for x in ac):
+                continue
+            box = [left, line["top"]-2, right, line["bottom"]+2]
+            selected = extract_words(words(chars, box)) if chars else words(ws, box)
+            raw = clean(" ".join(w["text"] for w in sorted(selected, key=lambda w:w["x0"])))
+            def store(k, value):
+                result[i][k] = dict(raw=raw, value=value, status="extracted" if value is not None else ("missing" if not raw else "ambiguous"), page=page_no, bbox=box)
+            if key == "roomCount":
+                m = re.fullmatch(r"(\\d+)\\s+(\\d+)\\s+(\\d+(?:\\.\\s*\\d+)?)", raw)
+                for j, k in enumerate(("totalRooms", "bedrooms", "bathrooms"), 1):
+                    store(k, m[j].replace(" ", "") if m else None)
+            elif key == "site":
+                m = re.fullmatch(r"([\\d,]+)\\s*(?:sf|sq\\.?\\s*ft\\.?)", raw, re.I)
+                store("site", str(int(m[1].replace(",", ""))) if m else None)
+            elif key == "actualAge":
+                store(key, str(int(raw)) if re.fullmatch(r"\\d{1,3}", raw) else None)
+            else:
+                store(key, raw.upper() if re.fullmatch(("Q" if key == "quality" else "C") + "[1-6]", raw, re.I) else None)
+    return result
+
+
 def coordinate_grid(lines, ws, page_no, edges=(), vertical_edges=(), chars=()):
     """Conservative partial extraction for a complex three-comparable main grid."""
     headers = [i for i, line in enumerate(lines) if re.fullmatch(
@@ -370,14 +414,15 @@ def coordinate_grid(lines, ws, page_no, edges=(), vertical_edges=(), chars=()):
                     box = [min(w["x0"] for w in group), min(w["top"] for w in group),
                            max(w["x1"] for w in group), max(w["bottom"] for w in group)]
                     printed[j] = dict(evidence(m[1].replace(" ", ""), page_no, box), raw=raw)
+    descriptions = description_fields(lines, ws, page_no, vertical_edges, chars, centers, ac, adj, net)
     comps = []
     for i in range(3):
         ne, ve, gross = totals(i)
         comps.append(dict(number=i+1, numberEvidence=dict(raw=lines[start]["text"], value=i+1,
             status="extracted", page=page_no, bbox=[lines[start][k] for k in ("x0","top","x1","bottom")]),
             fields=dict(salePrice=from_word(amounts[i+1]), grossLivingArea=areas[i+1],
-                        netAdjustment=ne, adjustedValue=ve, pricePerSqFt=printed[i+1]), adjustments=individual(i), grossAdjustmentPercent=gross))
-    return dict(subject=areas[0], comps=comps, partial=True, subjectSalePrice=from_word(amounts[0]), subjectPricePerSqFt=printed[0])
+                        netAdjustment=ne, adjustedValue=ve, pricePerSqFt=printed[i+1]), descriptions=descriptions[i+1], adjustments=individual(i), grossAdjustmentPercent=gross))
+    return dict(subject=areas[0], subjectDescriptions=descriptions[0], comps=comps, partial=True, subjectSalePrice=from_word(amounts[0]), subjectPricePerSqFt=printed[0])
 
 
 # Explicit labels only; do not substitute the sales comparison indicated value.
@@ -431,6 +476,8 @@ def parse(path):
                         out.setdefault("subjectPriceEvidence", []).append(dict(
                             salePrice=g["subjectSalePrice"], grossLivingArea=g["subject"],
                             pricePerSqFt=g["subjectPricePerSqFt"]))
+                    if "subjectDescriptions" in g:
+                        out.setdefault("subjectDescriptionEvidence", []).append(g["subjectDescriptions"])
                     out["comparables"].extend(g["comps"])
                 elif found or (
                     any(re.search(r"\bFEATURE\b", line["text"], re.I)
