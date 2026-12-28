@@ -972,6 +972,50 @@ def first_page_site_checkboxes(page, page_no):
     return result
 
 
+
+def first_page_site_descriptions(page, page_no, fields):
+    anchors = page.search("Dimensions", regex=False) or []
+    if len(anchors)!=1:
+        return {}
+    top = anchors[0]["top"]
+    result = {}
+    for key,label,low,high,ownership in (
+        ("streetType","Street",65,79,"streetOwnership"),
+        ("alleyType","Alley",76,92,"alleyOwnership"),
+        ("sanitarySewerDescription","Sanitary Sewer",76,92,"sanitarySewer"),
+    ):
+        rows = [m for m in page.search(label,regex=False) or []
+                if top+low <= m["top"] <= top+high]
+        options = fields.get(ownership,{}).get("options",[])
+        if len(rows)!=1 or len(options)!=2:
+            continue
+        row = rows[0]
+        left = row["x1"]
+        right = options[0]["bbox"][0]
+        if key=="sanitarySewerDescription":
+            left = options[1]["bbox"][2]
+            streets = page.search("Alley",regex=False) or []
+            ends = [m for m in streets if abs(m["top"]-row["top"])<=2 and m["x0"]>left]
+            if len(ends)!=1:
+                continue
+            right = ends[0]["x0"]
+        chars = sorted((c for c in page.chars if c["x0"]>=left-.1
+                        and c["x1"]<=right+.1 and abs(c["top"]-row["top"])<=3.5
+                        and c["text"].strip()),key=lambda c:c["x0"])
+        raw = ""
+        prev = None
+        for c in chars:
+            if prev is not None and c["x0"]-prev>2:
+                raw += " "
+            raw += c["text"]
+            prev = c["x1"]
+        raw = clean(raw)
+        box = [min(c["x0"] for c in chars),min(c["top"] for c in chars),
+               max(c["x1"] for c in chars),max(c["bottom"] for c in chars)] if chars else None
+        result[key] = dict(raw=raw,value=raw or None,status="extracted" if raw else "missing",page=page_no,bbox=box)
+    return result
+
+
 def site_area_checks(out):
     checks = []
     def valid(e):
@@ -1031,6 +1075,7 @@ def parse(path):
                     first.update(first_page_neighborhood_numbers(page, n))
                     first.update(first_page_site(page, n))
                     first.update(first_page_site_checkboxes(page, n))
+                    first.update(first_page_site_descriptions(page, n, first))
                     out.setdefault("firstPageEvidence", []).append(first)
                 lines = page.extract_text_lines()
                 # Reconstruct only anchored reconciliation rows from nearby words.
