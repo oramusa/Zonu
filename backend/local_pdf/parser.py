@@ -150,6 +150,21 @@ def description_fields(lines, ws, page_no, vertical_edges, chars, centers, ac, a
         "site": r"^Site(?:\s|$)", "quality": r"^Quality of Construction\b",
         "actualAge": r"^Actual Age\b", "condition": r"^Condition\b",
         "roomCount": r"^Room Count\b",
+        "location": r"^Location\b",
+        "leasehold": r"^Leasehold/Fee Simple\b",
+        "view": r"^View\b",
+        "design": r"^Design\s*\(Style\)",
+        "saleDate": r"^Date of Sale/Time\b",
+        "financing": r"^Sales? or Financing\b",
+        "concessions": r"^Concessions\b",
+        "basement": r"^Basement & Finished\b",
+        "roomsBelowGrade": r"^Rooms Below Grade\b",
+        "functionalUtility": r"^Functional Utility\b",
+        "heatingCooling": r"^Heating/Cooling\b",
+        "energyEfficientItems": r"^Energy Efficient Items\b",
+        "garageCarport": r"^Garage/Carport\b",
+        "porchPatioDeck": r"^Porch/Patio/Deck\b",
+        "poolSpa": r"^Pool/Spa\b",
     }
     result = [{} for _ in centers]
     # Use the quality row to establish full description widths; room rows
@@ -189,8 +204,10 @@ def description_fields(lines, ws, page_no, vertical_edges, chars, centers, ac, a
                 store("site", str(int(m[1].replace(",", ""))) if m else None)
             elif key == "actualAge":
                 store(key, str(int(raw)) if re.fullmatch(r"\d{1,3}", raw) else None)
-            else:
+            elif key in ("quality", "condition"):
                 store(key, raw.upper() if re.fullmatch(("Q" if key == "quality" else "C") + "[1-6]", raw, re.I) else None)
+            else:
+                store(key, raw or None)
     return result
 
 
