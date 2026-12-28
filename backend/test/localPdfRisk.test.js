@@ -98,3 +98,44 @@ test('legacy ratings produce one finding per rating with combined weights',()=>{
   assert.equal(q[0].field,'Quality of Construction');
   assert.equal(q[0].points,6);
 });
+
+function partialFixture() {
+  const input=fixture();
+  const raw=input.extractionAudit.evidence;
+  raw.issues=[{code:'partial_coordinate_grid',page:4}];
+  const c=raw.comparables[0];
+  const labels=['Financing','Date of Sale','Location','Leasehold','Site','View','Design','Quality','Actual Age','Condition','Above Grade','Room Count','Gross Living Area','Basement','Rooms Below Grade','Functional Utility','Heating','Energy Efficient','Garage','Porch'];
+  c.adjustments=labels.map((label,i)=>({label,page:4,bbox:[20,100+i*10,30,110+i*10],raw:i===0?'-18000':'',value:i===0?'-18000':null,status:i===0?'extracted':'missing'}));
+  c.fields.netAdjustment.bbox=[10,302,30,312];
+  return input;
+}
+test('reconciled partial grid permits preliminary financial checks',()=>{
+  const r=evaluateLocalComparableFields(partialFixture());
+  assert.equal(flag(r,'netAdjustmentPct').severity,'red');
+  assert.ok(r.compScores[0].evaluatedFields.includes('grossAdjustmentPct'));
+  assert.equal(r.score,null);
+});
+test('partial grid rejects missing cells, gaps, ambiguous amounts and incorrect totals',()=>{
+  for(const mutate of [
+    c=>c.adjustments.splice(3,1),
+    c=>c.adjustments[2].bbox[1]+=2,
+    c=>c.adjustments[1].status='ambiguous',
+    c=>c.adjustments[0].value='-17000',
+    c=>c.adjustments[1].raw='unreadable'
+  ]){
+    const input=partialFixture();
+    mutate(input.extractionAudit.evidence.comparables[0]);
+    assert.ok(evaluateLocalComparableFields(input).compScores[0].unevaluatedFields.includes('netAdjustmentPct'));
+  }
+});
+test('additional extraction issue blocks reconciled partial grid',()=>{
+  const input=partialFixture();
+  input.extractionAudit.evidence.issues.push({code:'net_sign_conflict',comparable:1});
+  assert.ok(evaluateLocalComparableFields(input).compScores[0].unevaluatedFields.includes('netAdjustmentPct'));
+});
+test('partial grid rejects inconsistent printed gross percentage',()=>{
+  const input=partialFixture();
+  input.salesComparison.comps[0].grossAdjustmentPct='19';
+  input.extractionAudit.evidence.comparables[0].grossAdjustmentPercent.value='19';
+  assert.ok(evaluateLocalComparableFields(input).compScores[0].unevaluatedFields.includes('grossAdjustmentPct'));
+});
