@@ -33,7 +33,7 @@ historyRouter.get('/history', asyncHandler(async (req, res) => {
 
 historyRouter.get('/history/shared', asyncHandler(async (req, res) => {
   const search = req.query.search || null;
-  const rows = await listReceivedShares(req.user.email, { search });
+  const rows = await listReceivedShares(req.user.id, { search });
   res.json(rows);
 }));
 
@@ -195,7 +195,7 @@ historyRouter.delete('/history/:id/recipients/:email', async (req, res) => {
 
 // GET /api/history/shared-with-me — reports OTHER people have shared with my email
 historyRouter.get('/history/shared-with-me', asyncHandler(async (req, res) => {
-  const rows = await listReceivedShares(req.user.email);
+  const rows = await listReceivedShares(req.user.id);
   res.json(rows);
 }));
 

@@ -31,26 +31,21 @@ async function analyzeHandler(req, res, next) {
     try { policyContext = normalizePolicyContext(req.body?.policyContext || {}); }
     catch (err) { return res.status(400).json({ error: err.message }); }
 
-    // Usage-based enforcement for Individual $19/mo accounts — same gate as
-    // bulk.js's per-file loop, but this path is naturally 1 upload : 1
-    // check, no loop/refund complexity needed. Checked before creating the
-    // analyses row / enqueueing, matching bulk.js's "check before
-    // submitting to Anthropic" ordering. Team/Enterprise accounts are
-    // untouched (this billing model is Individual-plan-specific).
+    // All plans use server-held capacity. A plan/organizational Team selection
+    // grants no uploads. Existing administrator-provisioned invoiced access
+    // is handled inside the same locked gate without inventing a new tariff.
     const account = await getAccountForUser(userId);
-    if (account && account.plan === 'individual') {
-      try {
-        await checkAndConsumeUpload(account.id, { reason: 'Single PDF upload' });
-      } catch (err) {
-        if (err instanceof InsufficientUploadCapacityError) {
-          return res.status(402).json({
-            error: 'insufficient_upload_capacity',
-            message: err.message,
-            creditPackUrl: '/api/billing/checkout/credit-pack',
-          });
-        }
-        throw err;
+    try {
+      await checkAndConsumeUpload(account?.id ?? null, { reason: 'Single PDF upload' });
+    } catch (err) {
+      if (err instanceof InsufficientUploadCapacityError) {
+        return res.status(402).json({
+          error: 'insufficient_upload_capacity',
+          message: err.message,
+          creditPackUrl: '/api/billing/checkout/credit-pack',
+        });
       }
+      throw err;
     }
 
     const analysisId = await createAnalysisRow({ userId, fileName: req.file.originalname });

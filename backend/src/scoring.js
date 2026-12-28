@@ -39,6 +39,8 @@
  * ============================================================================ */
 
 
+import { assessScoringEvidence } from './analysisAssessment.js';
+
 // ─────────────────────────────────────────────────────────────
 // SECTION 1 — FIELD GROUPS (unchanged from v1 — feeds Compare Homes UI)
 // ─────────────────────────────────────────────────────────────
@@ -449,6 +451,25 @@ const parseDollar = (s) => parseFloat((s || '').toString().replace(/[^0-9.]/g, '
 const parseSqft   = (s) => parseFloat((s || '').toString().replace(/[^0-9.]/g, '')) || 0;
 const parsePct    = (s) => parseFloat((s || '').toString().replace(/[^0-9.]/g, '')) / 100 || 0;
 
+// Only scalar quantities may enter percentage arithmetic. Dates and packed
+// UAD codes are not numbers simply because they contain digits.
+const NUMERIC_COMPARISON_FIELDS = new Set(['salePrice', 'site', 'roomCountTotal',
+  'aboveGradeBedrooms', 'grossLivingArea', 'pricePerSqft',
+  'netAdjustment', 'adjustedValue']);
+function scalarQuantity(value) {
+  const match = String(value).trim().match(/^\$?\s*([+-]?(?:\d{1,3}(?:,\d{3})+|\d+)(?:\.\d+)?)\s*(?:sq\.?\s*ft\.?|sqft|sf|\/sf)?$/i);
+  return match ? Number(match[1].replaceAll(',', '')) : null;
+}
+function noFireplace(value) {
+  return /^(?:0(?:\.0+)?|none|no|no fireplaces?)$/i.test(String(value).trim());
+}
+
+// Legacy UAD bath notation is full.half counts, never a decimal quantity.
+function bathroomCounts(value) {
+  const match = String(value).trim().match(/^(\d+)(?:\.(\d+))?$/);
+  return match ? { full: Number(match[1]), half: Number(match[2] || 0) } : null;
+}
+
 // Unlike parseDollar (which strips sign along with $/,/etc, for magnitude-only
 // comparisons), this preserves the sign — needed for arithmetic that actually
 // depends on direction, e.g. salePrice + netAdjustment = adjustedValue. Also
@@ -483,11 +504,19 @@ export const diffLevel = (compVal, compRaw, subVal, subRaw, fieldKey) => {
   // compared against a fixed regulatory %, not the subject value — see the
   // CRITICAL BUG note on computeCompScore. A blank/placeholder subVal must
   // not gate them out here, same reasoning as computeCompScore's own guard.
-  if (!compVal || compVal === '—') return 'none';
-  if (!COMP_ONLY_THRESHOLD_FIELDS.has(fieldKey) && (!subVal || subVal === '—')) return 'none';
+  if (compVal == null || compVal === '' || compVal === '—') return 'none';
+  if (!COMP_ONLY_THRESHOLD_FIELDS.has(fieldKey) && (subVal == null || subVal === '' || subVal === '—')) return 'none';
 
+  if (fieldKey === 'aboveGradeBaths') {
+    const c = bathroomCounts(compVal), s = bathroomCounts(subVal);
+    if (c && s && c.full === s.full && c.half === s.half) return 'none';
+    if (String(compVal).trim() === String(subVal).trim()) return 'none';
+    // Contextual review only: no invented percentage or new count threshold.
+    return 'minor';
+  }
   const norm = (s) => String(s).toLowerCase().replace(/[^a-z0-9]/g, '');
   if (norm(compVal) === norm(subVal)) return 'none';
+  if (fieldKey === 'fireplace' && noFireplace(compVal) && noFireplace(subVal)) return 'none';
 
   // Categorical — any mismatch = major
   if (CATEGORICAL_MAJOR_KEYS.has(fieldKey)) return 'major';
@@ -532,9 +561,9 @@ export const diffLevel = (compVal, compRaw, subVal, subRaw, fieldKey) => {
   }
 
   // Numeric fields — percentage difference from subject
-  const numC = parseDollar(String(compVal));
-  const numS = parseDollar(String(subVal));
-  if (!isNaN(numC) && !isNaN(numS) && numS > 0) {
+  const numC = NUMERIC_COMPARISON_FIELDS.has(fieldKey) ? scalarQuantity(compVal) : null;
+  const numS = NUMERIC_COMPARISON_FIELDS.has(fieldKey) ? scalarQuantity(subVal) : null;
+  if (numC !== null && numS !== null && numS > 0) {
     const diff = Math.abs(numC - numS) / numS;
     const thresholds = NUMERIC_THRESHOLDS[fieldKey] || DEFAULT_NUMERIC_THRESHOLD;
     if (diff >= thresholds.major) return 'major';
@@ -776,32 +805,39 @@ function buildSubjectValues(result) {
   const av = result.salesComparison?.appraisedValue || '';
   const gl = si.grossLivingArea || '';
   const v = parseDollar(av), g = parseSqft(gl);
+  const sc = result.salesComparison || {};
+  const pdf = !!result._pdfValidation;
+  // New PDF grid references never fall back to unrelated source sections.
+  // Preserve legacy/XML behavior when no PDF marker or explicit field exists.
+  const grid = (key, legacy) => (pdf || Object.hasOwn(sc, key)) ? (sc[key] || '—') : legacy;
   return {
-    salePrice: av,
+    salePrice: grid('subjectSalePrice', av),
     dataSource: '—', verificationSource: '—', saleOrFinancingConcessions: '—',
     dateOfSale: result.appraiser?.effectiveDate || '—', timeAdjustment: '—',
-    location: result.marketConditions?.neighborhoodName || '—',
+    location: result.salesComparison?.subjectLocation || '—',
     leasehold: '—', feeSimple: result.subject?.propertyRights || '—',
-    site: si.lotSize || '—', view: '—', designStyle: '—',
+    site: si.lotSize || '—',
+    view: result.salesComparison?.subjectView || '—',
+    designStyle: result.salesComparison?.subjectDesignStyle || '—',
     qualityOfConstruction: si.quality || '—', condition: si.condition || '—',
     interiorQuality: si.interiorQuality || '—', exteriorQuality: si.exteriorQuality || '—',
     interiorCondition: si.interiorCondition || '—', exteriorCondition: si.exteriorCondition || '—',
     actualAge: si.actualAge || '—',
     roomCountTotal: si.roomCountTotal || '—',
     aboveGradeBedrooms: si.bedrooms || '—', aboveGradeBaths: si.bathrooms || '—',
-    grossLivingArea: gl, basementFinished: si.basement || '—',
+    grossLivingArea: gl, basementFinished: result.salesComparison?.subjectBasementFinished || si.basement || '—',
     roomsBelowGrade: si.roomsBelowGrade || '—',
     functionalUtility: si.functionalUtility || '—',
-    heatingCooling: si.heatingCooling || '—',
-    energyEfficientItems: si.energyEfficientItems || '—',
-    garageCarport: si.garage || '—',
+    heatingCooling: grid('subjectHeatingCooling', si.heatingCooling || '—'),
+    energyEfficientItems: result.salesComparison?.subjectEnergyEfficientItems || si.energyEfficientItems || '—',
+    garageCarport: grid('subjectGarageCarport', si.garage || '—'),
     porchPatioDeck: si.porchPatioDeck || '—',
-    fireplace: si.fireplace || '—',
-    otherFeatures: si.otherFeatures || '—',
-    pricePerSqft: (v && g) ? `$${(v / g).toFixed(0)}/sf` : '—',
+    fireplace: si.fireplace ?? '—',
+    otherFeatures: grid('subjectOtherFeatures', si.otherFeatures || '—'),
+    pricePerSqft: grid('subjectPricePerSqft', (v && g) ? `$${(v / g).toFixed(0)}/sf` : '—'),
     netAdjustment: '—', netAdjustmentPct: '—', grossAdjustmentPct: '—',
-    adjustedValue: av, dataSourceValue: '—',
-    effectiveDateSource: result.appraiser?.effectiveDate || '—',
+    adjustedValue: av, dataSourceValue: result.salesComparison?.subjectDataSourceValue || '—',
+    effectiveDateSource: result.salesComparison?.subjectEffectiveDateSource || '—',
   };
 }
 
@@ -889,16 +925,16 @@ export function computeCompScore(comp, subjectValues, allFields) {
   const flags = [];
 
   for (const f of allFields) {
-    const s = subjectValues[f.key] || '—';
-    const c = comp[f.key] || '—';
+    const s = subjectValues[f.key] ?? '—';
+    const c = comp[f.key] ?? '—';
     // Comp-only threshold fields (netAdjustmentPct/grossAdjustmentPct) are
     // compared against a fixed regulatory %, not the subject value — a
     // blank subject placeholder must not gate them out. Every other field
     // is a genuine bilateral comp-vs-subject comparison and still requires
     // both sides present.
     const isCompOnlyThresholdField = COMP_ONLY_THRESHOLD_FIELDS.has(f.key);
-    if (c === '—') continue;
-    if (!isCompOnlyThresholdField && s === '—') continue;
+    if (c === '—' || c === '') continue;
+    if (!isCompOnlyThresholdField && (s === '—' || s === '')) continue;
     total++;
 
     const level = diffLevelCompat(c, s, f.key);
@@ -950,6 +986,12 @@ export function computeCompScore(comp, subjectValues, allFields) {
 function buildFieldExplanation(fieldKey, fieldLabel, subjectVal, compVal, level) {
   const severity = level === 'major' ? 'Red flag' : 'Yellow flag';
 
+  if (fieldKey === 'aboveGradeBaths') {
+    const s = bathroomCounts(subjectVal), c = bathroomCounts(compVal);
+    const describe = (b, raw) => b ? `${b.full} full / ${b.half} half (${raw})` : `"${raw}"`;
+    return `${severity}: Bathrooms — subject has ${describe(s, subjectVal)}, comparable has ${describe(c, compVal)}. Review full and half bathroom counts separately; no percentage difference is inferred.`;
+  }
+
   if (fieldKey === 'netAdjustmentPct') {
     const pct = parsePct(compVal);
     return `${severity}: Net adjustment is ${(pct * 100).toFixed(1)}% of the comparable sale price. Fannie Mae guideline: net adjustments should not exceed 15%.`;
@@ -967,9 +1009,16 @@ function buildFieldExplanation(fieldKey, fieldLabel, subjectVal, compVal, level)
   if (CATEGORICAL_MAJOR_KEYS.has(fieldKey)) {
     return `${severity}: ${fieldLabel} mismatch — subject is ${subjectVal}, comparable is ${compVal}. This type of mismatch requires explicit explanation in the appraisal report.`;
   }
+  if (fieldKey === 'actualAge') {
+    const gap = Math.abs(parseInt(String(compVal), 10) - parseInt(String(subjectVal), 10));
+    return `${severity}: Actual age differs by ${gap} years (${subjectVal} vs. ${compVal}). Threshold: yellow ≥ ${AGE_DIFF_THRESHOLDS.minor} years, red ≥ ${AGE_DIFF_THRESHOLDS.major} years.`;
+  }
+  if (fieldKey === 'dateOfSale' || fieldKey === 'effectiveDateSource') {
+    return `${severity}: ${fieldLabel} — subject reference is "${subjectVal}", comparable is "${compVal}". Review the source dates/status; no percentage difference or sale-age threshold is inferred.`;
+  }
   // Numeric — compute and report the percentage difference
-  const numS = parseDollar(String(subjectVal));
-  const numC = parseDollar(String(compVal));
+  const numS = NUMERIC_COMPARISON_FIELDS.has(fieldKey) ? scalarQuantity(subjectVal) : null;
+  const numC = NUMERIC_COMPARISON_FIELDS.has(fieldKey) ? scalarQuantity(compVal) : null;
   if (numS > 0 && numC > 0) {
     const diff = Math.round(Math.abs(numC - numS) / numS * 100);
     const t = NUMERIC_THRESHOLDS[fieldKey] || DEFAULT_NUMERIC_THRESHOLD;
@@ -991,6 +1040,22 @@ function buildFieldExplanation(fieldKey, fieldLabel, subjectVal, compVal, level)
  * @returns {object} — backward-compatible result shape plus new audit fields
  */
 export function computeScore(result, options = {}) {
+  const assessment = assessScoringEvidence(result);
+  if (options.validationIssues?.length) {
+    assessment.issues.push(...options.validationIssues.map(reason => ({ field: 'pdfExtraction', reason })));
+    assessment.status = 'insufficient-data';
+    assessment.message = 'Insufficient or inconsistent extraction evidence — source review required. No risk score was produced.';
+  }
+  if (assessment.status !== 'ready') {
+    const fairHousingFlags = scanFairHousingLanguage(result || {});
+    return { score: null, recommendation: 'review', assessment,
+      red: 0, yellow: 1, total: 0, rp: 0, yp: 0, compScores: [], subjectValues: buildSubjectValues(result || {}),
+      flags: [{ field: 'Document completeness', fieldKey: 'insufficientData', severity: 'yellow', points: 0,
+        explanation: assessment.message, evidence: assessment.issues }], fairHousingFlags,
+      flagCounts: { red: 0, yellow: 1, fh: fairHousingFlags.length, total: 1 },
+      scoreExplanation: 'This report could not be meaningfully scored. Human review is required. ' + assessment.message,
+      methodology: { version: 'v3', fairHousingPenaltyApplied: 0, compsEvaluated: 0, scoringStatus: 'insufficient-data' } };
+  }
   const proximityWindow = options.proximityWindow ?? FAIR_HOUSING_PROXIMITY_WINDOW;
   // Must run before buildSubjectValues()/computeCompScore() below — see
   // backfillPairedRatingFields' comment for why both the legacy single
@@ -1040,19 +1105,6 @@ export function computeScore(result, options = {}) {
   // not per-comp) — it directly affects the normalized score.
   let finalScore = Math.min(100, avgCompScore + fhPenalty);
 
-  // ── Insufficient-data guard ───────────────────────────────
-  // A document with no comps (or no appraised value) has nothing for the
-  // field-diff logic above to compare, so avgCompScore defaults to 0 —
-  // which reads as "lowest risk" / "approve". That's wrong: no usable data
-  // extracted is a WORSE outcome than a clean low-risk appraisal, not a
-  // better one (e.g. a blank template, a failed extraction, or a non-1004
-  // document). Force this case to the highest-risk band instead of letting
-  // it silently look like the best possible result.
-  const noUsableData = comps.length === 0 || !subjectValues.salePrice || subjectValues.salePrice === '—';
-  if (noUsableData) {
-    finalScore = 100;
-  }
-
   // ── Direct coded-language floor ───────────────────────────
   // FAIR_HOUSING_MAX_PENALTY (30) is below the "review" threshold (>39), so a
   // report with a clean comp set but genuine coded/demographic language (full
@@ -1062,7 +1114,7 @@ export function computeScore(result, options = {}) {
   // point of flagging it in the first place. Any direct coded-language flag
   // (not the lower-confidence economic-proxy tier) floors the score so the
   // recommendation can never be "approve", while still keeping recommendation
-  // purely derived from score (same invariant as the noUsableData case above).
+  // purely derived from score for scoreable data.
   const hasDirectCodedLanguage = fhFlags.some((f) => (f.tier || 'coded-language') === 'coded-language');
   if (hasDirectCodedLanguage && finalScore <= 39) {
     finalScore = 40;
@@ -1097,23 +1149,14 @@ export function computeScore(result, options = {}) {
     detectionMethod: f.detectionMethod,
   }));
 
-  const insufficientDataFlags = noUsableData ? [{
-    field: 'Document completeness',
-    fieldKey: 'insufficientData',
-    severity: 'red',
-    comp: null,
-    explanation: comps.length === 0
-      ? 'No comparable sales could be extracted from this document — it may be a blank template, an unsupported form type, or a failed extraction. This report requires human review before any conclusion can be drawn.'
-      : 'No appraised value could be extracted from this document, so risk could not be meaningfully assessed. This report requires human review before any conclusion can be drawn.',
-  }] : [];
-
-  const allFlags = [...allCompFlags, ...allFhFlags, ...insufficientDataFlags];
+  const allFlags = [...allCompFlags, ...allFhFlags];
 
   return {
+    assessment,
     // ── Backward-compatible fields (same shape as v1) ──────
     score: finalScore,
     recommendation,
-    red: totalRed + allFhFlags.filter((f) => f.severity === 'red').length + insufficientDataFlags.length,
+    red: totalRed + allFhFlags.filter((f) => f.severity === 'red').length,
     yellow: totalYellow + allFhFlags.filter((f) => f.severity === 'yellow').length,
     total: totalFields,
     rp: totalFields > 0 ? totalRed / totalFields : 0,
@@ -1136,7 +1179,7 @@ export function computeScore(result, options = {}) {
     // 2026-07-15 decision to have the frontend consume this instead of
     // recomputing it.
     subjectValues,
-    scoreExplanation: buildScoreExplanation(finalScore, avgCompScore, fhPenalty, allFlags, fhFlags, noUsableData),
+    scoreExplanation: buildScoreExplanation(finalScore, avgCompScore, fhPenalty, allFlags, fhFlags),
     methodology: {
       version: 'v3',
       formula: 'Weighted flag scoring, averaged across comparables, with Fair Housing penalty. Normalized to 0–100.',
@@ -1194,15 +1237,7 @@ export function buildBiasAnalysis(scoreDetail) {
 // This is what goes in the audit log and lender report.
 // ─────────────────────────────────────────────────────────────
 
-function buildScoreExplanation(finalScore, avgCompScore, fhPenalty, allFlags, fhFlags, noUsableData) {
-  // Regression note: this leading sentence is what makes the "empty form
-  // scored 100" case legible to a human reader instead of just showing a
-  // number with no context — the flag alone (insufficientData) could be
-  // easy to miss buried in a flag list.
-  if (noUsableData) {
-    return 'Risk score: 100/100. This document could not be meaningfully scored — no comparable sales or appraised value could be extracted. This may be a blank template, an unsupported form type, or a failed extraction. Human review is required before any conclusion can be drawn from this report.';
-  }
-
+function buildScoreExplanation(finalScore, avgCompScore, fhPenalty, allFlags, fhFlags) {
   const redFlags    = allFlags.filter((f) => f.severity === 'red' && f.fieldKey !== 'fairHousingLanguage');
   const yellowFlags = allFlags.filter((f) => f.severity === 'yellow' && f.fieldKey !== 'fairHousingLanguage');
 

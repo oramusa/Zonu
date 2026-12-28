@@ -26,7 +26,7 @@ import { computeScore, buildBiasAnalysis } from '../scoring.js';
 import {
   createAnalysisRow, createBulkJob, addBulkJobItem, pool,
   getAccountForUser, debitCredits, ESTIMATED_CENTS_PER_FILE,
-  checkAndConsumeUpload, addCredits, InsufficientUploadCapacityError, OVERAGE_CREDIT_COST_CENTS,
+  checkAndConsumeUpload, InsufficientUploadCapacityError, OVERAGE_CREDIT_COST_CENTS,
   markProcessing, saveResult, markError,
 } from '../db.js';
 
@@ -117,52 +117,18 @@ async function submitBulkFiles(userId, res, fileEntries, skippedCount) {
     }
   }
 
-  // Usage-based enforcement for Individual $19/mo accounts — separate gate
-  // from the invoiced-Enterprise one above (different plan, different
-  // billing model entirely: 5 included uploads/mo + $6/credit overage, not
-  // a prepaid lump-sum balance). checkAndConsumeUpload is a per-UPLOAD gate
-  // (one row-locked transaction per call — see db.js), but a bulk job is N
-  // files, so this loops it once per file rather than one call for the
-  // whole job. If capacity runs out partway through, already-consumed
-  // uploads in THIS job are refunded and the whole job is rejected before
-  // anything is submitted — matching the invoiced path's all-or-nothing
-  // behavior above, just implemented via compensation instead of one atomic
-  // check, since checkAndConsumeUpload's row lock only covers a single call.
-  if (account && account.plan === 'individual') {
-    const consumed = [];
-    let capacityErr = null;
-    for (let i = 0; i < fileEntries.length; i++) {
-      try {
-        const result = await checkAndConsumeUpload(account.id, {
-          reason: `Bulk job #${bulkJobId} — file ${i + 1}/${fileEntries.length}`,
-          bulkJobId,
-        });
-        consumed.push(result);
-      } catch (err) {
-        if (err instanceof InsufficientUploadCapacityError) {
-          capacityErr = err;
-          break;
-        }
-        throw err;
-      }
-    }
-    if (capacityErr) {
-      for (const c of consumed) {
-        if (c.source === 'included') {
-          await pool.query(
-            `UPDATE accounts SET monthly_uploads_used = monthly_uploads_used - 1, updated_at = now() WHERE id = $1`,
-            [account.id]
-          );
-        } else {
-          await addCredits(account.id, OVERAGE_CREDIT_COST_CENTS, `Refund: bulk job #${bulkJobId} rejected mid-batch (insufficient capacity)`);
-        }
-      }
-      await pool.query(`DELETE FROM bulk_jobs WHERE id = $1`, [bulkJobId]); // clean up the job row, nothing was submitted
-      return res.status(402).json({
-        error: 'insufficient_upload_capacity',
-        message: capacityErr.message,
-        creditPackUrl: '/api/billing/checkout/credit-pack',
+  // Reserve the whole self-service batch under one account row lock. A
+  // rejected batch rolls back all counters and credits; no compensation race
+  // with another request or a billing-cycle reset.
+  if (!account || account.billing_type !== 'invoiced') {
+    try {
+      await checkAndConsumeUpload(account?.id ?? null, {
+        count: fileEntries.length, reason: `Bulk job #${bulkJobId}`, bulkJobId,
       });
+    } catch (err) {
+      await pool.query('DELETE FROM bulk_jobs WHERE id=$1',[bulkJobId]);
+      if (!(err instanceof InsufficientUploadCapacityError)) throw err;
+      return res.status(402).json({error:'insufficient_upload_capacity',message:err.message,creditPackUrl:'/api/billing/checkout/credit-pack'});
     }
   }
 
@@ -258,6 +224,12 @@ async function processOneUadSubZip(userId, zipPath, fileName) {
 // and completes within the request, so there's no job to poll. The
 // frontend distinguishes on the presence of `results` vs `id`.
 async function submitUadSubZips(userId, res, zipEntries) {
+  const account = await getAccountForUser(userId);
+  try { await checkAndConsumeUpload(account?.id ?? null, {count:zipEntries.length,reason:'Bulk UAD 3.6 ZIP upload'}); }
+  catch (err) {
+    if (!(err instanceof InsufficientUploadCapacityError)) throw err;
+    return res.status(402).json({error:'insufficient_upload_capacity',message:err.message});
+  }
   const results = new Array(zipEntries.length);
   let nextIndex = 0;
   async function worker() {
@@ -302,8 +274,17 @@ async function submitUadSubZips(userId, res, zipEntries) {
 async function blockIndividualPlanBulk(req, res, next) {
   try {
     const account = await getAccountForUser(req.user.id);
-    if (account && account.plan === 'individual') {
+    if (!account || account.status !== 'active') {
+      return res.status(402).json({ error: 'insufficient_upload_capacity', message: 'An active account with upload entitlement is required.' });
+    }
+    if (account.plan === 'individual') {
       return res.status(403).json({ error: 'Bulk Upload is not available on the Individual plan. Use Single Upload or Batch Mode instead.' });
+    }
+    if (account.billing_type !== 'invoiced' &&
+        account.monthly_uploads_included <= account.monthly_uploads_used &&
+        Number(account.credits_balance_cents) < OVERAGE_CREDIT_COST_CENTS &&
+        (!account.monthly_uploads_included || (account.billing_cycle_reset_at && new Date(account.billing_cycle_reset_at) > new Date()))) {
+      return res.status(402).json({ error: 'insufficient_upload_capacity', message: 'Plan selection does not grant uploads. No included uploads or credits remain.' });
     }
     next();
   } catch (err) {

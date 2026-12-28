@@ -1,3 +1,4 @@
+import AssessmentNotice from './AssessmentNotice';
 // frontend/src/ReportPrint.jsx
 //
 // Print-only rendering of one analysis, at /report/:id/print?token=...
@@ -140,6 +141,7 @@ function ReportPrintContent() {
         </div>
       </div>
 
+      <AssessmentNotice result={result} />
       <PolicyReviewPanel result={result} print />
       <div style={{ background: headlineBg, border: "1px solid " + headlineBorder, borderRadius: 10, padding: "18px 22px", marginBottom: 22, display: "flex", alignItems: "flex-start", gap: 14 }}>
         <div style={{ fontSize: 26, lineHeight: 1 }}>{plainLanguageIcon(result.recommendation)}</div>
@@ -155,8 +157,8 @@ function ReportPrintContent() {
       <div style={{ display: "grid", gridTemplateColumns: "repeat(3,1fr)", gap: 14, marginBottom: 22 }}>
         <div style={{ background: "#fff", borderRadius: 8, padding: 22, textAlign: "center", border: "1px solid #D8DEE7" }}>
           <div style={{ fontSize: 11.5, color: "#64748b", marginBottom: 8, fontWeight: 600, letterSpacing: "0.04em" }}>RISK SCORE</div>
-          <div style={{ fontSize: 38, fontWeight: 700, color: scoreColor(result.qualityScore) }}>{result.qualityScore}</div>
-          <div style={{ fontSize: 12, color: "#94a3b8" }}>average across comps · 0 = lowest risk</div>
+          <div style={{ fontSize: result.qualityScore == null ? 24 : 38, fontWeight: 700, color: scoreColor(result.qualityScore) }}>{result.qualityScore == null ? "Not scored" : result.qualityScore}</div>
+          <div style={{ fontSize: 12, color: "#94a3b8" }}>{result.qualityScore == null ? "Source review required" : "average across comps · 0 = lowest risk"}</div>
         </div>
         <div style={{ background: "#fff", borderRadius: 8, padding: 22, textAlign: "center", border: "1px solid #D8DEE7" }}>
           <div style={{ fontSize: 11.5, color: "#64748b", marginBottom: 8, fontWeight: 600, letterSpacing: "0.04em" }}>RECOMMENDATION</div>
@@ -291,7 +293,7 @@ function ReportPrintContent() {
 
       <div style={{ ...section, pageBreakBefore: "always" }}>
         <h3 style={{ ...sectionTitle, marginBottom: 4 }}>Review Flags</h3>
-        <p style={{ color: "#94a3b8", fontSize: 12, margin: "0 0 16px" }}>Contextual notes. The Risk Score is calculated separately from the red/yellow field differences in Compare Homes.</p>
+        <p style={{ color: "#94a3b8", fontSize: 12, margin: "0 0 16px" }}>{result._pdfValidation ? "Arithmetic consistency checks and field differences from the scoring engine. Listing-status checks do not add scoring points." : "Contextual notes. The Risk Score is calculated separately from the red/yellow field differences in Compare Homes."}</p>
         {sortedFlags.length === 0 ? (
           <div style={{ textAlign: "center", padding: 32, color: "#16a34a", fontWeight: 600 }}>No flags found, appraisal looks clean!</div>
         ) : (
@@ -331,7 +333,7 @@ function ReportPrintContent() {
             </div>
             {ba.summary ? <p style={{ color: "#5b6b80", lineHeight: 1.7, margin: "0 0 18px" }}>{ba.summary}</p> : null}
             <div className="fh-disclosure" style={{ background: "rgba(13,148,136,0.1)", border: "1px solid rgba(13,148,136,0.3)", borderRadius: 6, padding: "10px 14px", fontSize: 11.5, color: "#7a5c1e", lineHeight: 1.6, marginBottom: 18 }}>
-              This result reflects only that CompCheck's defined term and pattern list did not match the narrative text provided — it is not a certification or legal determination of Fair Housing Act compliance and does not substitute for review by qualified legal counsel or a compliance professional. See the AI & Fair Housing Disclaimer for the full disclosure.
+              This review checks only the narrative text provided against CompCheck's defined term and pattern list — it is not a certification or legal determination of Fair Housing Act compliance and does not substitute for review by qualified legal counsel or a compliance professional. See the AI & Fair Housing Disclaimer for the full disclosure.
             </div>
             {ba.findings && ba.findings.length > 0 ? (
               <div>

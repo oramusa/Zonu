@@ -47,6 +47,9 @@ try {
   pool.query = (sql, params) => db.query(sql, params);
   const owner = (await db.query("INSERT INTO users(email,password_hash) VALUES ('pdf-owner@example.test','unused') RETURNING *")).rows[0];
   const other = (await db.query("INSERT INTO users(email,password_hash) VALUES ('pdf-other@example.test','unused') RETURNING *")).rows[0];
+  const account = (await db.query("INSERT INTO accounts(owner_id,monthly_uploads_included,billing_cycle_reset_at) VALUES ($1,3,now()+interval '1 month') RETURNING id", [owner.id])).rows[0];
+  await db.query("INSERT INTO account_members(account_id,user_id,role) VALUES ($1,$2,'owner')",[account.id,owner.id]);
+  pool.connect = async () => ({ query: (sql, params) => db.query(sql, params), release() {} });
   const app = express();
   app.use('/api', analyzeRouter);
   app.use((err, req, res, next) => res.status(500).json({ error: err.message }));

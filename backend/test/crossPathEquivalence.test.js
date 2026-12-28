@@ -29,12 +29,15 @@ import { computeScore } from '../src/scoring.js';
 // uadMapping.test.js against the actual sample fixture; this file is about
 // the RELATIONSHIP between the two shapes, not either one's correctness.
 function baseReport(overrides = {}) {
-  return {
+  const report = {
     salesComparison: { appraisedValue: '300000', comps: [{ compNumber: 1, salePrice: '300000' }] },
-    siteAndImprovements: {},
-    narrativeTexts: {},
-    ...overrides,
+    siteAndImprovements: {}, narrativeTexts: {}, ...overrides,
   };
+  // Neutral area evidence keeps these tests about their original rating,
+  // adjustment and Fair Housing differences, rather than incomplete input.
+  report.siteAndImprovements = { grossLivingArea: '2000', ...report.siteAndImprovements };
+  report.salesComparison.comps = report.salesComparison.comps.map(comp => ({ grossLivingArea: '2000', ...comp }));
+  return report;
 }
 
 describe('cross-path equivalence — clean, fully matching comp', () => {
@@ -169,11 +172,11 @@ describe('cross-path equivalence — Fair Housing language regardless of narrati
 });
 
 describe('cross-path equivalence — noUsableData guard fires identically from both directions', () => {
-  test('zero comps forces 100/reject whether the empty result looks AI-shaped or UAD-shaped', () => {
+  test('zero comps yields unscored review whether the empty result looks AI-shaped or UAD-shaped', () => {
     const aiStyle = computeScore({ salesComparison: { appraisedValue: '', comps: [] }, narrativeTexts: {} });
     const uadStyle = computeScore({ salesComparison: { appraisedValue: '', comps: [] }, siteAndImprovements: {}, narrativeTexts: {} });
-    assert.equal(aiStyle.score, 100);
-    assert.equal(uadStyle.score, 100);
+    assert.equal(aiStyle.score, null);
+    assert.equal(uadStyle.score, null);
     assert.equal(aiStyle.recommendation, uadStyle.recommendation);
   });
 });

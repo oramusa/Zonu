@@ -12,7 +12,7 @@ import { Queue, Worker } from 'bullmq';
 import IORedis from 'ioredis';
 import { config } from './config.js';
 import { analyzeAppraisalPdf } from './aiAnalysis.js';
-import { computeScore, buildBiasAnalysis } from './scoring.js';
+import { finalizePdfAnalysis } from './pdfAnalysisResult.js';
 import { attachPolicyReview } from './policyReview.js';
 import { markProcessing, saveResult, markError } from './db.js';
 
@@ -84,16 +84,8 @@ export const worker = new Worker(
     await markProcessing(analysisId);
     try {
       const parsed = await analyzeAppraisalPdf(base64Pdf);
-      const scoreDetail = computeScore(parsed);
-      parsed.qualityScore = scoreDetail.score;
-      parsed.recommendation = scoreDetail.recommendation;
-      parsed._scoreDetail = scoreDetail;
-
-      // Merge Fair Housing findings from the deterministic scoring engine
-      // back into biasAnalysis so the frontend can find them in the expected
-      // location. The AI no longer generates these — scoring.js does.
-      // buildBiasAnalysis is shared with bulkPoller.js — do not duplicate this logic.
-      parsed.biasAnalysis = buildBiasAnalysis(scoreDetail);
+      finalizePdfAnalysis(parsed);
+      const scoreDetail = parsed._scoreDetail;
       attachPolicyReview(parsed, policyContext, { ingestionPath: 'legacy-pdf' });
 
       await saveResult(analysisId, {
@@ -104,6 +96,8 @@ export const worker = new Worker(
       });
     } catch (err) {
       await markError(analysisId, err.message || 'Analysis failed');
+      // Evidence issues complete unscored above. Operational/provider failures
+      // retain the existing queue retry behaviour.
       throw err;
     }
   },
