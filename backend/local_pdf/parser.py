@@ -660,6 +660,42 @@ def first_page_subject_fields(page, page_no):
     return result
 
 
+
+def first_page_above_grade(page, page_no):
+    labels = ("Finished area above grade contains:", "Rooms", "Bedrooms", "Bath(s)",
+              "Square Feet of Gross Living Area Above Grade")
+    start = page.search(labels[0], regex=False) or []
+    if len(start) != 1:
+        return {}
+    anchors = [start[0]]
+    for label in labels[1:]:
+        matches = [m for m in page.search(label, regex=False) or []
+                   if abs(m["top"] - start[0]["top"]) <= 3
+                   and m["x0"] > anchors[-1]["x1"]]
+        if len(matches) != 1:
+            return {}
+        anchors.append(matches[0])
+    result = {}
+    for i, key in enumerate(("totalRooms", "bedrooms", "bathrooms", "grossLivingArea")):
+        left, right = anchors[i]["x1"], anchors[i+1]["x0"]
+        chars = sorted((c for c in page.chars
+                        if c["x0"] >= left - 0.1 and c["x1"] <= right + 0.1
+                        and abs(c["top"] - start[0]["top"]) <= 3
+                        and c["text"].strip()), key=lambda c: c["x0"])
+        raw = "".join(c["text"] for c in chars)
+        box = [min(c["x0"] for c in chars), min(c["top"] for c in chars),
+               max(c["x1"] for c in chars), max(c["bottom"] for c in chars)] if chars else None
+        if key == "grossLivingArea":
+            result[key] = evidence(raw, page_no, box, area=True)
+        else:
+            pattern = r"\d+(?:\.\d)?" if key == "bathrooms" else r"\d+"
+            valid = bool(re.fullmatch(pattern, raw))
+            result[key] = dict(raw=raw, value=raw if valid else None,
+                               status="extracted" if valid else ("ambiguous" if raw else "missing"),
+                               page=page_no, bbox=[round(v, 3) for v in box] if box else None)
+    return result
+
+
 def parse(path):
     out = dict(status="review_required", score=None, subjectGla=None, appraisedValue=None,
                comparables=[], issues=[], ignoredPages=[], providerCalls=0)
@@ -679,6 +715,7 @@ def parse(path):
                 first = first_page_fields(page, n) if ws else None
                 if first is not None:
                     first.update(first_page_subject_fields(page, n))
+                    first.update(first_page_above_grade(page, n))
                     out.setdefault("firstPageEvidence", []).append(first)
                 lines = page.extract_text_lines()
                 # Reconstruct only anchored reconciliation rows from nearby words.
@@ -752,6 +789,10 @@ def parse(path):
             return dict(value=None, status="missing", evidence=items)
         return dict(value=next(iter(values)), status="extracted", evidence=items)
 
+    for first in out.get("firstPageEvidence", []):
+        gla = first.get("grossLivingArea")
+        if gla and gla["status"] == "extracted":
+            subject.append(gla)
     out["subjectGla"] = consensus(subject, "subjectGla")
     out["appraisedValue"] = consensus(final, "appraisedValue")
     out["indicatedSalesComparisonValue"] = (consensus(indicated, "indicatedSalesComparisonValue")
