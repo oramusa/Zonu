@@ -212,9 +212,21 @@ def description_fields(lines, ws, page_no, vertical_edges, chars, centers, ac, a
             elif key in ("quality", "condition"):
                 store(key, raw.upper() if re.fullmatch(("Q" if key == "quality" else "C") + "[1-6]", raw, re.I) else None)
             elif key == "basement":
-                store(key, raw if re.fullmatch(r"\d[\d,]*sf(?:\d[\d,]*sf(?:in|wo|wu)?)?", raw, re.I) else None)
-            elif key == "financing" and ";" in raw:
-                store(key, None)
+                m = re.fullmatch(r"(\d[\d,]*sf(?:\d[\d,]*sf(?:in|wo|wu)?)?)(?:\s+\d+rr\d+br\d+(?:\.\d+)?ba\d+o)?", raw, re.I)
+                store(key, m[1] if m else None)
+            elif key == "financing":
+                m = re.fullmatch(r"(ArmLth|NonArm|REO|Short|Estate|Relocation)(?:\s+([A-Za-z][A-Za-z .-]*;[\d,]+))?", raw, re.I)
+                store(key, m[1] if m else None)
+                if m and m[2]:
+                    store("concessions", m[2])
+            elif key == "concessions":
+                previous = result[i].get(key)
+                if not raw and previous and previous["status"] == "extracted":
+                    continue
+                if previous and previous["status"] == "extracted" and raw != previous["value"]:
+                    store(key, None)
+                else:
+                    store(key, raw or None)
             else:
                 store(key, raw or None)
     return result
