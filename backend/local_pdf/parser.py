@@ -496,9 +496,23 @@ def coordinate_grid(lines, ws, page_no, edges=(), vertical_edges=(), chars=()):
                     top = line["top"] - 2
                     bottom = (upper[j+1][1]["top"] if j+1 < len(upper) else adj["top"]) - 2
                     for i in range(4):
-                        box = [bounds[i], top, bounds[i+1], bottom]
-                        selected = extract_words(words(chars, box)) if chars else words(ws, box)
-                        raw = clean(" ".join(w["text"] for w in sorted(selected, key=lambda w:(round(w["top"]/3),w["x0"]))))
+                        left = bounds[i]
+                        if key == "address" and i == 0:
+                            labels = [w for w in ws if w["text"].lower() == "address"
+                                      and w["x0"] < bounds[0]
+                                      and abs(w["top"] - line["top"]) <= 2]
+                            if len(labels) != 1:
+                                continue
+                            left = labels[0]["x1"] + 0.5
+                        box = [left, top, bounds[i+1], bottom]
+                        selected = extract_words(words(chars, box), x_tolerance=2) if chars else words(ws, box)
+                        # Cluster by baseline before sorting horizontally.
+                        rows = []
+                        for w in sorted(selected, key=lambda w:w["top"]):
+                            if not rows or abs(w["top"] - rows[-1][0]["top"]) > 3:
+                                rows.append([])
+                            rows[-1].append(w)
+                        raw = clean(" ".join(w["text"] for row in rows for w in sorted(row, key=lambda w:w["x0"])))
                         descriptions[i][key] = dict(raw=raw, value=raw or None,
                             status="extracted" if raw else "missing", page=page_no, bbox=box)
 
