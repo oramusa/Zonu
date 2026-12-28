@@ -855,6 +855,62 @@ def neighborhood_number_checks(fields):
     return checks
 
 
+
+def first_page_site(page, page_no):
+    anchors = page.search("Dimensions", regex=False) or []
+    if len(anchors)!=1:
+        return {}
+    top = anchors[0]["top"]
+    def locate(label, low, high, left=0):
+        found = [m for m in page.search(label, regex=False) or []
+                 if top+low <= m["top"] <= top+high and m["x0"]>=left]
+        return found[0] if len(found)==1 else None
+    specs = (
+        ("siteDimensions","Dimensions","Area",-1,2,0),
+        ("siteArea","Area","Shape",-1,2,100),
+        ("siteShape","Shape","View",-1,2,100),
+        ("siteView","View",None,-1,2,100),
+        ("zoningClassification","Specific Zoning Classification","Zoning Description",9,15,0),
+        ("zoningDescription","Zoning Description",None,9,15,100),
+        ("femaFloodZone","FEMA Flood Zone","FEMA Map #",89,101,0),
+        ("femaMapNumber","FEMA Map #","FEMA Map Date",89,101,0),
+        ("femaMapDate","FEMA Map Date",None,89,101,0),
+    )
+    result = {}
+    for key,label,next_label,low,high,left in specs:
+        row = locate(label,low,high,left)
+        if not row:
+            continue
+        end = locate(next_label,low,high,row["x1"]) if next_label else None
+        if next_label and not end:
+            continue
+        right = end["x0"] if end else page.width-20
+        chars = sorted((c for c in page.chars if c["x0"]>=row["x1"]-.1
+                        and c["x1"]<=right+.1 and abs(c["top"]-row["top"])<=3.5),
+                       key=lambda c:c["x0"])
+        raw = ""
+        prev = None
+        for c in chars:
+            if prev is not None and c["x0"]-prev>2:
+                raw += " "
+            raw += c["text"]
+            prev = c["x1"]
+        raw = clean(raw)
+        box = [min(c["x0"] for c in chars),min(c["top"] for c in chars),
+               max(c["x1"] for c in chars),max(c["bottom"] for c in chars)] if chars else None
+        e = dict(raw=raw,value=raw or None,status="extracted" if raw else "missing",page=page_no,bbox=box)
+        if key=="siteArea" and raw:
+            m = re.fullmatch(r"(\d+(?:,\d{3})*(?:\.\d+)?)\s*(sf|sq\.?\s*ft\.?|ac|acres?)",raw,re.I)
+            if m:
+                unit = "acre" if m[2].lower().startswith("ac") else "sqft"
+                n = Decimal(m[1].replace(",",""))
+                e.update(value=format(n*(43560 if unit=="acre" else 1),"f"), originalUnit=unit, normalizedUnit="sqft")
+            else:
+                e.update(value=None,status="ambiguous")
+        result[key]=e
+    return result
+
+
 def parse(path):
     out = dict(status="review_required", score=None, subjectGla=None, appraisedValue=None,
                comparables=[], issues=[], ignoredPages=[], providerCalls=0)
@@ -877,6 +933,7 @@ def parse(path):
                     first.update(first_page_above_grade(page, n))
                     first.update(first_page_neighborhood(page, n))
                     first.update(first_page_neighborhood_numbers(page, n))
+                    first.update(first_page_site(page, n))
                     out.setdefault("firstPageEvidence", []).append(first)
                 lines = page.extract_text_lines()
                 # Reconstruct only anchored reconciliation rows from nearby words.
