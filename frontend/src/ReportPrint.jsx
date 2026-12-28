@@ -142,7 +142,7 @@ function ReportPrintContent() {
       </div>
 
       <PolicyReviewPanel result={result} print />
-      <LocalPdfReviewPanel result={result} />
+      <LocalPdfReviewPanel result={result} printMode />
       <div style={{ background: headlineBg, border: "1px solid " + headlineBorder, borderRadius: 10, padding: "18px 22px", marginBottom: 22, display: "flex", alignItems: "flex-start", gap: 14 }}>
         <div style={{ fontSize: 26, lineHeight: 1 }}>{plainLanguageIcon(result.recommendation)}</div>
         <div style={{ flex: 1 }}>
