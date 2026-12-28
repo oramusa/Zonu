@@ -69,6 +69,47 @@ class ParserTests(unittest.TestCase):
         self.addCleanup(self.dir.cleanup)
         self.pdf = Path(self.dir.name) / "synthetic.pdf"
 
+
+    def test_first_page_numeric_fields_with_offset_and_repeated_borrower(self):
+        for price, age, offset in (("495,000", "10", 2.5), ("679,000", "0", 0), ("", "15", 0.6)):
+            with self.subTest(price=price, age=age):
+                c = Canvas(str(self.pdf), pagesize=(612, 1008), invariant=1)
+                c.setFont("Helvetica", 8)
+                for x, y, label in (
+                    (30, 950, "Property Address"), (30, 930, "Borrower"),
+                    (150, 930, "Borrower"), (320, 910, "Tax Year"),
+                    (420, 910, "R.E. Taxes"), (30, 800, "Contract Price $"),
+                    (135, 800, "Date of Contract"), (30, 300, "Year Built"),
+                    (150, 300, "Evidence of Infestation"),
+                    (30, 288, "Effective Age (Yrs)"), (150, 288, "Dampness"),
+                    (30, 210, "Finished area above grade"),
+                ):
+                    c.drawString(x, y, label)
+                for x, y, value in ((370, 910, "2023"), (100, 800, price),
+                                    (95, 300, "2002"), (105, 288, age)):
+                    c.drawString(x, y-offset, value)
+                c.save()
+                with patch("socket.socket", side_effect=AssertionError("Network forbidden")):
+                    result = parse(self.pdf)
+                fields, = result["firstPageEvidence"]
+                for key, expected in (("taxYear", "2023"), ("yearBuilt", "2002"),
+                                      ("effectiveAge", age),
+                                      ("contractPrice", price.replace(",", "") or None)):
+                    e = fields[key]
+                    self.assertEqual(e["value"], expected)
+                    self.assertEqual(e["status"], "extracted" if expected is not None else "missing")
+                    self.assertEqual(e["page"], 1)
+                    if expected is not None:
+                        self.assertEqual(len(e["bbox"]), 4)
+                        self.assertGreater(e["bbox"][2], e["bbox"][0])
+                        self.assertGreater(e["bbox"][3], e["bbox"][1])
+                self.assertIsNone(result["score"])
+                self.assertEqual(result["providerCalls"], 0)
+
+    def test_first_page_not_inferred_from_comparable_grid(self):
+        fixture(self.pdf)
+        self.assertNotIn("firstPageEvidence", parse(self.pdf))
+
     def test_geometry_and_continuation_preserve_order_sign_blank_and_provenance(self):
         fixture(self.pdf)
         result = parse(self.pdf)
