@@ -792,6 +792,69 @@ def first_page_neighborhood(page, page_no):
     return result
 
 
+
+def first_page_neighborhood_numbers(page, page_no):
+    headers = page.search("Neighborhood Characteristics", regex=False) or []
+    if len(headers) != 1:
+        return {}
+    top = headers[0]["top"]
+    def anchor(label, low, high, left=0):
+        matches = [m for m in page.search(label, regex=False) or []
+                   if top+low <= m["top"] <= top+high and m["x0"] >= left]
+        return matches[0] if len(matches)==1 else None
+    price = anchor("PRICE", 8, 16, page.width*.65)
+    age = anchor("AGE", 8, 16, page.width*.7)
+    units = anchor("(000)", 18, 29, page.width*.65)
+    land = anchor("Present Land Use", -2, 2, page.width*.75)
+    if not all((price, age, units, land)):
+        return {}
+    result = {}
+    def read(key, row, left, right, kind):
+        chars = sorted((c for c in page.chars
+                        if c["x0"] >= left-.1 and c["x1"] <= right+.1
+                        and abs(c["top"]-row["top"]) <= 3.5
+                        and c["text"].strip()), key=lambda c:c["x0"])
+        raw = "".join(c["text"] for c in chars)
+        box = [min(c["x0"] for c in chars), min(c["top"] for c in chars),
+               max(c["x1"] for c in chars), max(c["bottom"] for c in chars)] if chars else None
+        token = raw.removesuffix("%") if kind=="percent" else raw
+        value = None
+        if re.fullmatch(r"(?:\d+|\d{1,3}(?:,\d{3})+)", token):
+            n = int(token.replace(",", ""))
+            if kind != "percent" or n <= 100:
+                value = str(n*1000 if kind=="price" else n)
+        result[key] = dict(raw=raw, value=value, page=page_no, bbox=box,
+                           status="extracted" if value is not None else
+                           ("missing" if token in ("", "-", "--", "---", "—") else "ambiguous"))
+    for suffix, label in (("Low","Low"),("High","High"),("Predominant","Pred.")):
+        row = anchor(label, 30, 65, price["x1"]-3)
+        if row:
+            read("housingPrice"+suffix, row, price["x0"]-5, row["x0"], "price")
+            read("housingAge"+suffix, row, row["x1"], age["x1"]+9, "age")
+    for key, label in (("OneUnit","One-Unit"),("TwoToFourUnit","2-4 Unit"),
+                       ("Multifamily","Multi-Family"),("Commercial","Commercial"),("Other","Other")):
+        row = anchor(label, 8, 65, land["x0"]-10)
+        if row:
+            read("landUse"+key, row, row["x1"], page.width-15, "percent")
+    return result
+
+def neighborhood_number_checks(fields):
+    checks = []
+    for prefix in ("housingPrice", "housingAge"):
+        keys = [prefix+s for s in ("Low","Predominant","High")]
+        cells = [fields.get(k, {}) for k in keys]
+        if all(c.get("status")=="extracted" for c in cells):
+            values = [int(c["value"]) for c in cells]
+            checks.append(dict(field=prefix, status="match" if values==sorted(values) else "different", evidence=cells))
+    keys = ["landUse"+s for s in ("OneUnit","TwoToFourUnit","Multifamily","Commercial","Other")]
+    cells = [fields.get(k,{}) for k in keys]
+    if any(cells):
+        total = sum(int(c["value"]) for c in cells if c.get("status")=="extracted")
+        complete = all(c.get("status")=="extracted" for c in cells)
+        checks.append(dict(field="landUseTotal", total=total, status=("match" if total==100 else "different") if complete else "incomplete", evidence=cells))
+    return checks
+
+
 def parse(path):
     out = dict(status="review_required", score=None, subjectGla=None, appraisedValue=None,
                comparables=[], issues=[], ignoredPages=[], providerCalls=0)
@@ -813,6 +876,7 @@ def parse(path):
                     first.update(first_page_subject_fields(page, n))
                     first.update(first_page_above_grade(page, n))
                     first.update(first_page_neighborhood(page, n))
+                    first.update(first_page_neighborhood_numbers(page, n))
                     out.setdefault("firstPageEvidence", []).append(first)
                 lines = page.extract_text_lines()
                 # Reconstruct only anchored reconciliation rows from nearby words.
@@ -952,6 +1016,7 @@ def parse(path):
             if calculated != printed:
                 issue("gross_adjustment_discrepancy", comparable=number,
                       calculated=str(calculated), printed=str(printed))
+    out["neighborhoodChecks"] = [c for first in out.get("firstPageEvidence", []) for c in neighborhood_number_checks(first)]
     out["crossPageChecks"] = cross_page_checks(out)
     if not text_seen:
         out["status"] = "ocr_needed"
