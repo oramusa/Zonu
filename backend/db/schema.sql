@@ -260,3 +260,9 @@ ALTER TABLE accounts ADD COLUMN IF NOT EXISTS subscription_status TEXT;
 -- someone could call the API directly), then sets this to now(). NULL for
 -- any account created before this column existed.
 ALTER TABLE users ADD COLUMN IF NOT EXISTS terms_accepted_at TIMESTAMPTZ;
+-- Account-owned internal Form 1004 thresholds. Missing row means Standard.
+CREATE TABLE IF NOT EXISTS account_risk_profiles (
+  account_id INTEGER PRIMARY KEY REFERENCES accounts(id) ON DELETE CASCADE,
+  thresholds JSONB NOT NULL CHECK (jsonb_typeof(thresholds) = 'object'),
+  updated_at TIMESTAMPTZ NOT NULL DEFAULT now()
+);
