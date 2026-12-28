@@ -730,6 +730,68 @@ def cross_page_checks(out):
     return checks
 
 
+
+def first_page_neighborhood(page, page_no):
+    headers = page.search("Neighborhood Characteristics", regex=False) or []
+    if len(headers) != 1:
+        return {}
+    top = headers[0]["top"]
+    specs = (
+        ("neighborhoodLocation", "Location", ("Urban", "Suburban", "Rural")),
+        ("neighborhoodBuiltUp", "Built-Up", ("Over 75%", "25–75%", "Under 25%")),
+        ("neighborhoodGrowth", "Growth", ("Rapid", "Stable", "Slow")),
+        ("propertyValues", "Property Values", ("Increasing", "Stable", "Declining")),
+        ("demandSupply", "Demand/Supply", ("Shortage", "In Balance", "Over Supply")),
+        ("marketingTime", "Marketing Time", ("Under 3 mths", "3–6 mths", "Over 6 mths")),
+    )
+    def norm(v):
+        return v.replace("–", "-")
+    result = {}
+    for key, label, options in specs:
+        rows = [m for m in page.search(label, regex=False) or []
+                if top < m["top"] < top+45]
+        if len(rows) != 1:
+            continue
+        row = rows[0]
+        boxes = []
+        for option in options:
+            matches = [m for m in page.search(norm(option).replace("-", "[-–]"), regex=True) or []
+                       if abs(m["top"]-row["top"]) <= 2 and m["x0"] > row["x1"]
+                       and m["x0"]-row["x1"] < 200]
+            if len(matches) != 1:
+                break
+            m = matches[0]
+            rects = [r for r in page.rects if not r.get("fill")
+                     and 5 <= r["width"] <= 12 and 5 <= r["height"] <= 12
+                     and abs(r["top"]-m["top"]) <= 2 and 0 <= m["x0"]-r["x1"] <= 6]
+            if len(rects) != 1:
+                break
+            r = rects[0]
+            box = [r[k] for k in ("x0","top","x1","bottom")]
+            marks = [c for c in page.chars if c["text"] in ("√","✓","✔","X","x","☒")
+                     and r["x0"] <= (c["x0"]+c["x1"])/2 <= r["x1"]
+                     and r["top"]-1 <= (c["top"]+c["bottom"])/2 <= r["bottom"]+1.5]
+            diagonals = [l for l in page.lines if all(abs(l[k]-r[k]) <= 0.8 for k in ("x0","top","x1","bottom"))
+                         and l["width"] > 4 and l["height"] > 4]
+            directions = set()
+            for l in diagonals:
+                pts = l.get("pts", [])
+                if len(pts) == 2:
+                    dx, dy = pts[1][0]-pts[0][0], pts[1][1]-pts[0][1]
+                    if dx and dy:
+                        directions.add(dx*dy > 0)
+            selected = bool(marks) or len(directions) == 2
+            boxes.append(dict(option=option, bbox=box, selected=selected,
+                              mark="".join(c["text"] for c in marks) or ("graphical_x" if len(directions)==2 else "")))
+        chosen = [b for b in boxes if b["selected"]]
+        valid = len(boxes)==3 and len(chosen)==1
+        result[key] = dict(value=chosen[0]["option"] if valid else None,
+                           raw=chosen[0]["mark"] if valid else "",
+                           status="extracted" if valid else ("ambiguous" if len(chosen)>1 or len(boxes)!=3 else "missing"),
+                           page=page_no, bbox=chosen[0]["bbox"] if valid else None, options=boxes)
+    return result
+
+
 def parse(path):
     out = dict(status="review_required", score=None, subjectGla=None, appraisedValue=None,
                comparables=[], issues=[], ignoredPages=[], providerCalls=0)
@@ -750,6 +812,7 @@ def parse(path):
                 if first is not None:
                     first.update(first_page_subject_fields(page, n))
                     first.update(first_page_above_grade(page, n))
+                    first.update(first_page_neighborhood(page, n))
                     out.setdefault("firstPageEvidence", []).append(first)
                 lines = page.extract_text_lines()
                 # Reconstruct only anchored reconciliation rows from nearby words.
