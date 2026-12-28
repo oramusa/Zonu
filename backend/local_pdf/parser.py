@@ -464,6 +464,44 @@ def coordinate_grid(lines, ws, page_no, edges=(), vertical_edges=(), chars=()):
                            max(w["x1"] for w in group), max(w["bottom"] for w in group)]
                     printed[j] = dict(evidence(m[1].replace(" ", ""), page_no, box), raw=raw)
     descriptions = description_fields(lines, ws, page_no, vertical_edges, chars, centers, ac, adj, net)
+    # Above VALUE ADJUSTMENTS each comparable occupies its full slot,
+    # including the space used for adjustments farther down the page.
+    from pdfplumber.utils import extract_words
+    upper_patterns = (
+        ("address", r"^Address\b"),
+        ("proximity", r"^Proximity to Subject\b"),
+        ("sale", r"^Sale Price\s+\$"),
+        ("ppsf", r"^Sale Price/Gross Liv"),
+        ("dataSource", r"^Data Source\(s\)"),
+        ("verificationSource", r"^Verification Source\(s\)"),
+    )
+    upper = []
+    for key, pattern in upper_patterns:
+        matches = [l for l in lines[start+1:] if l["top"] < adj["top"]
+                   and re.match(pattern, clean(l["text"]), re.I)]
+        if len(matches) == 1:
+            upper.append((key, matches[0]))
+    upper.sort(key=lambda item: item[1]["top"])
+    if len(upper) == len(upper_patterns):
+        y = (sale["top"] + sale["bottom"]) / 2
+        borders = sorted(e["x0"] for e in vertical_edges if e["top"] <= y <= e["bottom"])
+        lefts = [[x for x in borders if x < c] for c in centers]
+        rights = [x for x in borders if x > ac[-1]]
+        if all(lefts) and rights:
+            bounds = [max(xs) for xs in lefts] + [min(rights)]
+            if all(40 <= b-a <= 160 for a,b in zip(bounds,bounds[1:])):
+                for j, (key, line) in enumerate(upper):
+                    if key in ("sale", "ppsf"):
+                        continue
+                    top = line["top"] - 2
+                    bottom = (upper[j+1][1]["top"] if j+1 < len(upper) else adj["top"]) - 2
+                    for i in range(4):
+                        box = [bounds[i], top, bounds[i+1], bottom]
+                        selected = extract_words(words(chars, box)) if chars else words(ws, box)
+                        raw = clean(" ".join(w["text"] for w in sorted(selected, key=lambda w:(round(w["top"]/3),w["x0"]))))
+                        descriptions[i][key] = dict(raw=raw, value=raw or None,
+                            status="extracted" if raw else "missing", page=page_no, bbox=box)
+
     comps = []
     for i in range(3):
         ne, ve, gross = totals(i)
