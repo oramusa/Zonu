@@ -536,6 +536,57 @@ LEGACY_VALUE = re.compile(
     rf"^(?:.*\breport is\s+)?(\$\s*{NUMBER})\s*,?\s+as of\b.*$", re.I)
 
 
+
+def first_page_fields(page, page_no):
+    """Extract a limited set of anchored first-page fields; never score them."""
+    specs = (
+        ("taxYear", "Tax Year", "R.E. Taxes", 65, r"\d{4}"),
+        ("contractPrice", "Contract Price", "Date of Contract", 90, None),
+        ("yearBuilt", "Year Built", "Evidence of Infestation", 65, r"\d{4}"),
+        ("effectiveAge", "Effective Age (Yrs)", "Dampness", 45, r"\d{1,3}"),
+    )
+    def anchors(label):
+        return page.search(label, regex=False) or []
+    if not all(len(anchors(label)) == 1 for label in (
+            "Property Address", "Borrower", "Contract Price", "Year Built",
+            "Finished area above grade")):
+        return None
+    result = {}
+    for key, label, next_label, max_width, pattern in specs:
+        matches = anchors(label)
+        if len(matches) != 1:
+            result[key] = dict(raw="", value=None, status="ambiguous" if matches else "missing", page=page_no, bbox=None)
+            continue
+        m = matches[0]
+        right = min(m["x1"] + max_width, page.width)
+        neighbors = [v["x0"] for v in anchors(next_label)
+                     if v["x0"] > m["x1"] and abs(v["top"] - m["top"]) <= 3]
+        if neighbors:
+            right = min(right, min(neighbors))
+        chars = sorted((c for c in page.chars
+                        if c["x0"] >= m["x1"] - 0.1 and c["x1"] <= right + 0.01
+                        and abs(c["top"] - m["top"]) <= 3
+                        and c["text"].strip()), key=lambda c: c["x0"])
+        raw = ""
+        previous = None
+        for c in chars:
+            if previous is not None and c["x0"] - previous["x1"] > 2:
+                raw += " "
+            raw += c["text"]
+            previous = c
+        box = [min(c["x0"] for c in chars), min(c["top"] for c in chars),
+               max(c["x1"] for c in chars), max(c["bottom"] for c in chars)] if chars else None
+        if pattern is None:
+            e = evidence(raw, page_no, box)
+        else:
+            valid = bool(re.fullmatch(pattern, raw))
+            e = dict(raw=raw, value=raw if valid else None,
+                     status="extracted" if valid else ("ambiguous" if raw else "missing"),
+                     page=page_no, bbox=[round(v, 3) for v in box] if box else None)
+        result[key] = e
+    return result
+
+
 def parse(path):
     out = dict(status="review_required", score=None, subjectGla=None, appraisedValue=None,
                comparables=[], issues=[], ignoredPages=[], providerCalls=0)
@@ -552,6 +603,9 @@ def parse(path):
                 if len(ws) > 12000 or len(page.edges) > 8000:
                     raise ValueError("Page exceeds local layout limits")
                 text_seen |= bool(ws)
+                first = first_page_fields(page, n) if ws else None
+                if first is not None:
+                    out.setdefault("firstPageEvidence", []).append(first)
                 lines = page.extract_text_lines()
                 # Reconstruct only anchored reconciliation rows from nearby words.
                 for line in lines:
