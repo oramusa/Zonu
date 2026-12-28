@@ -106,6 +106,46 @@ class ParserTests(unittest.TestCase):
                 self.assertIsNone(result["score"])
                 self.assertEqual(result["providerCalls"], 0)
 
+
+    def test_first_page_subject_identifiers_preserve_leading_zeros(self):
+        c = Canvas(str(self.pdf), pagesize=(612, 1008), invariant=1)
+        c.setFont("Helvetica", 8)
+        for x, y, value in (
+            (30, 950, "Property Address"), (110, 950, "12 SAMPLE ST"),
+            (315, 950, "City"), (345, 950, "City"),
+            (450, 950, "State"), (475, 950, "NJ"),
+            (510, 950, "Zip Code"), (555, 950, "07018"),
+            (30, 938, "Borrower"), (450, 938, "County"), (490, 938, "County"),
+            (30, 926, "Legal Description"), (110, 926, "Legal Description"),
+            (30, 914, "Assessor's Parcel #"), (130, 914, "001-002"),
+            (315, 914, "Tax Year"), (365, 914, "2023"),
+            (450, 914, "R.E. Taxes"), (510, 914, "$ 0"),
+            (30, 902, "Neighborhood Name"), (130, 902, "Sample"),
+            (315, 902, "Map Reference"), (390, 902, "001"),
+            (450, 902, "Census Tract"), (520, 902, "0413.00"),
+            (30, 800, "Contract Price $"), (135, 800, "Date of Contract"),
+            (30, 300, "Year Built"), (95, 300, "2002"),
+            (30, 288, "Effective Age (Yrs)"), (105, 288, "0"),
+            (30, 210, "Finished area above grade"),
+        ):
+            c.drawString(x, y, value)
+        c.save()
+        result = parse(self.pdf)
+        fields, = result["firstPageEvidence"]
+        expected = dict(propertyAddress="12 SAMPLE ST", city="City", state="NJ",
+                        zipCode="07018", county="County", legalDescription="Legal Description",
+                        parcelNumber="001-002", realEstateTaxes="0", neighborhoodName="Sample",
+                        mapReference="001", censusTract="0413.00")
+        for key, value in expected.items():
+            with self.subTest(field=key):
+                e = fields[key]
+                self.assertEqual(e["value"], value)
+                self.assertEqual(e["status"], "extracted")
+                self.assertEqual(e["page"], 1)
+                self.assertGreater(e["bbox"][2], e["bbox"][0])
+        self.assertIsNone(result["score"])
+        self.assertEqual(result["providerCalls"], 0)
+
     def test_first_page_not_inferred_from_comparable_grid(self):
         fixture(self.pdf)
         self.assertNotIn("firstPageEvidence", parse(self.pdf))
