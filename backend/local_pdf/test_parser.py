@@ -218,6 +218,47 @@ class ParserTests(unittest.TestCase):
         self.assertEqual(checks[0]["firstPage"]["page"], 1)
         self.assertEqual(first["zipCode"]["value"], "08701")
 
+
+    def test_neighborhood_checkbox_selection_and_ambiguity(self):
+        import pdfplumber
+        from parser import first_page_neighborhood
+        for mode, expected, value in (
+            ("text", "extracted", "Suburban"),
+            ("vector", "extracted", "Suburban"),
+            ("empty", "missing", None),
+            ("single_line", "missing", None),
+            ("multiple", "ambiguous", None),
+        ):
+            with self.subTest(mode=mode):
+                c = Canvas(str(self.pdf), pagesize=(612, 792), invariant=1)
+                c.setFont("Helvetica", 8)
+                c.drawString(60, 700, "Neighborhood Characteristics")
+                c.drawString(30, 688, "Location")
+                for i, label in enumerate(("Urban", "Suburban", "Rural")):
+                    x = 80 + 55*i
+                    c.rect(x, 687, 8, 8)
+                    c.drawString(x+11, 688, label)
+                    if mode == "text" and i == 1:
+                        c.drawString(x+1, 688, "X")
+                    if (mode in ("vector", "single_line") and i == 1
+                            or mode == "multiple" and i in (0, 1)):
+                        c.line(x, 687, x+8, 695)
+                        if mode != "single_line":
+                            c.line(x, 695, x+8, 687)
+                c.save()
+                with pdfplumber.open(self.pdf) as pdf:
+                    result = first_page_neighborhood(pdf.pages[0], 1)
+                e = result["neighborhoodLocation"]
+                self.assertEqual(e["status"], expected)
+                self.assertEqual(e["value"], value)
+                self.assertEqual(len(e["options"]), 3)
+                self.assertEqual(e["page"], 1)
+                if expected == "extracted":
+                    self.assertIsNotNone(e["bbox"])
+                    self.assertEqual(e["raw"], "X" if mode == "text" else "graphical_x")
+                else:
+                    self.assertIsNone(e["bbox"])
+
     def test_first_page_not_inferred_from_comparable_grid(self):
         fixture(self.pdf)
         self.assertNotIn("firstPageEvidence", parse(self.pdf))
