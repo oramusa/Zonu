@@ -261,6 +261,42 @@ class ParserTests(unittest.TestCase):
 
 
 
+
+    def test_improvement_materials_and_basement_values(self):
+        import pdfplumber
+        from parser import first_page_improvement_materials
+        for area, percent, status in (("0","0","extracted"),
+                                      ("2,475","50","extracted"),
+                                      ("1656","101","ambiguous"),
+                                      ("","", "missing")):
+            with self.subTest(area=area,percent=percent):
+                c=Canvas(str(self.pdf),pagesize=(612,792),invariant=1)
+                c.setFont("Helvetica",8)
+                for x,y,label in (
+                    (60,700,"General Description"),
+                    (30,676,"# of Stories"),(100,676,"2"),
+                    (30,640,"Design (Style)"),(100,640,"Traditional"),
+                    (170,664,"Basement Area"),(265,664,area),(292,664,"sq.ft."),
+                    (170,652,"Basement Finish"),(285,652,percent),(301,652,"%"),
+                    (313,688,"Foundation Walls"),(385,688,"Concrete/Avg"),
+                    (465,688,"Floors"),(510,688,"Cpt/Tile/Avg+"),
+                    (313,652,"Gutters & Downspouts"),(410,652,"None"),
+                    (465,676,"Walls"),(510,676,"Drywall/Avg"),
+                ):
+                    c.drawString(x,y,label)
+                c.save()
+                with pdfplumber.open(self.pdf) as pdf:
+                    fields=first_page_improvement_materials(pdf.pages[0],1)
+                self.assertEqual(fields["basementArea"]["value"],area.replace(",","") or None)
+                self.assertEqual(fields["basementFinishPct"]["status"],status)
+                self.assertEqual(fields["basementFinishPct"]["value"],percent if status=="extracted" else None)
+                for key,value in (("stories","2"),("designStyle","Traditional"),
+                                  ("foundationWalls","Concrete/Avg"),("floors","Cpt/Tile/Avg+"),
+                                  ("guttersDownspouts","None"),("interiorWalls","Drywall/Avg")):
+                    self.assertEqual(fields[key]["value"],value)
+                    self.assertEqual(fields[key]["page"],1)
+                    self.assertIsNotNone(fields[key]["bbox"])
+
     def test_site_checkboxes_and_descriptions(self):
         import pdfplumber
         from parser import first_page_site_checkboxes, first_page_site_descriptions
