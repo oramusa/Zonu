@@ -143,7 +143,7 @@ def grid(table, page_words, page_no):
     return dict(subject=extract(tagged["grossLivingArea"], subject, page_words, area=True), comps=comps)
 
 
-def description_fields(lines, ws, page_no, vertical_edges, chars, centers, ac, adj, net, edges=()):
+def description_fields(lines, ws, page_no, vertical_edges, chars, centers, ac, adj, net):
     """Read descriptions only from independently bounded physical cells."""
     from pdfplumber.utils import extract_words
     patterns = {
@@ -195,15 +195,7 @@ def description_fields(lines, ws, page_no, vertical_edges, chars, centers, ac, a
             left, right = max(lefts), min(rights)
             if not 40 <= right-left <= 100 or any(left < x < right for x in ac):
                 continue
-            anchor = line["top"] + 3
-            ys = sorted({e["top"] for e in edges
-                         if e["x0"] <= left + 2 and e["x1"] >= right - 2})
-            above = [y for y in ys if y <= anchor]
-            below = [y for y in ys if y > anchor]
-            top, bottom = line["top"]-2, line["bottom"]+2
-            if above and below and 7 <= min(below)-max(above) <= 26:
-                top, bottom = max(above), min(below)
-            box = [left, top, right, bottom]
+            box = [left, line["top"]-2, right, line["bottom"]+2]
             selected = extract_words(words(chars, box)) if chars else words(ws, box)
             raw = clean(" ".join(w["text"] for w in sorted(selected, key=lambda w:w["x0"])))
             def store(k, value):
@@ -219,8 +211,8 @@ def description_fields(lines, ws, page_no, vertical_edges, chars, centers, ac, a
                 store(key, str(int(raw)) if re.fullmatch(r"\d{1,3}", raw) else None)
             elif key in ("quality", "condition"):
                 store(key, raw.upper() if re.fullmatch(("Q" if key == "quality" else "C") + "[1-6]", raw, re.I) else None)
-            elif key == "basement" and re.search(r"\d+rr\d+br", raw, re.I):
-                store(key, None)
+            elif key == "basement":
+                store(key, raw if re.fullmatch(r"\d[\d,]*sf(?:\d[\d,]*sf(?:in|wo|wu)?)?", raw, re.I) else None)
             elif key == "financing" and ";" in raw:
                 store(key, None)
             else:
@@ -459,7 +451,7 @@ def coordinate_grid(lines, ws, page_no, edges=(), vertical_edges=(), chars=()):
                     box = [min(w["x0"] for w in group), min(w["top"] for w in group),
                            max(w["x1"] for w in group), max(w["bottom"] for w in group)]
                     printed[j] = dict(evidence(m[1].replace(" ", ""), page_no, box), raw=raw)
-    descriptions = description_fields(lines, ws, page_no, vertical_edges, chars, centers, ac, adj, net, edges)
+    descriptions = description_fields(lines, ws, page_no, vertical_edges, chars, centers, ac, adj, net)
     comps = []
     for i in range(3):
         ne, ve, gross = totals(i)
