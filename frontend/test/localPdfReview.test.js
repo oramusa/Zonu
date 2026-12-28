@@ -30,7 +30,7 @@ test('local Form 1004 preserves unscored status and source evidence', async () =
     assert.equal(scoreColor(null), '#64748b');
     assert.match(plainLanguageSummary(result), /no risk score/);
     const html = renderToStaticMarkup(React.createElement(Panel, { result }));
-    for (const expected of ['Hosted AI calls: 0', 'Adjustment cells captured: 4', 'Partial grid extraction', 'Blank source cell', '-15000', '15000', '>0</td>', 'page 4']) assert.ok(html.includes(expected), expected);
+    for (const expected of ['Hosted AI calls: 0', 'Adjustment cells captured: 4', 'Partial grid extraction', 'Blank source cell', '-$15,000', '+$15,000', '>$0</div>', 'page 4']) assert.ok(html.includes(expected), expected);
     assert.equal(renderToStaticMarkup(React.createElement(Panel, { result: { qualityScore: 12 } })), '');
     assert.equal(computeScore({ salesComparison: { comps: [] } }).score, 0);
   } finally { await server.close(); }
