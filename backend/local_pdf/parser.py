@@ -1040,6 +1040,15 @@ def first_page_improvement_materials(page, page_no):
         ("trimFinish","Trim/Finish",465,600,32,40,None,"text"),
         ("bathFloor","Bath Floor",465,600,44,53,None,"text"),
         ("bathWainscot","Bath Wainscot",465,600,55,66,None,"text"),
+        ("drivewayCapacity","# of Cars",515,600,79,90,None,"integer"),
+        ("drivewaySurface","Driveway Surface",465,600,90,104,None,"text"),
+        ("garageCapacity","# of Cars",515,600,102,116,None,"integer"),
+        ("carportCapacity","# of Cars",515,600,114,128,None,"integer"),
+        ("heatingFuel","Fuel",240,310,102,116,None,"text"),
+        ("fireplaceCount","Fireplace(s) #",310,393,102,116,None,"integer"),
+        ("woodstoveCount","Woodstove(s) #",390,465,90,104,None,"integer"),
+        ("fenceDescription","Fence",390,465,102,116,None,"text"),
+        ("patioDeckDescription","Patio/Deck",310,393,114,128,None,"text"),
     )
     for key,label,xmin,xmax,lo,hi,end,kind in specs:
         rows = [m for m in page.search(label,regex=False) or []
