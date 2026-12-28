@@ -53,7 +53,12 @@ export function evaluateLocalComparableFields(result, overrides = {}) {
   const descriptions = {site:'site',actualAge:'actualAge',qualityOfConstruction:'quality',condition:'condition'};
   function verifiedValues(v, evidence, subjectMode = false) {
     const out = {};
-    if (matches(subjectMode ? raw?.subjectGla : evidence?.fields?.grossLivingArea,v.grossLivingArea))
+    const gla = subjectMode ? raw?.subjectGla : evidence?.fields?.grossLivingArea;
+    const glaVerified = subjectMode && Array.isArray(gla?.evidence)
+      ? gla.status === 'extracted' && String(gla.value) === String(v.grossLivingArea) &&
+        gla.evidence.length > 0 && gla.evidence.every(e => matches(e,v.grossLivingArea))
+      : matches(gla,v.grossLivingArea);
+    if (glaVerified)
       out.grossLivingArea = v.grossLivingArea;
     for (const [key,source] of Object.entries(descriptions)) {
       const cells = subjectMode ? (raw?.subjectDescriptionEvidence || []).map(d=>d[source]).filter(e=>e != null) : [evidence?.descriptions?.[source]];
