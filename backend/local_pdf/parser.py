@@ -501,9 +501,9 @@ def coordinate_grid(lines, ws, page_no, edges=(), vertical_edges=(), chars=()):
                             address_labels = [w for w in ws if w["text"].lower() == "address"
                                       and w["x0"] < bounds[0]
                                       and abs(w["top"] - line["top"]) <= 2]
-                            if len(address_labels) != 1:
+                            if not address_labels:
                                 continue
-                            left = address_labels[0]["x1"] + 0.5
+                            left = min(address_labels, key=lambda w:w["x0"])["x1"] + 0.5
                         box = [left, top, bounds[i+1], bottom]
                         selected = extract_words(words(chars, box), x_tolerance=2) if chars else words(ws, box)
                         # Cluster by baseline before sorting horizontally.
