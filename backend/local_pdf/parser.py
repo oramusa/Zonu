@@ -547,8 +547,8 @@ def first_page_fields(page, page_no):
     )
     def anchors(label):
         return page.search(label, regex=False) or []
-    if not all(len(anchors(label)) == 1 for label in (
-            "Property Address", "Borrower", "Contract Price", "Year Built",
+    if not anchors("Borrower") or not all(len(anchors(label)) == 1 for label in (
+            "Property Address", "Contract Price", "Year Built",
             "Finished area above grade")):
         return None
     result = {}
