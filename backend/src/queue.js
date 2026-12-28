@@ -79,10 +79,10 @@ export const analysisQueue = new Queue('appraisal-analysis', {
 export const worker = new Worker(
   'appraisal-analysis',
   async (job) => {
-    const { analysisId, base64Pdf, policyContext } = job.data;
+    const { analysisId, base64Pdf, policyContext, riskThresholds = {} } = job.data;
     await markProcessing(analysisId);
     try {
-      const parsed = await extractLocalPdf(base64Pdf);
+      const parsed = await extractLocalPdf(base64Pdf, riskThresholds);
       const scoreDetail = parsed._scoreDetail;
       attachPolicyReview(parsed, policyContext, { ingestionPath: 'legacy-pdf' });
 
