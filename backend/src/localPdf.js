@@ -22,18 +22,46 @@ export async function extractLocalPdf(base64Pdf) {
     const raw = JSON.parse(output.stdout);
     if (raw.score !== null || raw.providerCalls !== 0 || !Array.isArray(raw.comparables) || !Array.isArray(raw.issues)) throw new Error('Invalid local extraction result.');
     const value = e => e?.status === 'extracted' ? e.value : null;
+    const descriptions = d => {
+      const v = k => value(d?.[k]);
+      return {
+        address: v('address'), proximity: v('proximity'),
+        dataSource: v('dataSource'), verificationSource: v('verificationSource'),
+        saleOrFinancingConcessions: [v('financing'), v('concessions')].filter(x => x != null).join(' / ') || null,
+        dateOfSale: v('saleDate'), location: v('location'),
+        leasehold: v('leasehold'), site: v('site'), view: v('view'),
+        designStyle: v('design'), qualityOfConstruction: v('quality'), condition: v('condition'),
+        actualAge: v('actualAge'), roomCountTotal: v('totalRooms'),
+        aboveGradeBedrooms: v('bedrooms'), aboveGradeBaths: v('bathrooms'),
+        basementFinished: v('basement'), roomsBelowGrade: v('roomsBelowGrade'),
+        functionalUtility: v('functionalUtility'), heatingCooling: v('heatingCooling'),
+        energyEfficientItems: v('energyEfficientItems'), garageCarport: v('garageCarport'),
+        porchPatioDeck: v('porchPatioDeck'),
+        otherFeatures: ['amenities1','amenities2','poolSpa'].map(v).filter(x => x != null).join(' / ') || null
+      };
+    };
+    const subjectEvidence = {};
+    for (const d of raw.subjectDescriptionEvidence || []) {
+      for (const [k,e] of Object.entries(d)) {
+        if (!(k in subjectEvidence)) subjectEvidence[k] = e;
+        else if (value(subjectEvidence[k]) !== value(e)) subjectEvidence[k] = {status:'ambiguous'};
+      }
+    }
+    const sv = {...descriptions(subjectEvidence), grossLivingArea: value(raw.subjectGla)};
     return {
-      subject: {}, marketConditions: {}, appraiser: {},
-      siteAndImprovements: { grossLivingArea: value(raw.subjectGla) },
+      subject: { propertyAddress: sv.address, address: sv.address, propertyRights: sv.leasehold }, marketConditions: {}, appraiser: {},
+      siteAndImprovements: { grossLivingArea: sv.grossLivingArea, lotSize: sv.site, quality: sv.qualityOfConstruction, condition: sv.condition, roomCountTotal: sv.roomCountTotal, bedrooms: sv.aboveGradeBedrooms, bathrooms: sv.aboveGradeBaths, basement: sv.basementFinished, roomsBelowGrade: sv.roomsBelowGrade, functionalUtility: sv.functionalUtility, heatingCooling: sv.heatingCooling, energyEfficientItems: sv.energyEfficientItems, garage: sv.garageCarport, porchPatioDeck: sv.porchPatioDeck, otherFeatures: sv.otherFeatures },
       salesComparison: { appraisedValue: value(raw.appraisedValue), comps: raw.comparables.map(c => ({
         compNumber: c.number, page: c.numberEvidence?.page,
+        ...descriptions(c.descriptions),
+        grossAdjustmentPct: value(c.grossAdjustmentPercent),
         ...Object.fromEntries(Object.entries(c.fields).map(([k,e]) => [k,value(e)]))
       })) },
       narrativeTexts: {}, flags: [], qualityScore: null,
       recommendation: 'review', qualitySummary: 'Local extraction is preliminary; full source review required. No risk score was produced.',
       biasAnalysis: { riskLevel: 'unknown', findings: [], summary: 'Narrative extraction is not validated; Fair Housing review not performed.' },
       extractionAudit: { method: 'local-pdfplumber', providerCalls: 0, status: raw.status, evidence: raw },
-      _scoreDetail: { score: null, recommendation: 'review', flags: [] }
+      _scoreDetail: { score: null, recommendation: 'review', flags: [], subjectValues: sv, compScores: [] }
     };
   } finally { await rm(dir, { recursive: true, force: true }); }
 }
