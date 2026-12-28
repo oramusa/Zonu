@@ -147,11 +147,19 @@ def description_fields(lines, ws, page_no, vertical_edges, chars, centers, ac, a
     """Read descriptions only from independently bounded physical cells."""
     from pdfplumber.utils import extract_words
     patterns = {
-        "site": r"^Site(?:\\s|$)", "quality": r"^Quality of Construction\\b",
-        "actualAge": r"^Actual Age\\b", "condition": r"^Condition\\b",
-        "roomCount": r"^Room Count\\b",
+        "site": r"^Site(?:\s|$)", "quality": r"^Quality of Construction\b",
+        "actualAge": r"^Actual Age\b", "condition": r"^Condition\b",
+        "roomCount": r"^Room Count\b",
     }
     result = [{} for _ in centers]
+    # Use the quality row to establish full description widths; room rows
+    # contain additional internal dividers that are not column boundaries.
+    anchors = [l for l in lines if adj["top"] < l["top"] < net["top"]
+               and re.match(r"^Quality of Construction\b", clean(l["text"]), re.I)]
+    if len(anchors) != 1:
+        return result
+    anchor_y = (anchors[0]["top"] + anchors[0]["bottom"]) / 2
+    borders = sorted(e["x0"] for e in vertical_edges if e["top"] <= anchor_y <= e["bottom"])
     for key, pattern in patterns.items():
         matches = [l for l in lines if adj["top"] < l["top"] < net["top"]
                    and re.match(pattern, clean(l["text"]), re.I)]
@@ -159,7 +167,6 @@ def description_fields(lines, ws, page_no, vertical_edges, chars, centers, ac, a
             continue
         line = matches[0]
         y = (line["top"] + line["bottom"]) / 2
-        borders = sorted(e["x0"] for e in vertical_edges if e["top"] <= y <= e["bottom"])
         for i, center in enumerate(centers):
             lefts = [x for x in borders if x < center]
             rights = [x for x in borders if x > center]
@@ -174,14 +181,14 @@ def description_fields(lines, ws, page_no, vertical_edges, chars, centers, ac, a
             def store(k, value):
                 result[i][k] = dict(raw=raw, value=value, status="extracted" if value is not None else ("missing" if not raw else "ambiguous"), page=page_no, bbox=box)
             if key == "roomCount":
-                m = re.fullmatch(r"(\\d+)\\s+(\\d+)\\s+(\\d+(?:\\.\\s*\\d+)?)", raw)
+                m = re.fullmatch(r"(\d+)\s+(\d+)\s+(\d+(?:\.\s*\d+)?)", raw)
                 for j, k in enumerate(("totalRooms", "bedrooms", "bathrooms"), 1):
                     store(k, m[j].replace(" ", "") if m else None)
             elif key == "site":
-                m = re.fullmatch(r"([\\d,]+)\\s*(?:sf|sq\\.?\\s*ft\\.?)", raw, re.I)
+                m = re.fullmatch(r"([\d,]+)\s*(?:sf|sq\.?\s*ft\.?)", raw, re.I)
                 store("site", str(int(m[1].replace(",", ""))) if m else None)
             elif key == "actualAge":
-                store(key, str(int(raw)) if re.fullmatch(r"\\d{1,3}", raw) else None)
+                store(key, str(int(raw)) if re.fullmatch(r"\d{1,3}", raw) else None)
             else:
                 store(key, raw.upper() if re.fullmatch(("Q" if key == "quality" else "C") + "[1-6]", raw, re.I) else None)
     return result
