@@ -7,7 +7,7 @@ import { fileURLToPath } from 'node:url';
 import { evaluateLocalComparableFields } from './localPdfRisk.js';
 const run = promisify(execFile);
 const cli = fileURLToPath(new URL('../local_pdf/cli.py', import.meta.url));
-export async function extractLocalPdf(base64Pdf) {
+export async function extractLocalPdf(base64Pdf, thresholds = {}) {
   const buffer = Buffer.from(base64Pdf, 'base64');
   if (buffer.length > 15 * 1024 * 1024 || buffer.subarray(0,5).toString() !== '%PDF-') throw new Error('Invalid local PDF input.');
   const dir = await mkdtemp(join(tmpdir(), 'local-appraisal-'));
@@ -73,7 +73,7 @@ export async function extractLocalPdf(base64Pdf) {
       extractionAudit: { method: 'local-pdfplumber', providerCalls: 0, status: raw.status, evidence: raw },
       _scoreDetail: { score: null, recommendation: 'review', flags: [], subjectValues: sv, compScores: [] }
     };
-    result._scoreDetail = evaluateLocalComparableFields(result);
+    result._scoreDetail = evaluateLocalComparableFields(result, thresholds);
     result.flags = result._scoreDetail.flags;
     return result;
   } finally { await rm(dir, { recursive: true, force: true }); }
