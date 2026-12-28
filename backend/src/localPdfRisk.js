@@ -80,13 +80,15 @@ export function evaluateLocalComparableFields(result, overrides = {}) {
     const checked = selected.filter(f => c[f.key] != null &&
       (f.key === 'netAdjustmentPct' || f.key === 'grossAdjustmentPct' || sv[f.key] != null));
     const evaluated = computeCompScore(c, sv, checked, options);
-    const flags = evaluated.flags.map(f => ({
+    const flags = evaluated.flags.filter(f => !['exteriorQuality','exteriorCondition'].includes(f.fieldKey)).map(f => ({
       ...f, comp: comp.compNumber, compAddress: comp.address,
-      explanation: f.explanation,
+      field: f.fieldKey === 'interiorQuality' ? 'Quality of Construction' : f.fieldKey === 'interiorCondition' ? 'Condition' : f.field,
+      points: ['interiorQuality','interiorCondition'].includes(f.fieldKey) ? f.points + (evaluated.flags.find(other => other.fieldKey === f.fieldKey.replace('interior','exterior'))?.points || 0) : f.points,
+      explanation: f.explanation.replace(/^Interior Quality:/,'Quality of Construction:').replace(/^Interior Condition:/,'Condition:'),
       preliminary: true
     }));
     compScores.push({compNumber: comp.compNumber, score: null, flags,
-      red: evaluated.red, yellow: evaluated.yellow, total: checked.length,
+      red: flags.filter(f=>f.severity==='red').length, yellow: flags.filter(f=>f.severity==='yellow').length, total: checked.filter(f=>!['exteriorQuality','exteriorCondition'].includes(f.key)).length,
       evaluatedFields: checked.map(f => f.key),
       unevaluatedFields: fields.filter(f => !checked.some(k => k.key === f.key)).map(f => f.key)});
   }
