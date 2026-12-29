@@ -857,6 +857,10 @@ class ParserTests(unittest.TestCase):
                     ("patioDeckDescription",312,580,"Patio/Deck",365,"DECK",False),
                 )
 
+                c.drawString(478,616,"Driveway")
+                c.drawString(478,592,"Garage")
+                c.drawString(478,580,"Carport")
+
                 for key,x,y,label,vx,value,numeric in rows:
                     c.drawString(x,y,label)
                     c.drawString(vx,y,value)
@@ -889,6 +893,74 @@ class ParserTests(unittest.TestCase):
                         self.assertIsNotNone(field["bbox"],key)
                         self.assertAlmostEqual(
                             field["bbox"][0],vx,places=1
+                        )
+                    else:
+                        self.assertIsNone(field["bbox"],key)
+
+
+    def test_compact_parking_capacity_rows(self):
+        import pdfplumber
+        from parser import first_page_improvement_materials
+
+        for mode in ("valid", "zero", "blank", "invalid"):
+            with self.subTest(mode=mode):
+                c = Canvas(
+                    str(self.pdf),
+                    pagesize=(612,792),
+                    invariant=1
+                )
+                c.setFont("Helvetica",7)
+                c.drawString(60,700,"General Description")
+
+                values = {
+                    "valid": ("2","2","0"),
+                    "zero": ("0","0","0"),
+                    "blank": ("","",""),
+                    "invalid": ("ABC","-1","1.5"),
+                }[mode]
+
+                rows = (
+                    ("drivewayCapacity","Driveway",619.52),
+                    ("garageCapacity","Garage",596.72),
+                    ("carportCapacity","Carport",585.32),
+                )
+
+                for (key,label,y),value in zip(rows,values):
+                    c.drawString(478,y,label)
+                    c.drawString(516,y,"# of Cars")
+                    c.drawString(566,y-.61,value)
+
+                c.save()
+
+                with pdfplumber.open(self.pdf) as pdf:
+                    fields = first_page_improvement_materials(
+                        pdf.pages[0],3
+                    )
+
+                for (key,label,y),value in zip(rows,values):
+                    field = fields[key]
+
+                    expected = (
+                        value if mode in ("valid","zero")
+                        else None
+                    )
+
+                    status = {
+                        "valid": "extracted",
+                        "zero": "extracted",
+                        "blank": "missing",
+                        "invalid": "ambiguous",
+                    }[mode]
+
+                    self.assertEqual(field["value"],expected,key)
+                    self.assertEqual(field["status"],status,key)
+                    self.assertEqual(field["raw"],value,key)
+                    self.assertEqual(field["page"],3,key)
+
+                    if value:
+                        self.assertIsNotNone(field["bbox"],key)
+                        self.assertAlmostEqual(
+                            field["bbox"][0],566,places=1
                         )
                     else:
                         self.assertIsNone(field["bbox"],key)

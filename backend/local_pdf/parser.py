@@ -1503,6 +1503,42 @@ def first_page_improvement_materials(page, page_no):
     for key,label,xmin,xmax,lo,hi,end,kind in specs:
         rows = [m for m in page.search(label,regex=False) or []
                 if xmin<=m["x0"]<xmax and top+lo<=m["top"]<=top+hi]
+        capacity_anchors = {
+            "drivewayCapacity": ("Driveway", 78, 90),
+            "garageCapacity": ("Garage", 101, 116),
+            "carportCapacity": ("Carport", 112, 128),
+        }
+
+        if key in capacity_anchors:
+            anchor_label, anchor_lo, anchor_hi = (
+                capacity_anchors[key]
+            )
+
+            parking_rows = [
+                m for m in page.search(
+                    anchor_label, regex=False
+                ) or []
+                if 475 <= m["x0"] <= 515
+                and top + anchor_lo <= m["top"]
+                <= top + anchor_hi
+            ]
+
+            if len(parking_rows) != 1:
+                continue
+
+            parking_row = parking_rows[0]
+
+            rows = [
+                m for m in page.search(
+                    "# of Cars", regex=False
+                ) or []
+                if xmin <= m["x0"] < xmax
+                and m["x0"] >= parking_row["x1"]
+                and abs(
+                    m["top"] - parking_row["top"]
+                ) <= 2
+            ]
+
         if len(rows)!=1:
             continue
         row=rows[0]
