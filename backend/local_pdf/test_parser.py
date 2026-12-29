@@ -226,7 +226,7 @@ class ParserTests(unittest.TestCase):
             ("text", "extracted", "Suburban"),
             ("vector", "extracted", "Suburban"),
             ("empty", "missing", None),
-            ("single_line", "missing", None),
+            ("single_line", "ambiguous", None),
             ("multiple", "ambiguous", None),
         ):
             with self.subTest(mode=mode):
@@ -266,6 +266,403 @@ class ParserTests(unittest.TestCase):
 
 
 
+
+
+
+
+    def test_checkbox_enclosing_form_border(self):
+        import pdfplumber
+        from parser import detect_checkbox_mark
+
+        cases = (
+            ("empty",False,"extracted"),
+            ("text_x",True,"extracted"),
+            ("graphical_x",True,"extracted"),
+            ("filled_mark",None,"ambiguous"),
+            ("partial_mark",None,"ambiguous"),
+            ("filled_enclosure",None,"ambiguous"),
+            ("crossing_border",None,"ambiguous"),
+        )
+
+        for mode,expected,status in cases:
+            with self.subTest(mode=mode):
+                c = Canvas(
+                    str(self.pdf),
+                    pagesize=(612,1008),
+                    invariant=1
+                )
+
+                c.setLineWidth(4.4)
+                c.rect(
+                    20,60,570,873,
+                    stroke=1,fill=0
+                )
+
+                c.setLineWidth(.4)
+                c.setFont("Helvetica",7)
+
+                x,y = 100,600
+                c.rect(x,y,8,8)
+
+                if mode == "text_x":
+                    c.drawString(x+1,y+1,"X")
+
+                if mode in ("graphical_x","partial_mark"):
+                    c.line(x,y,x+8,y+8)
+
+                    if mode == "graphical_x":
+                        c.line(x,y+8,x+8,y)
+
+                if mode == "filled_mark":
+                    c.rect(
+                        x+3,y+3,2,2,
+                        stroke=0,fill=1
+                    )
+
+                if mode == "filled_enclosure":
+                    c.rect(
+                        x-5,y-5,18,18,
+                        stroke=0,fill=1
+                    )
+
+                if mode == "crossing_border":
+                    c.rect(
+                        x+3,y-5,20,20,
+                        stroke=1,fill=0
+                    )
+
+                c.save()
+
+                with pdfplumber.open(self.pdf) as pdf:
+                    page = pdf.pages[0]
+
+                    boxes = [
+                        r for r in page.rects
+                        if not r.get("fill")
+                        and abs(r["width"]-8)<.1
+                        and abs(r["height"]-8)<.1
+                    ]
+
+                    self.assertEqual(len(boxes),1)
+
+                    value,raw,actual = detect_checkbox_mark(
+                        page,boxes[0]
+                    )
+
+                    self.assertIs(value,expected)
+                    self.assertEqual(actual,status)
+
+                    if status == "ambiguous":
+                        self.assertTrue(raw)
+
+
+    def test_unsupported_checkbox_marks(self):
+        import pdfplumber
+        from parser import detect_checkbox_mark
+
+        cases = (
+            ("empty", False, "extracted"),
+            ("text_x", True, "extracted"),
+            ("graphical_x", True, "extracted"),
+            ("unknown_text", None, "ambiguous"),
+            ("partial_line", None, "ambiguous"),
+            ("short_line", None, "ambiguous"),
+            ("filled_rectangle", None, "ambiguous"),
+            ("filled_circle", None, "ambiguous"),
+            ("nearby_mark", False, "extracted"),
+            ("border_line", False, "extracted"),
+            ("mixed_marks", None, "ambiguous"),
+        )
+
+        for mode, expected, status in cases:
+            with self.subTest(mode=mode):
+                c = Canvas(
+                    str(self.pdf),
+                    pagesize=(612,792),
+                    invariant=1
+                )
+
+                c.setFont("Helvetica",7)
+                x, y = 100, 600
+                c.rect(x,y,8,8)
+
+                if mode in ("text_x", "mixed_marks"):
+                    c.drawString(x+1,y+1,"X")
+
+                if mode == "graphical_x":
+                    c.line(x,y,x+8,y+8)
+                    c.line(x,y+8,x+8,y)
+
+                if mode == "unknown_text":
+                    c.drawString(x+1,y+1,"?")
+
+                if mode == "partial_line":
+                    c.line(x,y,x+8,y+8)
+
+                if mode == "short_line":
+                    c.line(x+2,y+4,x+6,y+4)
+
+                if mode in ("filled_rectangle", "mixed_marks"):
+                    c.rect(
+                        x+3,y+3,2,2,
+                        stroke=0,fill=1
+                    )
+
+                if mode == "filled_circle":
+                    c.circle(
+                        x+4,y+4,2,
+                        stroke=0,fill=1
+                    )
+
+                if mode == "nearby_mark":
+                    c.drawString(x+12,y+1,"X")
+
+                if mode == "border_line":
+                    c.line(x,y,x+8,y)
+
+                c.save()
+
+                with pdfplumber.open(self.pdf) as pdf:
+                    page = pdf.pages[0]
+
+                    boxes = [
+                        r for r in page.rects
+                        if not r.get("fill")
+                        and abs(r["width"]-8)<.1
+                        and abs(r["height"]-8)<.1
+                    ]
+
+                    self.assertEqual(len(boxes),1)
+
+                    value, raw, actual = detect_checkbox_mark(
+                        page, boxes[0]
+                    )
+
+                    self.assertIs(value,expected)
+                    self.assertEqual(actual,status)
+
+                    if status == "ambiguous":
+                        self.assertTrue(raw)
+
+                    if expected is False:
+                        self.assertEqual(raw,"")
+
+
+    def test_grouped_checkbox_unsupported_mark(self):
+        import pdfplumber
+        from parser import first_page_neighborhood
+
+        for mode in (
+            "unknown_only",
+            "valid_plus_unknown",
+            "valid_plus_partial",
+        ):
+            with self.subTest(mode=mode):
+                c = Canvas(
+                    str(self.pdf),
+                    pagesize=(612,792),
+                    invariant=1
+                )
+
+                c.setFont("Helvetica",8)
+                c.drawString(
+                    60,700,"Neighborhood Characteristics"
+                )
+                c.drawString(30,688,"Location")
+
+                for i,label in enumerate(
+                    ("Urban","Suburban","Rural")
+                ):
+                    x = 80+55*i
+                    c.rect(x,687,8,8)
+                    c.drawString(x+11,688,label)
+
+                    if i == 0 and mode != "unknown_only":
+                        c.drawString(x+1,688,"X")
+
+                    if i == 1:
+                        if mode == "valid_plus_partial":
+                            c.line(x,687,x+8,695)
+                        else:
+                            c.drawString(x+1,688,"?")
+
+                c.save()
+
+                with pdfplumber.open(self.pdf) as pdf:
+                    fields = first_page_neighborhood(
+                        pdf.pages[0],1
+                    )
+
+                field = fields["neighborhoodLocation"]
+
+                self.assertIsNone(field["value"])
+                self.assertEqual(field["status"],"ambiguous")
+                self.assertIsNone(field["bbox"])
+                self.assertEqual(field["page"],1)
+
+                option = field["options"][1]
+
+                self.assertIsNone(option["selected"])
+                self.assertEqual(option["status"],"ambiguous")
+                self.assertIsNotNone(option["bbox"])
+                self.assertTrue(option["mark"])
+
+
+
+    def test_improvement_group_unsupported_marks(self):
+        import pdfplumber
+        from parser import first_page_improvement_checkboxes
+
+        for mode in (
+            "unknown_only",
+            "valid_plus_unknown",
+            "valid_plus_partial",
+            "valid_plus_filled",
+        ):
+            with self.subTest(mode=mode):
+                c = Canvas(
+                    str(self.pdf),
+                    pagesize=(612,1008),
+                    invariant=1
+                )
+
+                c.setFont("Helvetica",7)
+                c.drawString(60,700,"General Description")
+
+                def box(x,y,label,checked=False):
+                    c.rect(x,y-1,8,8)
+                    c.drawString(x+11,y,label)
+
+                    if checked:
+                        c.drawString(x+1,y,"X")
+
+                box(48,687,"One",True)
+                box(79,687,"One with Accessory Unit")
+
+                box(49,663,"Det.",mode!="unknown_only")
+                box(78,663,"Att.")
+                box(106,663,"S-Det./End Unit")
+
+                if mode == "valid_plus_partial":
+                    c.line(78,662,86,670)
+                elif mode == "valid_plus_filled":
+                    c.circle(82,666,2,stroke=0,fill=1)
+                else:
+                    c.drawString(79,663,"?")
+
+                box(29,650,"Existing",True)
+                box(70,650,"Proposed")
+                box(114,650,"Under Const.")
+
+                c.save()
+
+                with pdfplumber.open(self.pdf) as pdf:
+                    fields = first_page_improvement_checkboxes(
+                        pdf.pages[0],3
+                    )
+
+                field = fields["propertyAttachmentType"]
+
+                self.assertIsNone(field["value"])
+                self.assertEqual(field["status"],"ambiguous")
+                self.assertEqual(field["page"],3)
+                self.assertIsNone(field["bbox"])
+
+                option = field["options"][1]
+
+                self.assertIsNone(option["selected"])
+                self.assertEqual(option["status"],"ambiguous")
+                self.assertIsNotNone(option["bbox"])
+                self.assertTrue(option["mark"])
+
+                self.assertEqual(
+                    fields["unitType"]["value"],"One"
+                )
+                self.assertEqual(
+                    fields["constructionStatus"]["value"],
+                    "Existing"
+                )
+
+
+    def test_site_group_unsupported_marks(self):
+        import pdfplumber
+        from parser import first_page_site_checkboxes
+
+        for mode in (
+            "unknown_only",
+            "valid_plus_unknown",
+            "valid_plus_partial",
+            "valid_plus_filled",
+        ):
+            with self.subTest(mode=mode):
+                c = Canvas(
+                    str(self.pdf),
+                    pagesize=(612,792),
+                    invariant=1
+                )
+
+                c.setFont("Helvetica",8)
+                c.drawString(30,700,"Dimensions")
+
+                y = 627
+
+                for x,label in (
+                    (30,"Electricity"),
+                    (210,"Water"),
+                    (410,"Street"),
+                    (440,"Asphalt"),
+                ):
+                    c.drawString(x,y,label)
+
+                for i,x in enumerate(
+                    (78,108,280,310,538,570)
+                ):
+                    c.rect(x,y-1,8,8)
+
+                    if i in (2,4) or (
+                        i == 0 and mode != "unknown_only"
+                    ):
+                        c.drawString(x+1,y,"X")
+
+                    if i == 1:
+                        if mode == "valid_plus_partial":
+                            c.line(x,y-1,x+8,y+7)
+                        elif mode == "valid_plus_filled":
+                            c.rect(
+                                x+3,y+2,2,2,
+                                stroke=0,fill=1
+                            )
+                        else:
+                            c.drawString(x+1,y,"?")
+
+                c.save()
+
+                with pdfplumber.open(self.pdf) as pdf:
+                    fields = first_page_site_checkboxes(
+                        pdf.pages[0],1
+                    )
+
+                field = fields["electricity"]
+
+                self.assertIsNone(field["value"])
+                self.assertEqual(field["status"],"ambiguous")
+                self.assertEqual(field["page"],1)
+                self.assertIsNone(field["bbox"])
+
+                option = field["options"][1]
+
+                self.assertIsNone(option["selected"])
+                self.assertEqual(option["status"],"ambiguous")
+                self.assertIsNotNone(option["bbox"])
+                self.assertTrue(option["mark"])
+
+                for key in ("water","streetOwnership"):
+                    self.assertEqual(
+                        fields[key]["value"],"Public"
+                    )
+                    self.assertEqual(
+                        fields[key]["status"],"extracted"
+                    )
 
 
     def test_appliance_checkbox_fields(self):

@@ -768,26 +768,22 @@ def first_page_neighborhood(page, page_no):
                 break
             r = rects[0]
             box = [r[k] for k in ("x0","top","x1","bottom")]
-            marks = [c for c in page.chars if c["text"] in ("√","✓","✔","X","x","☒")
-                     and r["x0"] <= (c["x0"]+c["x1"])/2 <= r["x1"]
-                     and r["top"]-1 <= (c["top"]+c["bottom"])/2 <= r["bottom"]+1.5]
-            diagonals = [l for l in page.lines if all(abs(l[k]-r[k]) <= 0.8 for k in ("x0","top","x1","bottom"))
-                         and l["width"] > 4 and l["height"] > 4]
-            directions = set()
-            for l in diagonals:
-                pts = l.get("pts", [])
-                if len(pts) == 2:
-                    dx, dy = pts[1][0]-pts[0][0], pts[1][1]-pts[0][1]
-                    if dx and dy:
-                        directions.add(dx*dy > 0)
-            selected = bool(marks) or len(directions) == 2
-            boxes.append(dict(option=option, bbox=box, selected=selected,
-                              mark="".join(c["text"] for c in marks) or ("graphical_x" if len(directions)==2 else "")))
+            selected, mark, status = detect_checkbox_mark(page, r)
+
+            boxes.append(dict(
+                option=option,
+                bbox=box,
+                selected=selected,
+                mark=mark,
+                status=status,
+            ))
+
         chosen = [b for b in boxes if b["selected"]]
-        valid = len(boxes)==3 and len(chosen)==1
+        uncertain = any(b["status"] != "extracted" for b in boxes)
+        valid = len(boxes)==3 and len(chosen)==1 and not uncertain
         result[key] = dict(value=chosen[0]["option"] if valid else None,
                            raw=chosen[0]["mark"] if valid else "",
-                           status="extracted" if valid else ("ambiguous" if len(chosen)>1 or len(boxes)!=3 else "missing"),
+                           status="extracted" if valid else ("ambiguous" if len(chosen)>1 or len(boxes)!=3 or uncertain else "missing"),
                            page=page_no, bbox=chosen[0]["bbox"] if valid else None, options=boxes)
     return result
 
@@ -948,26 +944,23 @@ def first_page_site_checkboxes(page, page_no):
             boxes = []
             for option, r in zip(options, rects[offset:offset+len(options)]):
                 box = [r[k] for k in ("x0","top","x1","bottom")]
-                marks = [c for c in page.chars if c["text"] in ("√","✓","✔","X","x","☒")
-                         and r["x0"] <= (c["x0"]+c["x1"])/2 <= r["x1"]
-                         and r["top"]-1 <= (c["top"]+c["bottom"])/2 <= r["bottom"]+1.5]
-                directions = set()
-                for line in page.lines:
-                    if line["width"] <= 4 or line["height"] <= 4 or not all(abs(line[k]-r[k]) <= .8 for k in ("x0","top","x1","bottom")):
-                        continue
-                    pts = line.get("pts", [])
-                    if len(pts)==2:
-                        dx, dy = pts[1][0]-pts[0][0], pts[1][1]-pts[0][1]
-                        if dx and dy:
-                            directions.add(dx*dy>0)
-                mark = "".join(c["text"] for c in marks) or ("graphical_x" if len(directions)==2 else "")
-                boxes.append(dict(option=option,bbox=box,selected=bool(mark),mark=mark))
+                selected, mark, status = detect_checkbox_mark(page, r)
+
+                boxes.append(dict(
+                    option=option,
+                    bbox=box,
+                    selected=selected,
+                    mark=mark,
+                    status=status,
+                ))
+
             offset += len(options)
             chosen = [b for b in boxes if b["selected"]]
-            valid = len(chosen)==1
+            uncertain = any(b["status"] != "extracted" for b in boxes)
+            valid = len(chosen)==1 and not uncertain
             result[key] = dict(value=chosen[0]["option"] if valid else None,
                                raw=chosen[0]["mark"] if valid else "",
-                               status="extracted" if valid else ("ambiguous" if chosen else "missing"),
+                               status="extracted" if valid else ("ambiguous" if chosen or uncertain else "missing"),
                                page=page_no,bbox=chosen[0]["bbox"] if valid else None,options=boxes)
     return result
 
@@ -1106,54 +1099,27 @@ def first_page_improvement_checkboxes(page, page_no):
 
             used.add(tuple(bbox))
 
-            marks = [
-                c for c in page.chars
-                if c["text"] in ("√", "✓", "✔", "X", "x", "☒")
-                and r["x0"] <= (c["x0"] + c["x1"]) / 2 <= r["x1"]
-                and r["top"] - 1 <=
-                    (c["top"] + c["bottom"]) / 2
-                    <= r["bottom"] + 1.5
-            ]
-
-            directions = set()
-
-            for line in page.lines:
-                if line["width"] <= 4 or line["height"] <= 4:
-                    continue
-                if not all(
-                    abs(line[k] - r[k]) <= .8
-                    for k in ("x0", "top", "x1", "bottom")
-                ):
-                    continue
-
-                pts = line.get("pts", [])
-                if len(pts) == 2:
-                    dx = pts[1][0] - pts[0][0]
-                    dy = pts[1][1] - pts[0][1]
-                    if dx and dy:
-                        directions.add(dx * dy > 0)
-
-            mark = "".join(c["text"] for c in marks)
-            if not mark and len(directions) == 2:
-                mark = "graphical_x"
+            selected, mark, status = detect_checkbox_mark(page, r)
 
             boxes.append(dict(
                 option=option,
                 bbox=bbox,
-                selected=bool(mark),
+                selected=selected,
                 mark=mark,
+                status=status,
             ))
 
         chosen = [b for b in boxes if b["selected"]]
         complete = len(boxes) == len(options)
-        valid = complete and len(chosen) == 1
+        uncertain = any(b["status"] != "extracted" for b in boxes)
+        valid = complete and len(chosen) == 1 and not uncertain
 
         result[key] = dict(
             value=chosen[0]["option"] if valid else None,
             raw=chosen[0]["mark"] if valid else "",
             status=(
                 "extracted" if valid else
-                "ambiguous" if not complete or chosen
+                "ambiguous" if not complete or chosen or uncertain
                 else "missing"
             ),
             page=page_no,
@@ -1347,6 +1313,107 @@ def first_page_appliance_checkboxes(page, page_no):
     )
 
 
+
+def detect_checkbox_mark(page, r):
+    keys = ("x0", "top", "x1", "bottom")
+    supported = ("√", "✓", "✔", "X", "x", "☒", "×")
+
+    chars = [
+        c for c in page.chars
+        if c["text"].strip()
+        and r["x0"] <=
+            (c["x0"] + c["x1"]) / 2 <= r["x1"]
+        and r["top"] - 1 <=
+            (c["top"] + c["bottom"]) / 2
+            <= r["bottom"] + 1.5
+    ]
+
+    raw = "".join(c["text"] for c in chars)
+
+    if any(c["text"] not in supported for c in chars):
+        return None, raw, "ambiguous"
+
+    directions = set()
+    unknown = []
+
+    def overlaps_interior(obj):
+        return (
+            obj["x0"] < r["x1"] - 1
+            and obj["x1"] > r["x0"] + 1
+            and obj["top"] < r["bottom"] - 1
+            and obj["bottom"] > r["top"] + 1
+        )
+
+    for line in page.lines:
+        if not overlaps_interior(line):
+            continue
+
+        pts = line.get("pts", [])
+
+        if (
+            line["width"] > 4
+            and line["height"] > 4
+            and all(abs(line[k] - r[k]) <= .8 for k in keys)
+            and len(pts) == 2
+        ):
+            dx = pts[1][0] - pts[0][0]
+            dy = pts[1][1] - pts[0][1]
+
+            if dx and dy:
+                directions.add(dx * dy > 0)
+                continue
+
+        unknown.append("unsupported_line")
+
+    for obj in page.rects:
+        if not overlaps_interior(obj):
+            continue
+
+        if not obj.get("fill") and all(
+            abs(obj[k] - r[k]) <= .8 for k in keys
+        ):
+            continue
+
+        # An unfilled enclosing rectangle contributes
+        # only its perimeter, not its interior.
+        if not obj.get("fill") and obj.get("stroke"):
+            margin = float(obj.get("linewidth") or 0) / 2 + 1
+
+            encloses_checkbox = (
+                obj["x0"] < r["x0"] - margin
+                and obj["x1"] > r["x1"] + margin
+                and obj["top"] < r["top"] - margin
+                and obj["bottom"] > r["bottom"] + margin
+            )
+
+            if encloses_checkbox:
+                continue
+
+        unknown.append("unsupported_rectangle")
+
+    for obj in page.curves:
+        if overlaps_interior(obj):
+            unknown.append("unsupported_curve")
+
+    for obj in page.images:
+        if overlaps_interior(obj):
+            unknown.append("image_overlap")
+
+    if unknown:
+        return None, raw or ",".join(sorted(set(unknown))), "ambiguous"
+
+    if directions and len(directions) != 2:
+        return None, raw or "partial_graphical_mark", "ambiguous"
+
+    if raw:
+        return True, raw, "extracted"
+
+    if len(directions) == 2:
+        return True, "graphical_x", "extracted"
+
+    return False, "", "extracted"
+
+
 def extract_independent_checkboxes(
     page, page_no, top, specs
 ):
@@ -1410,57 +1477,12 @@ def extract_independent_checkboxes(
 
         used.add(tuple(bbox))
 
-        marks = [
-            c for c in page.chars
-            if c["text"] in (
-                "√", "✓", "✔", "X", "x", "☒"
-            )
-            and r["x0"] <=
-                (c["x0"] + c["x1"]) / 2 <= r["x1"]
-            and r["top"] - 1 <=
-                (c["top"] + c["bottom"]) / 2
-                <= r["bottom"] + 1.5
-        ]
-
-        directions = set()
-
-        for line in page.lines:
-            if line["width"] <= 4 or line["height"] <= 4:
-                continue
-
-            if not all(
-                abs(line[k] - r[k]) <= .8
-                for k in (
-                    "x0", "top", "x1", "bottom"
-                )
-            ):
-                continue
-
-            pts = line.get("pts", [])
-
-            if len(pts) == 2:
-                dx = pts[1][0] - pts[0][0]
-                dy = pts[1][1] - pts[0][1]
-
-                if dx and dy:
-                    directions.add(dx * dy > 0)
-
-        mark = "".join(c["text"] for c in marks)
-
-        if not mark and len(directions) == 2:
-            mark = "graphical_x"
-
-        if not mark and directions:
-            field.update(
-                status="ambiguous",
-                bbox=bbox,
-            )
-            continue
+        selected, mark, status = detect_checkbox_mark(page, r)
 
         field.update(
-            value=bool(mark),
+            value=selected,
             raw=mark,
-            status="extracted",
+            status=status,
             bbox=bbox,
         )
 
