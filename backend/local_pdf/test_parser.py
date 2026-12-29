@@ -267,6 +267,141 @@ class ParserTests(unittest.TestCase):
 
 
 
+
+    def test_appliance_checkbox_fields(self):
+        import tempfile
+        import pdfplumber
+        from reportlab.pdfgen import canvas
+        from parser import first_page_appliance_checkboxes
+
+        specs = [
+            ("applianceRefrigerator", "Refrigerator"),
+            ("applianceRangeOven", "Range/Oven"),
+            ("applianceDishwasher", "Dishwasher"),
+            ("applianceDisposal", "Disposal"),
+            ("applianceMicrowave", "Microwave"),
+            ("applianceWasherDryer", "Washer/Dryer"),
+            ("applianceOther", "Other"),
+        ]
+
+        layouts = [
+            (549, [67, 120, 176, 227, 270, 317, 377]),
+            (562, [67, 121, 177, 232, 277, 331, 392]),
+        ]
+
+        cases = [
+            ("text", {0, 1, 2, 4}),
+            ("text", {0, 1, 2, 3, 4, 5}),
+            ("graphic", {1, 2, 3}),
+            ("text", set()),
+            ("text", set(range(7))),
+            ("duplicate_other", {6}),
+            ("duplicate_other", set()),
+            ("missing_anchor", {1}),
+            ("missing_box", {3}),
+            ("partial", {3}),
+        ]
+
+        for y, positions in layouts:
+            for mode, selected in cases:
+                with self.subTest(
+                    y=y, mode=mode, selected=selected
+                ):
+                    with tempfile.TemporaryDirectory() as tmp:
+                        path = str(Path(tmp) / "appliances.pdf")
+
+                        c = canvas.Canvas(
+                            path, pagesize=(612, 1008)
+                        )
+                        c.setFont("Helvetica", 7)
+
+                        c.drawString(
+                            60, 700, "General Description"
+                        )
+
+                        for i, (_, label) in enumerate(specs):
+                            x = positions[i]
+
+                            if mode == "missing_anchor" and i == 0:
+                                continue
+
+                            c.drawString(x + 11, y, label)
+
+                            if mode == "missing_box" and i == 3:
+                                continue
+
+                            c.rect(x, y - 1, 8, 8)
+
+                            if i not in selected:
+                                continue
+
+                            if mode in ("graphic", "partial"):
+                                c.line(
+                                    x, y - 1, x + 8, y + 7
+                                )
+
+                                if mode == "graphic":
+                                    c.line(
+                                        x, y + 7, x + 8, y - 1
+                                    )
+                            else:
+                                c.drawString(x + 1, y, "X")
+
+                        if mode == "duplicate_other":
+                            c.rect(394, y + 12, 8, 8)
+                            c.drawString(405, y + 13, "Other")
+
+                            if 6 not in selected:
+                                c.drawString(
+                                    395, y + 13, "X"
+                                )
+
+                        c.save()
+
+                        with pdfplumber.open(path) as pdf:
+                            result = first_page_appliance_checkboxes(
+                                pdf.pages[0], 3
+                            )
+
+                        self.assertEqual(len(result), 7)
+
+                        for i, (key, _) in enumerate(specs):
+                            field = result[key]
+
+                            self.assertEqual(field["page"], 3)
+
+                            if mode == "missing_anchor":
+                                self.assertIsNone(field["value"])
+                                self.assertEqual(
+                                    field["status"], "missing"
+                                )
+                                continue
+
+                            if (
+                                mode in ("missing_box", "partial")
+                                and i == 3
+                            ):
+                                self.assertIsNone(field["value"])
+                                self.assertEqual(
+                                    field["status"], "ambiguous"
+                                )
+                                continue
+
+                            self.assertIs(
+                                field["value"], i in selected
+                            )
+
+                            self.assertEqual(
+                                field["status"], "extracted"
+                            )
+
+                            self.assertIsNotNone(field["bbox"])
+
+                            if mode == "graphic" and i in selected:
+                                self.assertEqual(
+                                    field["raw"], "graphical_x"
+                                )
+
     def test_parking_amenity_checkbox_fields(self):
         import tempfile
         import pdfplumber

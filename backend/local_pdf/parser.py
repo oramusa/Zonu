@@ -1295,6 +1295,58 @@ def first_page_parking_amenity_checkboxes(page, page_no):
     return result
 
 
+def first_page_appliance_checkboxes(page, page_no):
+    anchors = page.search(
+        "General Description", regex=False
+    ) or []
+
+    if len(anchors) != 1:
+        return {}
+
+    top = anchors[0]["top"]
+
+    specs = (
+        ("applianceRefrigerator", "Refrigerator", 70, 116),
+        ("applianceRangeOven", "Range/Oven", 125, 175),
+        ("applianceDishwasher", "Dishwasher", 180, 225),
+        ("applianceDisposal", "Disposal", 230, 270),
+        ("applianceMicrowave", "Microwave", 275, 322),
+        ("applianceWasherDryer", "Washer/Dryer", 320, 385),
+        ("applianceOther", "Other", 380, 425),
+    )
+
+    row_labels = [
+        m for m in page.search(
+            "Refrigerator", regex=False
+        ) or []
+        if 70 <= m["x0"] <= 90
+        and top + 135 <= m["top"] <= top + 156
+    ]
+
+    if len(row_labels) != 1:
+        return {
+            key: dict(
+                value=None,
+                raw="",
+                status="ambiguous" if row_labels else "missing",
+                page=page_no,
+                bbox=None,
+            )
+            for key, _, _, _ in specs
+        }
+
+    row_y = row_labels[0]["top"] - top
+
+    row_specs = tuple(
+        (key, label, (xmin, xmax, row_y - 2, row_y + 2))
+        for key, label, xmin, xmax in specs
+    )
+
+    return extract_independent_checkboxes(
+        page, page_no, top, row_specs
+    )
+
+
 def extract_independent_checkboxes(
     page, page_no, top, specs
 ):
@@ -1554,6 +1606,7 @@ def parse(path):
                     first.update(first_page_foundation_checkboxes(page, n))
                     first.update(first_page_attic_hvac_checkboxes(page, n))
                     first.update(first_page_parking_amenity_checkboxes(page, n))
+                    first.update(first_page_appliance_checkboxes(page, n))
                     out.setdefault("firstPageEvidence", []).append(first)
                 lines = page.extract_text_lines()
                 # Reconstruct only anchored reconciliation rows from nearby words.
