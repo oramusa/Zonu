@@ -1599,6 +1599,180 @@ def first_page_improvement_materials(page, page_no):
     return result
 
 
+
+def improvements_checks(out):
+    """Validate internal consistency without changing source evidence."""
+    checks = []
+
+    def verified(cell):
+        return (
+            isinstance(cell, dict)
+            and cell.get("status") == "extracted"
+            and cell.get("value") is not None
+            and cell.get("bbox") is not None
+            and cell.get("page") is not None
+        )
+
+    def boolean(value):
+        if type(value) is bool:
+            return value
+        raise ValueError("Unverified boolean")
+
+    def number(value):
+        if isinstance(value, bool):
+            raise ValueError("Invalid numeric value")
+
+        n = Decimal(str(value))
+
+        if not n.is_finite() or n < 0:
+            raise ValueError("Invalid numeric value")
+
+        return n
+
+    for fields in out.get("firstPageEvidence", []):
+
+        def compare(rule, field, keys, converters,
+                    contradiction, message):
+
+            cells = [fields.get(k) for k in keys]
+
+            if not all(verified(c) for c in cells):
+                return
+
+            pages = {c["page"] for c in cells}
+
+            if len(pages) != 1:
+                return
+
+            try:
+                values = [
+                    convert(c["value"])
+                    for convert,c in zip(converters,cells)
+                ]
+            except (ValueError, TypeError, ArithmeticError):
+                return
+
+            different = contradiction(*values)
+
+            checks.append(dict(
+                ruleId=rule,
+                field=field,
+                status="different" if different else "match",
+                severity="warning" if different else None,
+                message=message if different else None,
+                page=cells[0]["page"],
+                evidence={
+                    key:cell
+                    for key,cell in zip(keys,cells)
+                },
+                policyBasis="internal_consistency"
+            ))
+
+        for rule,checkbox,capacity in (
+            ("IMP-001","parkingDriveway","drivewayCapacity"),
+            ("IMP-002","parkingGarage","garageCapacity"),
+            ("IMP-003","parkingCarport","carportCapacity"),
+        ):
+            compare(
+                rule,capacity,
+                (checkbox,capacity),
+                (boolean,number),
+                lambda selected,count:
+                    selected != (count > 0),
+                "Parking selection conflicts with reported capacity."
+            )
+
+        for key in (
+            "parkingDriveway",
+            "parkingGarage",
+            "parkingCarport",
+        ):
+            compare(
+                "IMP-004",key,
+                ("parkingNone",key),
+                (boolean,boolean),
+                lambda none,selected: none and selected,
+                "No parking conflicts with another parking selection."
+            )
+
+        for key in (
+            "drivewayCapacity",
+            "garageCapacity",
+            "carportCapacity",
+        ):
+            compare(
+                "IMP-005",key,
+                ("parkingNone",key),
+                (boolean,number),
+                lambda none,count: none and count > 0,
+                "No parking conflicts with positive parking capacity."
+            )
+
+        compare(
+            "IMP-006","basementFinishPct",
+            ("basementArea","basementFinishPct"),
+            (number,number),
+            lambda area,finish: area == 0 and finish > 0,
+            "Positive basement finish percentage with zero basement area."
+        )
+
+        compare(
+            "IMP-007","basementArea",
+            (
+                "foundationFullBasement",
+                "foundationPartialBasement",
+                "basementArea"
+            ),
+            (boolean,boolean,number),
+            lambda full,partial,area:
+                (full or partial) != (area > 0),
+            "Basement selection conflicts with reported basement area."
+        )
+
+        for key in (
+            "atticDropStair",
+            "atticStairs",
+            "atticFloor",
+            "atticScuttle",
+            "atticFinished",
+            "atticHeated",
+        ):
+            compare(
+                "IMP-008",key,
+                ("atticNone",key),
+                (boolean,boolean),
+                lambda none,selected: none and selected,
+                "No attic conflicts with another attic feature."
+            )
+
+        for rule,checkbox,count in (
+            ("IMP-009","amenityFireplace","fireplaceCount"),
+            ("IMP-010","amenityWoodstove","woodstoveCount"),
+        ):
+            compare(
+                rule,count,
+                (checkbox,count),
+                (boolean,number),
+                lambda selected,n: selected != (n > 0),
+                "Amenity selection conflicts with reported count."
+            )
+
+        for key in (
+            "garageAttached",
+            "garageDetached",
+            "garageBuiltIn",
+        ):
+            compare(
+                "IMP-011",key,
+                ("parkingGarage",key),
+                (boolean,boolean),
+                lambda garage,subtype: subtype and not garage,
+                "Garage subtype selected without garage selection."
+            )
+
+    return checks
+
+
 def site_area_checks(out):
     checks = []
     def valid(e):
@@ -1806,6 +1980,7 @@ def parse(path):
                       calculated=str(calculated), printed=str(printed))
     out["neighborhoodChecks"] = [c for first in out.get("firstPageEvidence", []) for c in neighborhood_number_checks(first)]
     out["siteAreaChecks"] = site_area_checks(out)
+    out["improvementsChecks"] = improvements_checks(out)
     out["crossPageChecks"] = cross_page_checks(out)
     if not text_seen:
         out["status"] = "ocr_needed"

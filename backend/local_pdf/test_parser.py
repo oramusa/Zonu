@@ -356,6 +356,229 @@ class ParserTests(unittest.TestCase):
                         self.assertTrue(raw)
 
 
+
+    def test_improvements_consistency_rules(self):
+        from parser import improvements_checks
+
+        cases = (
+            ("IMP-001", {
+                "parkingDriveway": False,
+                "drivewayCapacity": "2"
+            }),
+            ("IMP-002", {
+                "parkingGarage": False,
+                "garageCapacity": "3"
+            }),
+            ("IMP-003", {
+                "parkingCarport": True,
+                "carportCapacity": "0"
+            }),
+            ("IMP-004", {
+                "parkingNone": True,
+                "parkingGarage": True
+            }),
+            ("IMP-005", {
+                "parkingNone": True,
+                "garageCapacity": "2"
+            }),
+            ("IMP-006", {
+                "basementArea": "0",
+                "basementFinishPct": "50"
+            }),
+            ("IMP-007", {
+                "foundationFullBasement": False,
+                "foundationPartialBasement": False,
+                "basementArea": "1200"
+            }),
+            ("IMP-008", {
+                "atticNone": True,
+                "atticFinished": True
+            }),
+            ("IMP-009", {
+                "amenityFireplace": False,
+                "fireplaceCount": "1"
+            }),
+            ("IMP-010", {
+                "amenityWoodstove": True,
+                "woodstoveCount": "0"
+            }),
+            ("IMP-011", {
+                "parkingGarage": False,
+                "garageAttached": True
+            }),
+        )
+
+        for rule,values in cases:
+            with self.subTest(rule=rule):
+                fields = {
+                    key:dict(
+                        value=value,
+                        raw=str(value),
+                        status="extracted",
+                        page=3,
+                        bbox=[10,20,30,40]
+                    )
+                    for key,value in values.items()
+                }
+
+                checks = improvements_checks({
+                    "firstPageEvidence":[fields]
+                })
+
+                findings = [
+                    c for c in checks
+                    if c["ruleId"] == rule
+                    and c["status"] == "different"
+                ]
+
+                self.assertEqual(len(findings),1)
+
+                finding = findings[0]
+
+                self.assertEqual(
+                    finding["severity"],"warning"
+                )
+                self.assertEqual(finding["page"],3)
+                self.assertEqual(
+                    finding["policyBasis"],
+                    "internal_consistency"
+                )
+                self.assertEqual(
+                    finding["evidence"],fields
+                )
+                self.assertTrue(finding["message"])
+
+
+    def test_improvements_valid_combinations(self):
+        from parser import improvements_checks
+        from copy import deepcopy
+
+        values = {
+            "parkingNone": False,
+            "parkingDriveway": True,
+            "drivewayCapacity": "2",
+            "parkingGarage": True,
+            "garageCapacity": "3",
+            "parkingCarport": False,
+            "carportCapacity": "0",
+            "garageAttached": True,
+            "garageDetached": False,
+            "garageBuiltIn": False,
+            "foundationFullBasement": True,
+            "foundationPartialBasement": False,
+            "basementArea": "1200",
+            "basementFinishPct": "50",
+            "atticNone": False,
+            "atticDropStair": False,
+            "atticStairs": True,
+            "atticFloor": True,
+            "atticScuttle": False,
+            "atticFinished": True,
+            "atticHeated": True,
+            "amenityFireplace": True,
+            "fireplaceCount": "1",
+            "amenityWoodstove": False,
+            "woodstoveCount": "0",
+        }
+
+        fields = {
+            key:dict(
+                value=value,
+                raw=str(value),
+                status="extracted",
+                page=1,
+                bbox=[10,20,30,40]
+            )
+            for key,value in values.items()
+        }
+
+        out = dict(
+            firstPageEvidence=[fields],
+            issues=[],
+            score=None,
+            providerCalls=0
+        )
+
+        original = deepcopy(out)
+
+        checks = improvements_checks(out)
+
+        self.assertEqual(len(checks),22)
+
+        self.assertEqual(
+            {c["ruleId"] for c in checks},
+            {f"IMP-{n:03d}" for n in range(1,12)}
+        )
+
+        for check in checks:
+            self.assertEqual(check["status"],"match")
+            self.assertIsNone(check["severity"])
+            self.assertIsNone(check["message"])
+
+        self.assertEqual(out,original)
+
+
+    def test_improvements_skip_unverified_evidence(self):
+        from parser import improvements_checks
+
+        cases = (
+            ("missing", {"status":"missing","value":None}),
+            ("ambiguous", {"status":"ambiguous"}),
+            ("contradictory", {"status":"contradictory"}),
+            ("no_bbox", {"bbox":None}),
+            ("no_page", {"page":None}),
+            ("different_page", {"page":2}),
+            ("invalid_number", {"value":"unknown"}),
+            ("negative_number", {"value":"-2"}),
+            ("nan", {"value":"NaN"}),
+            ("infinity", {"value":"Infinity"}),
+            ("boolean_number", {"value":True}),
+        )
+
+        for mode,override in cases:
+            with self.subTest(mode=mode):
+                fields = {
+                    "parkingGarage":dict(
+                        value=False,
+                        raw="",
+                        status="extracted",
+                        page=1,
+                        bbox=[10,20,30,40]
+                    ),
+                    "garageCapacity":dict(
+                        value="2",
+                        raw="2",
+                        status="extracted",
+                        page=1,
+                        bbox=[50,20,70,40]
+                    )
+                }
+
+                fields["garageCapacity"].update(override)
+
+                checks = improvements_checks({
+                    "firstPageEvidence":[fields]
+                })
+
+                self.assertEqual(checks,[])
+
+        self.assertEqual(improvements_checks({}),[])
+
+        self.assertEqual(
+            improvements_checks({
+                "firstPageEvidence":[{
+                    "parkingGarage":{
+                        "value":False,
+                        "status":"extracted",
+                        "page":1,
+                        "bbox":[10,20,30,40]
+                    }
+                }]
+            }),
+            []
+        )
+
+
     def test_unsupported_checkbox_marks(self):
         import pdfplumber
         from parser import detect_checkbox_mark
