@@ -266,6 +266,127 @@ class ParserTests(unittest.TestCase):
 
 
 
+
+    def test_parking_amenity_checkbox_fields(self):
+        import tempfile
+        import pdfplumber
+        from reportlab.pdfgen import canvas
+        from parser import first_page_parking_amenity_checkboxes
+
+        specs = [
+            ("parkingNone", "None", 525, 625),
+            ("parkingDriveway", "Driveway", 473, 613),
+            ("parkingGarage", "Garage", 473, 587),
+            ("parkingCarport", "Carport", 473, 575),
+            ("garageAttached", "Att.", 473, 563),
+            ("garageDetached", "Det.", 514, 563),
+            ("garageBuiltIn", "Built-in", 554, 563),
+            ("amenityFireplace", "Fireplace(s)", 314, 587),
+            ("amenityWoodstove", "Woodstove(s)", 394, 599),
+            ("amenityFence", "Fence", 394, 587),
+            ("amenityPatioDeck", "Patio/Deck", 314, 575),
+            ("amenityPorch", "Porch", 394, 575),
+            ("amenityPool", "Pool", 314, 563),
+            ("amenityOther", "Other", 394, 563),
+        ]
+
+        cases = [
+            ("text", {1, 2, 6, 7, 9, 10, 11}),
+            ("text", {1, 10, 11}),
+            ("graphic", {1, 2, 4, 9, 10, 11}),
+            ("text", {0, 3, 5, 8, 12, 13}),
+            ("text", set()),
+            ("duplicate_other", {13}),
+            ("duplicate_other", set()),
+            ("missing_pool", {13}),
+            ("missing_box", {2}),
+            ("partial", {2}),
+        ]
+
+        for mode, selected in cases:
+            with self.subTest(mode=mode, selected=selected):
+                with tempfile.TemporaryDirectory() as tmp:
+                    path = str(Path(tmp) / "parking.pdf")
+
+                    c = canvas.Canvas(
+                        path, pagesize=(612, 1008)
+                    )
+                    c.setFont("Helvetica", 7)
+                    c.drawString(
+                        60, 700, "General Description"
+                    )
+
+                    for i, (_, label, x, y) in enumerate(specs):
+
+                        if mode == "missing_pool" and i == 12:
+                            continue
+
+                        c.drawString(x + 11, y, label)
+
+                        if mode == "missing_box" and i == 2:
+                            continue
+
+                        c.rect(x, y - 1, 8, 8)
+
+                        if i not in selected:
+                            continue
+
+                        if mode in ("graphic", "partial"):
+                            c.line(x, y - 1, x + 8, y + 7)
+
+                            if mode == "graphic":
+                                c.line(x, y + 7, x + 8, y - 1)
+                        else:
+                            c.drawString(x + 1, y, "X")
+
+                    if mode == "duplicate_other":
+                        c.rect(394, 551, 8, 8)
+                        c.drawString(405, 552, "Other")
+
+                        if 13 not in selected:
+                            c.drawString(395, 552, "X")
+
+                    c.save()
+
+                    with pdfplumber.open(path) as pdf:
+                        result = first_page_parking_amenity_checkboxes(
+                            pdf.pages[0], 3
+                        )
+
+                    self.assertEqual(len(result), 14)
+
+                    for i, (key, _, _, _) in enumerate(specs):
+                        field = result[key]
+
+                        self.assertEqual(field["page"], 3)
+
+                        if mode == "missing_pool" and i in (12, 13):
+                            self.assertIsNone(field["value"])
+                            self.assertEqual(
+                                field["status"], "missing"
+                            )
+                            continue
+
+                        if mode in ("missing_box", "partial") and i == 2:
+                            self.assertIsNone(field["value"])
+                            self.assertEqual(
+                                field["status"], "ambiguous"
+                            )
+                            continue
+
+                        self.assertIs(
+                            field["value"], i in selected
+                        )
+                        self.assertEqual(
+                            field["status"], "extracted"
+                        )
+                        self.assertIsNotNone(field["bbox"])
+
+                        if mode == "graphic" and i in selected:
+                            self.assertEqual(
+                                field["raw"], "graphical_x"
+                            )
+
     def test_attic_hvac_checkbox_fields(self):
         import tempfile
         import pdfplumber

@@ -1229,6 +1229,72 @@ def first_page_attic_hvac_checkboxes(page, page_no):
     )
 
 
+
+def first_page_parking_amenity_checkboxes(page, page_no):
+    anchors = page.search(
+        "General Description", regex=False
+    ) or []
+
+    if len(anchors) != 1:
+        return {}
+
+    top = anchors[0]["top"]
+
+    specs = (
+        ("parkingNone", "None", (520, 560, 67, 78)),
+        ("parkingDriveway", "Driveway", (475, 515, 78, 90)),
+        ("parkingGarage", "Garage", (475, 515, 101, 116)),
+        ("parkingCarport", "Carport", (475, 520, 112, 128)),
+        ("garageAttached", "Att.", (475, 500, 124, 141)),
+        ("garageDetached", "Det.", (515, 540, 124, 141)),
+        ("garageBuiltIn", "Built-in", (560, 595, 124, 141)),
+        ("amenityFireplace", "Fireplace(s)", (320, 375, 101, 116)),
+        ("amenityWoodstove", "Woodstove(s)", (395, 455, 90, 103)),
+        ("amenityFence", "Fence", (395, 430, 101, 116)),
+        ("amenityPatioDeck", "Patio/Deck", (320, 375, 112, 128)),
+        ("amenityPorch", "Porch", (395, 430, 112, 128)),
+        ("amenityPool", "Pool", (320, 350, 124, 141)),
+        ("amenityOther", "Other", (395, 430, 124, 141)),
+    )
+
+    pool_labels = [
+        m for m in page.search("Pool", regex=False) or []
+        if 320 <= m["x0"] <= 350
+        and top + 124 <= m["top"] <= top + 141
+    ]
+
+    if len(pool_labels) == 1:
+        pool_y = pool_labels[0]["top"] - top
+
+        specs = tuple(
+            (key, label, (395, 430, pool_y - 2, pool_y + 2))
+            if key == "amenityOther"
+            else (key, label, bounds)
+            for key, label, bounds in specs
+        )
+
+    else:
+        specs = tuple(
+            item for item in specs
+            if item[0] != "amenityOther"
+        )
+
+    result = extract_independent_checkboxes(
+        page, page_no, top, specs
+    )
+
+    if len(pool_labels) != 1:
+        result["amenityOther"] = dict(
+            value=None,
+            raw="",
+            status="ambiguous" if pool_labels else "missing",
+            page=page_no,
+            bbox=None,
+        )
+
+    return result
+
+
 def extract_independent_checkboxes(
     page, page_no, top, specs
 ):
@@ -1487,6 +1553,7 @@ def parse(path):
                     first.update(first_page_improvement_checkboxes(page, n))
                     first.update(first_page_foundation_checkboxes(page, n))
                     first.update(first_page_attic_hvac_checkboxes(page, n))
+                    first.update(first_page_parking_amenity_checkboxes(page, n))
                     out.setdefault("firstPageEvidence", []).append(first)
                 lines = page.extract_text_lines()
                 # Reconstruct only anchored reconciliation rows from nearby words.
