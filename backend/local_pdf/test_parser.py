@@ -262,6 +262,72 @@ class ParserTests(unittest.TestCase):
 
 
 
+
+    def test_parking_heating_and_amenities(self):
+        import pdfplumber
+        from parser import first_page_improvement_materials
+
+        for mode in ("valid", "zero", "blank", "invalid"):
+            with self.subTest(mode=mode):
+                c = Canvas(str(self.pdf), pagesize=(612,792), invariant=1)
+                c.setFont("Helvetica",8)
+                c.drawString(60,700,"General Description")
+
+                numbers = {
+                    "valid": ("6","3","2","1","4"),
+                    "zero": ("0","0","0","0","0"),
+                    "blank": ("","","","",""),
+                    "invalid": ("ABC","-1","1.5","X","?"),
+                }[mode]
+
+                rows = (
+                    ("drivewayCapacity",520,616,"# of Cars",575,numbers[0],True),
+                    ("drivewaySurface",465,604,"Driveway Surface",550,"PAVERS",False),
+                    ("garageCapacity",520,592,"# of Cars",575,numbers[1],True),
+                    ("carportCapacity",520,580,"# of Cars",575,numbers[2],True),
+                    ("heatingFuel",245,592,"Fuel",280,"GAS",False),
+                    ("fireplaceCount",312,592,"Fireplace(s) #",375,numbers[3],True),
+                    ("woodstoveCount",392,604,"Woodstove(s) #",455,numbers[4],True),
+                    ("fenceDescription",395,592,"Fence",425,"NONE",False),
+                    ("patioDeckDescription",312,580,"Patio/Deck",365,"DECK",False),
+                )
+
+                for key,x,y,label,vx,value,numeric in rows:
+                    c.drawString(x,y,label)
+                    c.drawString(vx,y,value)
+
+                c.save()
+
+                with pdfplumber.open(self.pdf) as pdf:
+                    fields = first_page_improvement_materials(
+                        pdf.pages[0],1
+                    )
+
+                for key,x,y,label,vx,value,numeric in rows:
+                    field = fields[key]
+                    status = "extracted"
+                    expected = value
+
+                    if numeric and mode == "blank":
+                        status = "missing"
+                        expected = None
+                    elif numeric and mode == "invalid":
+                        status = "ambiguous"
+                        expected = None
+
+                    self.assertEqual(field["value"],expected,key)
+                    self.assertEqual(field["status"],status,key)
+                    self.assertEqual(field["raw"],value,key)
+                    self.assertEqual(field["page"],1,key)
+
+                    if value:
+                        self.assertIsNotNone(field["bbox"],key)
+                        self.assertAlmostEqual(
+                            field["bbox"][0],vx,places=1
+                        )
+                    else:
+                        self.assertIsNone(field["bbox"],key)
+
     def test_improvement_materials_and_basement_values(self):
         import pdfplumber
         from parser import first_page_improvement_materials
