@@ -1164,6 +1164,145 @@ def first_page_improvement_checkboxes(page, page_no):
     return result
 
 
+
+def first_page_foundation_checkboxes(page, page_no):
+    anchors = page.search(
+        "General Description", regex=False
+    ) or []
+
+    if len(anchors) != 1:
+        return {}
+
+    top = anchors[0]["top"]
+
+    specs = (
+        ("foundationSlab", "Concrete Slab"),
+        ("foundationCrawlSpace", "Crawl Space"),
+        ("foundationFullBasement", "Full Basement"),
+        ("foundationPartialBasement", "Partial Basement"),
+        ("basementOutsideEntry", "Outside Entry/Exit"),
+        ("basementSumpPump", "Sump Pump"),
+        ("evidenceOfInfestation", "Infestation"),
+        ("evidenceOfDampness", "Dampness"),
+        ("evidenceOfSettlement", "Settlement"),
+    )
+
+    result = {}
+    used = set()
+
+    for key, label in specs:
+        field = dict(
+            value=None,
+            raw="",
+            status="missing",
+            page=page_no,
+            bbox=None,
+        )
+
+        result[key] = field
+
+        labels = [
+            m for m in page.search(
+                label, regex=False
+            ) or []
+            if top + 5 <= m["top"] <= top + 90
+            and 165 <= m["x0"] <= 310
+            and m["x1"] <= 315
+        ]
+
+        if len(labels) != 1:
+            if labels:
+                field["status"] = "ambiguous"
+            continue
+
+        m = labels[0]
+
+        rects = [
+            r for r in page.rects
+            if not r.get("fill")
+            and 5 <= r["width"] <= 12
+            and 5 <= r["height"] <= 12
+            and 165 <= r["x0"] <= 310
+            and 0 <= m["x0"] - r["x1"] <= 7
+            and abs(r["top"] - m["top"]) <= 3
+            and tuple(
+                r[k] for k in (
+                    "x0", "top", "x1", "bottom"
+                )
+            ) not in used
+        ]
+
+        if len(rects) != 1:
+            field["status"] = "ambiguous"
+            continue
+
+        r = rects[0]
+
+        bbox = [
+            r[k] for k in (
+                "x0", "top", "x1", "bottom"
+            )
+        ]
+
+        used.add(tuple(bbox))
+
+        marks = [
+            c for c in page.chars
+            if c["text"] in (
+                "√", "✓", "✔", "X", "x", "☒"
+            )
+            and r["x0"] <=
+                (c["x0"] + c["x1"]) / 2 <= r["x1"]
+            and r["top"] - 1 <=
+                (c["top"] + c["bottom"]) / 2
+                <= r["bottom"] + 1.5
+        ]
+
+        directions = set()
+
+        for line in page.lines:
+            if line["width"] <= 4 or line["height"] <= 4:
+                continue
+
+            if not all(
+                abs(line[k] - r[k]) <= .8
+                for k in (
+                    "x0", "top", "x1", "bottom"
+                )
+            ):
+                continue
+
+            pts = line.get("pts", [])
+
+            if len(pts) == 2:
+                dx = pts[1][0] - pts[0][0]
+                dy = pts[1][1] - pts[0][1]
+
+                if dx and dy:
+                    directions.add(dx * dy > 0)
+
+        mark = "".join(c["text"] for c in marks)
+
+        if not mark and len(directions) == 2:
+            mark = "graphical_x"
+
+        if not mark and directions:
+            field.update(
+                status="ambiguous",
+                bbox=bbox,
+            )
+            continue
+
+        field.update(
+            value=bool(mark),
+            raw=mark,
+            status="extracted",
+            bbox=bbox,
+        )
+
+    return result
+
+
 def first_page_improvement_materials(page, page_no):
     anchors = page.search("General Description", regex=False) or []
     if len(anchors)!=1:
@@ -1300,6 +1439,7 @@ def parse(path):
                     first.update(first_page_site_descriptions(page, n, first))
                     first.update(first_page_improvement_materials(page, n))
                     first.update(first_page_improvement_checkboxes(page, n))
+                    first.update(first_page_foundation_checkboxes(page, n))
                     out.setdefault("firstPageEvidence", []).append(first)
                 lines = page.extract_text_lines()
                 # Reconstruct only anchored reconciliation rows from nearby words.

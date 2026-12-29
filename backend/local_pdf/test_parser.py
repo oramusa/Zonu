@@ -264,6 +264,109 @@ class ParserTests(unittest.TestCase):
 
 
 
+
+    def test_foundation_checkbox_fields(self):
+        import tempfile
+        import pdfplumber
+        from reportlab.pdfgen import canvas
+        from parser import first_page_foundation_checkboxes
+
+        specs = [
+            ("foundationSlab", "Concrete Slab", 171, 687),
+            ("foundationCrawlSpace", "Crawl Space", 237, 687),
+            ("foundationFullBasement", "Full Basement", 171, 675),
+            ("foundationPartialBasement", "Partial Basement", 237, 675),
+            ("basementOutsideEntry", "Outside Entry/Exit", 171, 638),
+            ("basementSumpPump", "Sump Pump", 249, 638),
+            ("evidenceOfInfestation", "Infestation", 216, 625),
+            ("evidenceOfDampness", "Dampness", 171, 613),
+            ("evidenceOfSettlement", "Settlement", 225, 613),
+        ]
+
+        cases = [
+            ("text", {2, 4, 5}),
+            ("graphic", {0}),
+            ("graphic", {1, 3, 6, 7, 8}),
+            ("text", set()),
+            ("missing", {2}),
+            ("partial", {2}),
+        ]
+
+        for mode, selected in cases:
+            with self.subTest(mode=mode, selected=selected):
+                with tempfile.TemporaryDirectory() as tmp:
+                    path = str(Path(tmp) / "foundation.pdf")
+
+                    c = canvas.Canvas(
+                        path, pagesize=(612, 1008)
+                    )
+                    c.setFont("Helvetica", 7)
+                    c.drawString(
+                        60, 700, "General Description"
+                    )
+                    c.drawString(219, 700, "Foundation")
+
+                    offset = 2 if mode == "graphic" else 0
+
+                    for i, (_, label, x, y) in enumerate(specs):
+                        x += offset
+
+                        c.drawString(x + 11, y, label)
+
+                        if mode == "missing" and i == 2:
+                            continue
+
+                        c.rect(x, y - 1, 8, 8)
+
+                        if i not in selected:
+                            continue
+
+                        if mode in ("graphic", "partial"):
+                            c.line(
+                                x, y - 1, x + 8, y + 7
+                            )
+
+                            if mode == "graphic":
+                                c.line(
+                                    x, y + 7, x + 8, y - 1
+                                )
+                        else:
+                            c.drawString(x + 1, y, "X")
+
+                    c.save()
+
+                    with pdfplumber.open(path) as pdf:
+                        result = first_page_foundation_checkboxes(
+                            pdf.pages[0], 3
+                        )
+
+                    self.assertEqual(len(result), 9)
+
+                    for i, (key, _, _, _) in enumerate(specs):
+                        field = result[key]
+
+                        self.assertEqual(field["page"], 3)
+
+                        if mode in ("missing", "partial") and i == 2:
+                            self.assertIsNone(field["value"])
+                            self.assertEqual(
+                                field["status"], "ambiguous"
+                            )
+                            continue
+
+                        self.assertIs(
+                            field["value"], i in selected
+                        )
+                        self.assertEqual(
+                            field["status"], "extracted"
+                        )
+                        self.assertIsNotNone(field["bbox"])
+
+                        if mode == "graphic" and i in selected:
+                            self.assertEqual(
+                                field["raw"], "graphical_x"
+                            )
+
     def test_improvement_checkbox_groups(self):
         import tempfile
         import pdfplumber
