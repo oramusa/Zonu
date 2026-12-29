@@ -1187,10 +1187,56 @@ def first_page_foundation_checkboxes(page, page_no):
         ("evidenceOfSettlement", "Settlement"),
     )
 
+    return extract_independent_checkboxes(
+        page, page_no, top,
+        [
+            (key, label, (165, 310, 5, 90))
+            for key, label in specs
+        ]
+    )
+
+
+
+def first_page_attic_hvac_checkboxes(page, page_no):
+    anchors = page.search(
+        "General Description", regex=False
+    ) or []
+
+    if len(anchors) != 1:
+        return {}
+
+    top = anchors[0]["top"]
+
+    specs = (
+        ("atticNone", "None", (25, 160, 90, 108)),
+        ("atticDropStair", "Drop Stair", (25, 160, 100, 118)),
+        ("atticStairs", "Stairs", (25, 160, 100, 118)),
+        ("atticFloor", "Floor", (25, 160, 110, 130)),
+        ("atticScuttle", "Scuttle", (25, 160, 110, 130)),
+        ("atticFinished", "Finished", (25, 160, 123, 141)),
+        ("atticHeated", "Heated", (25, 160, 123, 141)),
+        ("heatingFWA", "FWA", (165, 310, 90, 108)),
+        ("heatingHWBB", "HWBB", (165, 310, 90, 108)),
+        ("heatingRadiant", "Radiant", (165, 310, 90, 108)),
+        ("heatingOther", "Other", (165, 220, 100, 118)),
+        ("coolingCentral", "Central Air Conditioning", (165, 310, 110, 130)),
+        ("coolingIndividual", "Individual", (165, 310, 123, 141)),
+        ("coolingOther", "Other", (230, 310, 123, 141)),
+    )
+
+    return extract_independent_checkboxes(
+        page, page_no, top, specs
+    )
+
+
+def extract_independent_checkboxes(
+    page, page_no, top, specs
+):
     result = {}
     used = set()
 
-    for key, label in specs:
+    for key, label, bounds in specs:
+        xmin, xmax, ymin, ymax = bounds
         field = dict(
             value=None,
             raw="",
@@ -1205,9 +1251,9 @@ def first_page_foundation_checkboxes(page, page_no):
             m for m in page.search(
                 label, regex=False
             ) or []
-            if top + 5 <= m["top"] <= top + 90
-            and 165 <= m["x0"] <= 310
-            and m["x1"] <= 315
+            if top + ymin <= m["top"] <= top + ymax
+            and xmin <= m["x0"] <= xmax
+            and m["x1"] <= xmax + 5
         ]
 
         if len(labels) != 1:
@@ -1222,7 +1268,7 @@ def first_page_foundation_checkboxes(page, page_no):
             if not r.get("fill")
             and 5 <= r["width"] <= 12
             and 5 <= r["height"] <= 12
-            and 165 <= r["x0"] <= 310
+            and xmin - 15 <= r["x0"] <= xmax
             and 0 <= m["x0"] - r["x1"] <= 7
             and abs(r["top"] - m["top"]) <= 3
             and tuple(
@@ -1440,6 +1486,7 @@ def parse(path):
                     first.update(first_page_improvement_materials(page, n))
                     first.update(first_page_improvement_checkboxes(page, n))
                     first.update(first_page_foundation_checkboxes(page, n))
+                    first.update(first_page_attic_hvac_checkboxes(page, n))
                     out.setdefault("firstPageEvidence", []).append(first)
                 lines = page.extract_text_lines()
                 # Reconstruct only anchored reconciliation rows from nearby words.

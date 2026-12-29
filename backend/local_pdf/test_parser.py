@@ -265,6 +265,118 @@ class ParserTests(unittest.TestCase):
 
 
 
+
+    def test_attic_hvac_checkbox_fields(self):
+        import tempfile
+        import pdfplumber
+        from reportlab.pdfgen import canvas
+        from parser import first_page_attic_hvac_checkboxes
+
+        specs = [
+            ("atticNone", "None", 100, 599),
+            ("atticDropStair", "Drop Stair", 29, 587),
+            ("atticStairs", "Stairs", 100, 587),
+            ("atticFloor", "Floor", 29, 575),
+            ("atticScuttle", "Scuttle", 100, 575),
+            ("atticFinished", "Finished", 29, 563),
+            ("atticHeated", "Heated", 100, 563),
+            ("heatingFWA", "FWA", 200, 599),
+            ("heatingHWBB", "HWBB", 233, 599),
+            ("heatingRadiant", "Radiant", 271, 599),
+            ("heatingOther", "Other", 171, 587),
+            ("coolingCentral", "Central Air Conditioning", 203, 575),
+            ("coolingIndividual", "Individual", 171, 563),
+            ("coolingOther", "Other", 243, 563),
+        ]
+
+        cases = [
+            ("text", {2, 3, 9, 11}),
+            ("text", {2, 3, 7, 11}),
+            ("graphic", {4, 7, 11}),
+            ("text", {10}),
+            ("text", {13}),
+            ("text", {10, 13}),
+            ("text", set()),
+            ("missing", {7}),
+            ("partial", {7}),
+        ]
+
+        for mode, selected in cases:
+            with self.subTest(mode=mode, selected=selected):
+                with tempfile.TemporaryDirectory() as tmp:
+                    path = str(Path(tmp) / "attic_hvac.pdf")
+
+                    c = canvas.Canvas(
+                        path, pagesize=(612, 1008)
+                    )
+                    c.setFont("Helvetica", 7)
+
+                    c.drawString(
+                        60, 700, "General Description"
+                    )
+
+                    c.drawString(29, 599, "Attic")
+                    c.drawString(171, 599, "Heating")
+                    c.drawString(171, 575, "Cooling")
+
+                    for i, (_, label, x, y) in enumerate(specs):
+
+                        c.drawString(x + 11, y, label)
+
+                        if mode == "missing" and i == 7:
+                            continue
+
+                        c.rect(x, y - 1, 8, 8)
+
+                        if i not in selected:
+                            continue
+
+                        if mode in ("graphic", "partial"):
+                            c.line(
+                                x, y - 1, x + 8, y + 7
+                            )
+
+                            if mode == "graphic":
+                                c.line(
+                                    x, y + 7, x + 8, y - 1
+                                )
+                        else:
+                            c.drawString(x + 1, y, "X")
+
+                    c.save()
+
+                    with pdfplumber.open(path) as pdf:
+                        result = first_page_attic_hvac_checkboxes(
+                            pdf.pages[0], 3
+                        )
+
+                    self.assertEqual(len(result), 14)
+
+                    for i, (key, _, _, _) in enumerate(specs):
+                        field = result[key]
+
+                        self.assertEqual(field["page"], 3)
+
+                        if mode in ("missing", "partial") and i == 7:
+                            self.assertIsNone(field["value"])
+                            self.assertEqual(
+                                field["status"], "ambiguous"
+                            )
+                            continue
+
+                        self.assertIs(
+                            field["value"], i in selected
+                        )
+                        self.assertEqual(
+                            field["status"], "extracted"
+                        )
+                        self.assertIsNotNone(field["bbox"])
+
+                        if mode == "graphic" and i in selected:
+                            self.assertEqual(
+                                field["raw"], "graphical_x"
+                            )
+
     def test_foundation_checkbox_fields(self):
         import tempfile
         import pdfplumber
