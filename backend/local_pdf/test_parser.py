@@ -263,6 +263,100 @@ class ParserTests(unittest.TestCase):
 
 
 
+
+    def test_improvement_checkbox_groups(self):
+        import tempfile
+        import pdfplumber
+        from reportlab.pdfgen import canvas
+        from parser import first_page_improvement_checkboxes
+
+        cases = [
+            ("text", (0,), "Detached", "extracted"),
+            ("graphic", (2,), "Semi-detached/End Unit", "extracted"),
+            ("graphic", (1,), "Attached", "extracted"),
+            ("text", (0, 2), None, "ambiguous"),
+            ("text", (), None, "missing"),
+            ("missing", (0,), None, "ambiguous"),
+        ]
+
+        for mode, selected, expected, status in cases:
+            with self.subTest(mode=mode, selected=selected):
+                with tempfile.TemporaryDirectory() as tmp:
+                    path = str(Path(tmp) / "checkboxes.pdf")
+                    c = canvas.Canvas(path, pagesize=(612, 1008))
+                    c.setFont("Helvetica", 7)
+
+                    offset = 3 if mode == "graphic" else 0
+
+                    c.drawString(60, 700, "General Description")
+
+                    def box(x, y, label, checked):
+                        x += offset
+                        c.rect(x, y - 1, 8, 8)
+
+                        c.drawString(x + 11, y, label)
+
+                        if checked:
+                            if mode == "graphic":
+                                c.line(x, y - 1, x + 8, y + 7)
+                                c.line(x, y + 7, x + 8, y - 1)
+                            else:
+                                c.drawString(x + 1, y, "X")
+
+                    box(48, 687, "One", True)
+                    box(79, 687, "One with Accessory Unit", False)
+
+                    for i, (x, label) in enumerate([
+                        (49, "Det."),
+                        (78, "Att."),
+                        (106, "S-Det./End Unit"),
+                    ]):
+                        if mode == "missing" and i == 1:
+                            continue
+
+                        box(x, 663, label, i in selected)
+
+                    box(29, 650, "Existing", True)
+                    box(70, 650, "Proposed", False)
+                    box(114, 650, "Under Const.", False)
+
+                    c.save()
+
+                    with pdfplumber.open(path) as pdf:
+                        result = first_page_improvement_checkboxes(
+                            pdf.pages[0], 3
+                        )
+
+                    self.assertEqual(
+                        result["unitType"]["value"], "One"
+                    )
+                    self.assertEqual(
+                        result["constructionStatus"]["value"],
+                        "Existing"
+                    )
+
+                    field = result["propertyAttachmentType"]
+
+                    self.assertEqual(field["value"], expected)
+                    self.assertEqual(field["status"], status)
+                    self.assertEqual(field["page"], 3)
+
+                    if status == "extracted":
+                        self.assertIsNotNone(field["bbox"])
+                        self.assertEqual(
+                            len(field["options"]), 3
+                        )
+                        self.assertEqual(
+                            sum(o["selected"] for o in field["options"]),
+                            1
+                        )
+                        if mode == "graphic":
+                            self.assertEqual(
+                                field["raw"], "graphical_x"
+                            )
+                    else:
+                        self.assertIsNone(field["bbox"])
+
     def test_parking_heating_and_amenities(self):
         import pdfplumber
         from parser import first_page_improvement_materials

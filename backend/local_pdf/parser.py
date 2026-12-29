@@ -1017,6 +1017,153 @@ def first_page_site_descriptions(page, page_no, fields):
 
 
 
+
+def first_page_improvement_checkboxes(page, page_no):
+    anchors = page.search("General Description", regex=False) or []
+    if len(anchors) != 1:
+        return {}
+
+    top = anchors[0]["top"]
+    result = {}
+
+    specs = (
+        ("unitType", (
+            ("One", "One"),
+            ("One with Accessory Unit", "One with Accessory Unit"),
+        )),
+        ("propertyAttachmentType", (
+            ("Det.", "Detached"),
+            ("Att.", "Attached"),
+            ("S-Det./End Unit", "Semi-detached/End Unit"),
+        )),
+        ("constructionStatus", (
+            ("Existing", "Existing"),
+            ("Proposed", "Proposed"),
+            ("Under Const.", "Under Construction"),
+        )),
+    )
+
+    for key, options in specs:
+        boxes = []
+        used = set()
+
+        for label, option in options:
+            labels = [
+                m for m in page.search(
+                    r"(?<![\\w-])" + re.escape(label) + r"(?!\\w)",
+                    regex=True
+                ) or []
+                if top + 5 <= m["top"] <= top + 55
+                and 25 <= m["x0"] < 170
+                and m["x1"] <= 175
+            ]
+
+            if key == "unitType" and label == "One":
+                accessory = [
+                    m for m in page.search(
+                        "One with Accessory Unit",
+                        regex=False
+                    ) or []
+                    if top + 5 <= m["top"] <= top + 25
+                    and m["x0"] < 170
+                ]
+
+                labels = [
+                    m for m in labels
+                    if not any(
+                        abs(m["x0"] - a["x0"]) < 1
+                        and abs(m["top"] - a["top"]) < 1
+                        for a in accessory
+                    )
+                ]
+
+            if len(labels) != 1:
+                continue
+
+            m = labels[0]
+
+            rects = [
+                r for r in page.rects
+                if not r.get("fill")
+                and 5 <= r["width"] <= 12
+                and 5 <= r["height"] <= 12
+                and 0 <= m["x0"] - r["x1"] <= 7
+                and abs(r["top"] - m["top"]) <= 3
+                and tuple(
+                    r[k] for k in (
+                        "x0", "top", "x1", "bottom"
+                    )
+                ) not in used
+            ]
+
+            if len(rects) != 1:
+                continue
+
+            r = rects[0]
+            bbox = [r[k] for k in (
+                "x0", "top", "x1", "bottom"
+            )]
+
+            used.add(tuple(bbox))
+
+            marks = [
+                c for c in page.chars
+                if c["text"] in ("√", "✓", "✔", "X", "x", "☒")
+                and r["x0"] <= (c["x0"] + c["x1"]) / 2 <= r["x1"]
+                and r["top"] - 1 <=
+                    (c["top"] + c["bottom"]) / 2
+                    <= r["bottom"] + 1.5
+            ]
+
+            directions = set()
+
+            for line in page.lines:
+                if line["width"] <= 4 or line["height"] <= 4:
+                    continue
+                if not all(
+                    abs(line[k] - r[k]) <= .8
+                    for k in ("x0", "top", "x1", "bottom")
+                ):
+                    continue
+
+                pts = line.get("pts", [])
+                if len(pts) == 2:
+                    dx = pts[1][0] - pts[0][0]
+                    dy = pts[1][1] - pts[0][1]
+                    if dx and dy:
+                        directions.add(dx * dy > 0)
+
+            mark = "".join(c["text"] for c in marks)
+            if not mark and len(directions) == 2:
+                mark = "graphical_x"
+
+            boxes.append(dict(
+                option=option,
+                bbox=bbox,
+                selected=bool(mark),
+                mark=mark,
+            ))
+
+        chosen = [b for b in boxes if b["selected"]]
+        complete = len(boxes) == len(options)
+        valid = complete and len(chosen) == 1
+
+        result[key] = dict(
+            value=chosen[0]["option"] if valid else None,
+            raw=chosen[0]["mark"] if valid else "",
+            status=(
+                "extracted" if valid else
+                "ambiguous" if not complete or chosen
+                else "missing"
+            ),
+            page=page_no,
+            bbox=chosen[0]["bbox"] if valid else None,
+            options=boxes,
+        )
+
+    return result
+
+
 def first_page_improvement_materials(page, page_no):
     anchors = page.search("General Description", regex=False) or []
     if len(anchors)!=1:
@@ -1152,6 +1299,7 @@ def parse(path):
                     first.update(first_page_site_checkboxes(page, n))
                     first.update(first_page_site_descriptions(page, n, first))
                     first.update(first_page_improvement_materials(page, n))
+                    first.update(first_page_improvement_checkboxes(page, n))
                     out.setdefault("firstPageEvidence", []).append(first)
                 lines = page.extract_text_lines()
                 # Reconstruct only anchored reconciliation rows from nearby words.
