@@ -163,6 +163,107 @@ def valid_field_key(key):
     ))
 
 
+
+def validate_conflict_spec(key, spec):
+    if key not in ("subjectGla", "appraisedValue"):
+        raise ValueError("Unsupported conflict field")
+
+    if spec["value"] is not None:
+        raise ValueError("Conflict value must be null")
+
+    if "page" in spec or "bbox" in spec:
+        raise ValueError("Use source-level provenance")
+
+    sources = spec.get("sources")
+
+    if not isinstance(sources, list) or len(sources) < 2:
+        raise ValueError("Conflict requires multiple sources")
+
+    values = set()
+
+    for item in sources:
+        if not isinstance(item, dict):
+            raise ValueError("Invalid conflict source")
+
+        value = item.get("value")
+
+        if not isinstance(value, str) or not value.strip():
+            raise ValueError("Invalid conflict source value")
+
+        if not valid_page(item.get("page")):
+            raise ValueError("Invalid conflict source page")
+
+        if "bbox" in item and not valid_bbox(item["bbox"]):
+            raise ValueError("Invalid conflict source bbox")
+
+        values.add(value)
+
+    if len(values) < 2:
+        raise ValueError("Conflict requires distinct values")
+
+
+def conflict_source_matches(expected, actual):
+    return (
+        isinstance(actual, dict)
+        and actual.get("status") == "extracted"
+        and actual.get("value") == expected["value"]
+        and valid_page(actual.get("page"))
+        and actual["page"] == expected["page"]
+        and (
+            "bbox" not in expected
+            or bbox_matches(actual.get("bbox"), expected["bbox"])
+        )
+    )
+
+
+def conflict_matches(key, spec, cell, issues, issue_matches):
+    if not isinstance(cell, dict):
+        return False
+
+    if cell.get("status") != "contradictory":
+        return False
+
+    if "value" not in cell or cell["value"] is not None:
+        return False
+
+    actual = cell.get("evidence")
+
+    if not isinstance(actual, list):
+        return False
+
+    expected = spec["sources"]
+
+    if len(actual) != len(expected):
+        return False
+
+    # Require one-to-one source matching.
+    def match(index, remaining):
+        if index == len(expected):
+            return not remaining
+
+        return any(
+            conflict_source_matches(expected[index], item)
+            and match(
+                index + 1,
+                remaining[:i] + remaining[i+1:]
+            )
+            for i, item in enumerate(remaining)
+        )
+
+    if not match(0, actual):
+        return False
+
+    return any(
+        isinstance(issue, dict)
+        and issue.get("code") in (
+            "contradictory_value",
+            "contradictory_values",
+        )
+        and issue_matches(key, issue)
+        for issue in issues
+    )
+
+
 def validate_manifest(data):
     if not isinstance(data, dict):
         raise ValueError("Invalid V2 manifest")
@@ -216,6 +317,10 @@ def validate_manifest(data):
 
             if "value" not in spec:
                 raise ValueError("Missing expected value")
+
+            if spec.get("state") == "contradictory":
+                validate_conflict_spec(key, spec)
+                continue
 
             if spec.get("state") not in (
                 "extracted", "verified_blank"
@@ -278,6 +383,8 @@ def run_benchmark_v2(
             provenanceErrors=Counter(),
             fields=defaultdict(Counter),
             unflaggedCriticalErrors=0,
+            conflicts=Counter(),
+            conflictSources=Counter(),
         )
     )
 
@@ -322,6 +429,44 @@ def run_benchmark_v2(
         evidence = collect_evidence(result)
 
         for key, spec in row["expected"].items():
+
+            if spec["state"] == "contradictory":
+                cell = evidence.get(key) or {}
+
+                matched = (
+                    key in actual
+                    and actual[key] is None
+                    and states.get(key) == "contradictory"
+                    and conflict_matches(
+                        key, spec, cell,
+                        result["issues"], issue_matches
+                    )
+                )
+
+                label = "exact" if matched else "different"
+
+                group["values"][label] += 1
+                group["fields"][key][label] += 1
+                group["combined"][label] += 1
+                group["conflicts"][label] += 1
+
+                group["conflictSources"]["expected"] += len(
+                    spec["sources"]
+                )
+
+                if matched:
+                    group["conflictSources"]["verified"] += len(
+                        spec["sources"]
+                    )
+
+                if critical_field(key):
+                    group["critical"][label] += 1
+
+                    if not matched:
+                        group["unflaggedCriticalErrors"] += 1
+
+                continue
+
             value = actual.get(key)
             state = states.get(key)
 

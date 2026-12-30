@@ -38,3 +38,31 @@ python cli.py /private/path/manifest.json --benchmark
 - Independent vendor accuracy remains unverified
 - Development PDF coverage: 894 measurable fields
 - Automated regression tests: 57
+
+
+## Conflict-aware expectations
+
+Benchmark V2 supports contradictory subject GLA and
+appraised value expectations.
+
+Successful conflict validation requires:
+
+- Null resolved value.
+- Contradictory extraction status.
+- Exact one-to-one source value and page matching.
+- Bounding box matching when independently specified.
+- Field-specific contradiction issue.
+
+Conflict sources are reported separately from standard
+provenance metrics.
+
+Verification:
+- 75 automated tests passed.
+- 16 independently reviewed field expectations passed
+  on one development report.
+- Two conflicting GLA sources correctly identified.
+- Zero hosted AI calls.
+- Production parser unchanged.
+
+Development results do not establish independent vendor
+accuracy or production readiness.
