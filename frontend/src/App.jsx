@@ -1,4 +1,5 @@
-import { FIELD_GROUPS, FIELD_TOOLTIPS, parseDollar, parseSqft, recFromScore, diffLevel, buildSubjectValues, getAllFields, computeCompScore, scoreColor, sevColor, normalizeFlagSeverity, flagDisplayTitle, flagDisplayMessage, recBadge, computeScore, plainLanguageSummary, plainLanguageIcon } from "./reportHelpers";
+import LocalPdfReviewPanel from "./LocalPdfReviewPanel";
+import { isLocalPdf, FIELD_GROUPS, FIELD_TOOLTIPS, parseDollar, parseSqft, recFromScore, diffLevel, buildSubjectValues, getAllFields, computeCompScore, scoreColor, sevColor, normalizeFlagSeverity, flagDisplayTitle, flagDisplayMessage, recBadge, computeScore, plainLanguageSummary, plainLanguageIcon } from "./reportHelpers";
 import FieldLabel from "./FieldLabel";
 import { kv, kvTip } from "./reportCells";
 import React, { useState, useCallback, useEffect } from "react";
@@ -122,6 +123,7 @@ var BR = radius;
 
 export function CompareTable(props) {
   var result = props.result;
+  var localPdf = isLocalPdf(result);
   var printMode = !!props.printMode; // static PDF: always-expanded, no fullscreen, no scroll-clipping
   var comps = (result.salesComparison && result.salesComparison.comps) || [];
   // Real backend scoreDetail (subjectValues/compScores/flags) — see the
@@ -130,11 +132,28 @@ export function CompareTable(props) {
   var scoreDetail = result._scoreDetail || computeScore(result);
   var sv = scoreDetail.subjectValues || buildSubjectValues(result);
   var compScoresList = scoreDetail.compScores || [];
+  var preliminary = localPdf && scoreDetail.preliminary === true;
+  function localComp(c) {
+    if (!preliminary || comps.filter(x => x.compNumber === c.compNumber).length !== 1) return null;
+    var found = compScoresList.filter(x => x.compNumber === c.compNumber);
+    return found.length === 1 ? found[0] : null;
+  }
   var av = (result.salesComparison && result.salesComparison.appraisedValue) || "";
   var gl = (result.siteAndImprovements && result.siteAndImprovements.grossLivingArea) || "";
+  var groups = localPdf ? FIELD_GROUPS.map(function(g) {
+    var fields = g.fields.slice();
+    if (g.group === "Transaction Info") fields.unshift({key:"proximity",label:"Proximity to Subject"});
+    if (g.group === "Location & Site") {
+      fields = fields.filter(f => !["interiorQuality","exteriorQuality","interiorCondition","exteriorCondition","feeSimple"].includes(f.key));
+      var idx = fields.findIndex(f => f.key === "actualAge");
+      fields.splice(idx, 0, {key:"qualityOfConstruction",label:"Quality of Construction"}, {key:"condition",label:"Condition"});
+      fields = fields.map(f => f.key === "leasehold" ? {...f,label:"Leasehold / Fee Simple"} : f);
+    }
+    return {...g, fields};
+  }) : FIELD_GROUPS;
   var allFields = getAllFields();
 
-  var priceValues = [parseDollar(av)];
+  var priceValues = [localPdf ? 0 : parseDollar(av)];
   comps.forEach(function (c) { priceValues.push(parseDollar(c.salePrice)); });
   var maxP = Math.max.apply(null, priceValues);
 
@@ -153,7 +172,7 @@ export function CompareTable(props) {
   var isFullscreen = printMode ? false : fullscreenState[0];
   var setIsFullscreen = fullscreenState[1];
 
-  var priceRows = [{ label: "Subject", value: parseDollar(av), sub: true }];
+  var priceRows = [{ label: "Subject", value: localPdf ? 0 : parseDollar(av), sub: true }];
   comps.forEach(function (c, i) {
     priceRows.push({ label: "Comp " + (c.compNumber || (i + 1)), value: parseDollar(c.salePrice), sub: false });
   });
@@ -226,12 +245,24 @@ export function CompareTable(props) {
         </div>
       ) : null}
 
-      <div style={{ marginTop: 8, display: "flex", gap: 16, flexWrap: "wrap", fontSize: 11.5, color: "#64748b" }}>
+      {localPdf ? <div style={{marginTop:8,fontSize:11.5,color:"#64748b"}}>{preliminary ? 'Preliminary internal risk findings: red = major, yellow = minor; unhighlighted fields may be unevaluated. No overall risk score.' : 'Source values only — risk highlighting pending verification.'}</div> : <div style={{ marginTop: 8, display: "flex", gap: 16, flexWrap: "wrap", fontSize: 11.5, color: "#64748b" }}>
         <span style={{ display: "flex", alignItems: "center", gap: 6 }}><span style={{ width: 10, height: 10, borderRadius: 2, background: "#fecaca", display: "inline-block" }}></span> More than 10% difference</span>
         <span style={{ display: "flex", alignItems: "center", gap: 6 }}><span style={{ width: 10, height: 10, borderRadius: 2, background: "#fde68a", display: "inline-block" }}></span> Differs from subject</span>
-      </div>
+      </div>}
     </div>
   );
+
+  function displayValue(v, key) {
+    if (!localPdf || v == null || v === "—" || !/^-?\d+(?:\.\d+)?$/.test(String(v))) return v;
+    var n = Number(v);
+    if (!Number.isFinite(n)) return v;
+    if (["salePrice","adjustedValue","netAdjustment","pricePerSqft"].includes(key)) {
+      return n.toLocaleString("en-US", {style:"currency",currency:"USD",minimumFractionDigits:key === "pricePerSqft" ? 2 : 0,maximumFractionDigits:2});
+    }
+    if (["netAdjustmentPct","grossAdjustmentPct"].includes(key)) return n.toFixed(1) + "%";
+    if (["site","grossLivingArea"].includes(key)) return n.toLocaleString("en-US") + " sq ft";
+    return v;
+  }
 
   function renderCompareBox(big) {
     return (
@@ -249,26 +280,26 @@ export function CompareTable(props) {
         </div>
         )}
         <div style={{ overflow: printMode ? "visible" : "auto", maxHeight: printMode ? "none" : (big ? "calc(94vh - 46px)" : "calc(100vh - 180px)"), minHeight: (printMode || big) ? undefined : "500px" }}>
-          <table style={{ width: "100%", borderCollapse: "collapse", fontSize: 12.5, tableLayout: "fixed", minWidth: 600 }}>
+          <table style={{ width: "100%", borderCollapse: "collapse", fontSize: 12.5, tableLayout: "fixed", minWidth: printMode ? 600 : Math.max(600, 170 + (comps.length + 1) * 140) }}>
             <thead style={{ position: "sticky", top: 0, zIndex: 3 }}>
               <tr>
                 <th style={{ background: "#0F1B2E", color: "#fff", padding: big ? "6px 14px" : "11px 14px", textAlign: "left", width: 170, position: "sticky", left: 0, fontWeight: 600, borderRight: "1px solid #2d4361" }}>Field</th>
                 <th style={{ background: "#0D9488", color: "#fff", padding: big ? "6px 14px" : "11px 14px", textAlign: "center", minWidth: 110 }}>
                   <div style={{ fontWeight: 700 }}>Subject</div>
-                  <div style={{ fontSize: 10.5, opacity: 0.9 }}>{((result.subject && result.subject.address) || "").split(",")[0]}</div>
+                  <div style={{ fontSize: 10.5, opacity: 0.9 }}>{localPdf ? (result.subject?.address || "") : ((result.subject && result.subject.address) || "").split(",")[0]}</div>
                 </th>
                 {comps.map(function (c, i) {
-                  var compResult = compScoresList[i] || computeCompScore(c, sv, allFields);
+                  var compResult = localPdf ? (localComp(c) || { total: 0, score: null }) : (compScoresList[i] || computeCompScore(c, sv, allFields));
                   return (
                     <th key={i} style={{ background: "#1e3a56", color: "#fff", padding: big ? "6px 14px" : "11px 14px", textAlign: "center", minWidth: 110, fontWeight: 600 }}>
                       <div style={{ display: big ? "flex" : "block", alignItems: "center", justifyContent: "center", gap: 8, flexWrap: "wrap" }}>
                         <div style={{ fontWeight: 700 }}>Comp #{c.compNumber || (i + 1)}</div>
-                        <div style={{ fontSize: 10.5, opacity: 0.75 }}>{(c.address || "").split(",")[0]}</div>
-                        {c.page && !big ? <div style={{ fontSize: 9.5, opacity: 0.55, marginTop: 2 }}>{c.page}</div> : null}
+                        <div style={{ fontSize: 10.5, opacity: 0.75 }}>{localPdf ? (c.address || "") : (c.address || "").split(",")[0]}</div>
+                        {c.page && !big ? <div style={{ fontSize: 9.5, opacity: 0.55, marginTop: 2 }}>{localPdf ? "Page " + c.page : c.page}</div> : null}
                         {compResult.total > 0 ? (
                           <div style={{ marginTop: big ? 0 : 6, display: "flex", flexDirection: big ? "row" : "column", alignItems: "center", gap: big ? 6 : 3 }}>
-                            <div style={{ fontSize: big ? 12 : 15, fontWeight: 800, color: scoreColor(compResult.score) }}>{compResult.score}</div>
-                            {!big ? <div style={{ fontSize: 9, opacity: 0.65 }}>risk score</div> : null}
+                            {localPdf ? <div style={{fontSize:10}}>Preliminary findings</div> : <><div style={{ fontSize: big ? 12 : 15, fontWeight: 800, color: scoreColor(compResult.score) }}>{compResult.score}</div>
+                            {!big ? <div style={{ fontSize: 9, opacity: 0.65 }}>risk score</div> : null}</>}
                             <div style={{ display: "flex", justifyContent: "center", gap: 6, fontSize: 10 }}>
                               {compResult.red > 0 ? <span style={{ background: "#fecaca", color: "#7f1d1d", padding: "1px 6px", borderRadius: 4, fontWeight: 700 }}>{compResult.red}</span> : null}
                               {compResult.yellow > 0 ? <span style={{ background: "#fde68a", color: "#78350f", padding: "1px 6px", borderRadius: 4, fontWeight: 700 }}>{compResult.yellow}</span> : null}
@@ -282,7 +313,7 @@ export function CompareTable(props) {
               </tr>
             </thead>
             <tbody>
-              {FIELD_GROUPS.map(function (grp) {
+              {groups.map(function (grp) {
                 var group = grp.group;
                 var fields = grp.fields;
                 return (
@@ -291,15 +322,15 @@ export function CompareTable(props) {
                       <td colSpan={2 + comps.length} style={{ background: "#EEF2F7", padding: "6px 14px", fontWeight: 700, fontSize: 10.5, color: "#64748b", textTransform: "uppercase", letterSpacing: "0.06em" }}>{group}</td>
                     </tr>
                     {fields.map(function (f, ri) {
-                      var s = sv[f.key] || "—";
+                      var s = sv[f.key] ?? "—";
                       return (
                         <tr key={f.key} style={{ background: ri % 2 === 0 ? "#fff" : "#fafbfc" }}>
                           <td style={{ padding: "9px 14px", fontWeight: 600, color: "#5b6b80", background: ri % 2 === 0 ? "#EEF2F7" : "#EEF2F7", position: "sticky", left: 0, borderRight: "1px solid #D8DEE7", fontSize: 12, overflow: "visible" }}>
                             <FieldLabel label={f.label} tooltip={FIELD_TOOLTIPS[f.key]} />
                           </td>
-                          <td style={{ padding: "9px 14px", textAlign: "center", fontWeight: 700, color: "#0D9488", background: "rgba(13,148,136,0.08)", borderRight: "1px solid #D8DEE7" }}>{s}</td>
+                          <td style={{ padding: "9px 14px", textAlign: "center", fontWeight: 700, color: "#0D9488", background: "rgba(13,148,136,0.08)", borderRight: "1px solid #D8DEE7" }}>{displayValue(s, f.key)}</td>
                           {comps.map(function (c, ci) {
-                            var v = c[f.key] || "—";
+                            var v = (localPdf && f.key === 'pricePerSqft' ? c.pricePerSqFt : c[f.key]) ?? "—";
                             // Real backend-computed severity for this exact
                             // (comp, field) pair — scoring.js's real
                             // thresholds/weights/ordinal-step logic, not the
@@ -310,7 +341,13 @@ export function CompareTable(props) {
                             // not as "unknown".
                             var compFlags = compScoresList[ci] && compScoresList[ci].flags;
                             var maj, minr;
-                            if (compFlags) {
+                            if (localPdf) {
+                              var verified = localComp(c);
+                              var key = ({qualityOfConstruction:'interiorQuality',condition:'interiorCondition'})[f.key] || f.key;
+                              var finding = verified?.evaluatedFields?.includes(key) && verified?.flags?.find(fl => fl.fieldKey === key && fl.preliminary === true);
+                              maj = finding?.severity === 'red';
+                              minr = finding?.severity === 'yellow';
+                            } else if (compFlags) {
                               var matchedFlag = compFlags.find(function (fl) { return fl.fieldKey === f.key; });
                               maj = !!matchedFlag && matchedFlag.severity === "red";
                               minr = !!matchedFlag && matchedFlag.severity === "yellow";
@@ -337,7 +374,7 @@ export function CompareTable(props) {
                                 overflow: "hidden",
                                 textOverflow: "ellipsis",
                                 whiteSpace: "nowrap"
-                              }}>{v}</td>
+                              }}>{displayValue(v, f.key)}</td>
                             );
                           })}
                         </tr>
@@ -412,6 +449,7 @@ function ResultView(props) {
   return (
     <div>
       <PolicyReviewPanel result={result} />
+      <LocalPdfReviewPanel result={result} />
       <div style={{ background: headlineBg, border: "1px solid " + headlineBorder, borderRadius: 10, padding: "18px 22px", marginBottom: 18, display: "flex", alignItems: "flex-start", gap: 14 }}>
         <div style={{ fontSize: 26, lineHeight: 1 }}>{plainLanguageIcon(result.recommendation)}</div>
         <div style={{ flex: 1 }}>
@@ -440,8 +478,8 @@ function ResultView(props) {
         <div style={{ display: "grid", gridTemplateColumns: "repeat(3,1fr)", gap: 14, marginBottom: 22 }}>
           <div style={{ background: "#fff", borderRadius: 8, padding: 22, textAlign: "center", border: "1px solid #D8DEE7" }}>
             <div style={{ fontSize: 11.5, color: "#64748b", marginBottom: 8, fontWeight: 600, letterSpacing: "0.04em" }}>RISK SCORE</div>
-            <div style={{ fontSize: 38, fontWeight: 700, color: scoreColor(result.qualityScore) }}>{result.qualityScore}</div>
-            <div style={{ fontSize: 12, color: "#94a3b8" }}>average across comps · 0 = lowest risk</div>
+            <div style={{ fontSize: 38, fontWeight: 700, color: scoreColor(result.qualityScore) }}>{result.qualityScore == null ? "Not Scored" : result.qualityScore}</div>
+            <div style={{ fontSize: 12, color: "#94a3b8" }}>{result.qualityScore == null ? "Risk assessment pending" : "average across comps · 0 = lowest risk"}</div>
             {sd && sd.compScores && sd.compScores.length > 0 ? (
               <div style={{ fontSize: 11, color: "#94a3b8", marginTop: 8, lineHeight: 1.6, borderTop: "1px solid #EEF2F7", paddingTop: 8, textAlign: "left" }}>
                 {sd.compScores.map(function (cs, i) {
@@ -457,7 +495,7 @@ function ResultView(props) {
           </div>
           <div style={{ background: "#fff", borderRadius: 8, padding: 22, textAlign: "center", border: "1px solid #D8DEE7" }}>
             <div style={{ fontSize: 11.5, color: "#64748b", marginBottom: 8, fontWeight: 600, letterSpacing: "0.04em" }}>RECOMMENDATION</div>
-            <div style={{ background: recBg, color: recFg, display: "inline-block", padding: "7px 16px", borderRadius: BR, fontWeight: 700, fontSize: 14 }}>{recLabel}</div>
+            <div style={{ background: recBg, color: recFg, display: "inline-block", padding: "7px 16px", borderRadius: BR, fontWeight: 700, fontSize: 14 }}>{result.qualityScore == null ? "Review Required" : recLabel}</div>
           </div>
           <div style={{ background: "#fff", borderRadius: 8, padding: 22, textAlign: "center", border: "1px solid #D8DEE7" }}>
             <div style={{ fontSize: 11.5, color: "#64748b", marginBottom: 8, fontWeight: 600, letterSpacing: "0.04em" }}>FLAGS</div>
@@ -467,7 +505,7 @@ function ResultView(props) {
                 if (n === 0) return null;
                 return <div key={s} style={{ background: sevColor(s), color: "#fff", borderRadius: 6, padding: "4px 11px", fontWeight: 700, fontSize: 13 }}>{n} {s}</div>;
               })}
-              {(result.flags || []).length === 0 ? <div style={{ color: "#16a34a", fontWeight: 600 }}>None</div> : null}
+              {(result.flags || []).length === 0 ? <div style={{ color: result.qualityScore == null ? "#64748b" : "#16a34a", fontWeight: 600 }}>{result.qualityScore == null ? "Risk assessment pending" : "None"}</div> : null}
             </div>
           </div>
         </div>

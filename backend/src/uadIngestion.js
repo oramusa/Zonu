@@ -21,6 +21,7 @@
  * path's AI call; see routes/uad.js's module comment for the full tradeoff).
  * ============================================================================ */
 import fs from 'fs';
+import unzipper from 'unzipper';
 import path from 'path';
 import { extractZipBuffer } from './zipExtract.js';
 import { parseUadXml, mapUadToInternalSchema, detectUadReportMetadata } from './uadMapping.js';
@@ -96,6 +97,15 @@ export async function ingestUadZip(buffer, extractDir) {
   // the silent >16-file truncation bug found and fixed there. A real UAD
   // delivery ZIP's images folder commonly has 20-40+ photos, so this bug
   // was live here too, not just in routes/bulk.js.
+  // Inspect original archive names, not filesystem-normalized directory casing.
+  const archive = await unzipper.Open.buffer(buffer);
+  const misplacedImage = archive.files.some(entry => {
+    if (entry.type !== 'File') return false;
+    const parts = entry.path.replaceAll('\\', '/').split('/').filter(Boolean);
+    if (parts.some(part => part.startsWith('.') || part === '__MACOSX')) return false;
+    const filename = parts.pop() || '';
+    return IMAGE_EXTENSIONS.has(path.extname(filename).toLowerCase()) && !parts.includes('Images');
+  });
   await extractZipBuffer(buffer, extractDir);
 
   const { xmlPaths, pdfPaths, imagePaths } = walkExtractedFiles(extractDir);
@@ -104,7 +114,7 @@ export async function ingestUadZip(buffer, extractDir) {
   if (buffer.length > 60 * 1024 * 1024) review('UCDP_SIZE_REVIEW', 'This ZIP exceeds the 60 MB UCDP delivery limit under the app’s binary-megabyte convention. Local analysis acceptance is not UCDP acceptance.');
   if (xmlPaths.length !== 1) review('XML_COUNT', 'A UAD 3.6 delivery must contain exactly one XML data file; confirm package contents.');
   if (pdfPaths.length !== 1) review('PDF_COUNT', 'Confirm the human-readable URAR PDF in this delivery package.');
-  if (imagePaths.some(p => !path.relative(extractDir, p).split(path.sep).includes('Images'))) review('IMAGE_FOLDER', 'UCDP requires associated images in a case-sensitive Images folder.');
+  if (misplacedImage) review('IMAGE_FOLDER', 'UCDP requires associated images in a case-sensitive Images folder.');
   if (!imagePaths.length) review('IMAGES_UNCONFIRMED', 'No associated image files were found; confirm delivery package completeness.');
   review('SCHEMA_NOT_VALIDATED', 'Official UAD 3.6 subschema is absent from this repository. Mapping success does not establish UCDP schema compliance.');
 

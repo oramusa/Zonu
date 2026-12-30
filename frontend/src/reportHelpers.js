@@ -133,7 +133,12 @@ var FIELD_TOOLTIPS = {
 
 function parseDollar(s) { return parseFloat((s || "").replace(/[^0-9.]/g, "")) || 0; }
 function parseSqft(s) { return parseFloat((s || "").replace(/[^0-9.]/g, "")) || 0; }
+export function isLocalPdf(result) {
+  return result?.extractionAudit?.method === 'local-pdfplumber' || result?.analysisAudit?.extraction?.method === 'local-pdfplumber';
+}
+
 export function scoreColor(s) {
+  if (s == null) return '#64748b';
   var rec = recFromScore(s);
   if (rec === "approve") return "#16a34a";
   if (rec === "review") return "#ca8a04";
@@ -229,6 +234,9 @@ function diffLevel(cv, sv, fk) {
 }
 
 function buildSubjectValues(result) {
+  if (isLocalPdf(result)) {
+    return { grossLivingArea: result.siteAndImprovements?.grossLivingArea ?? '—', salePrice: '—', pricePerSqft: '—', adjustedValue: '—' };
+  }
   var si = result.siteAndImprovements || {};
   var av = (result.salesComparison && result.salesComparison.appraisedValue) || "";
   var gl = si.grossLivingArea || "";
@@ -303,6 +311,7 @@ function computeCompScore(comp, sv, allFields) {
 }
 
 export function computeScore(result) {
+  if (isLocalPdf(result)) return { score: null, recommendation: 'review', rec: 'review', subjectValues: buildSubjectValues(result), compScores: [], flags: [] };
   var comps = (result.salesComparison && result.salesComparison.comps) || [];
   var sv = buildSubjectValues(result);
   var allFields = getAllFields();
@@ -346,6 +355,7 @@ export function computeScore(result) {
 }
 
 export function plainLanguageSummary(result) {
+  if (isLocalPdf(result)) return 'Local PDF extraction completed. Source verification required; no risk score has been produced.';
   var sd = result._scoreDetail;
   if (!sd) return "Analysis complete.";
   // Backend's real shape uses .recommendation; the local fallback (see the

@@ -1,13 +1,15 @@
 import { Router } from 'express';
 import multer from 'multer';
 import { config } from '../config.js';
-import { createAnalysisRow, getAnalysis, getAccountForUser, checkAndConsumeUpload, InsufficientUploadCapacityError } from '../db.js';
+import { pool, createAnalysisRow, getAnalysis, getAccountForUser, checkAndConsumeUpload, InsufficientUploadCapacityError } from '../db.js';
 import { analysisQueue } from '../queue.js';
 import { requireAuth } from '../auth.js';
 import { isValidPdfBuffer } from '../pdfValidation.js';
 import { aiLimiter } from '../middleware/rateLimit.js';
 import { asyncHandler } from '../middleware/asyncHandler.js';
 import { normalizePolicyContext } from '../submissionPolicy.js';
+
+import { validateRiskThresholds } from '../localRiskProfile.js';
 
 const upload = multer({ limits: { fileSize: config.maxFileSizeMb * 1024 * 1024 } });
 export const analyzeRouter = Router();
@@ -38,7 +40,10 @@ async function analyzeHandler(req, res, next) {
     // submitting to Anthropic" ordering. Team/Enterprise accounts are
     // untouched (this billing model is Individual-plan-specific).
     const account = await getAccountForUser(userId);
-    if (account && account.plan === 'individual') {
+    if (!account) return res.status(403).json({ error: 'Account required' });
+    const { rows: profiles } = await pool.query('SELECT thresholds FROM account_risk_profiles WHERE account_id = $1', [account.id]);
+    const riskThresholds = validateRiskThresholds(profiles[0]?.thresholds ?? {});
+    {
       try {
         await checkAndConsumeUpload(account.id, { reason: 'Single PDF upload' });
       } catch (err) {
@@ -56,7 +61,7 @@ async function analyzeHandler(req, res, next) {
     const analysisId = await createAnalysisRow({ userId, fileName: req.file.originalname });
     const base64Pdf = req.file.buffer.toString('base64');
 
-    await analysisQueue.add('analyze', { analysisId, base64Pdf, policyContext }, {
+    await analysisQueue.add('analyze', { analysisId, base64Pdf, policyContext, riskThresholds }, {
       attempts: 3,
       backoff: { type: 'exponential', delay: 5000 },
     });

@@ -883,7 +883,7 @@ function checkAdjustmentArithmetic(comp) {
  * 60% gross adjustment scored 0/"approve" with zero flags. See
  * crossPathEquivalence.test.js for the regression test.
  */
-export function computeCompScore(comp, subjectValues, allFields) {
+export function computeCompScore(comp, subjectValues, allFields, options = {}) {
   let rawScore = 0;
   let red = 0, yellow = 0, total = 0;
   const flags = [];
@@ -901,7 +901,7 @@ export function computeCompScore(comp, subjectValues, allFields) {
     if (!isCompOnlyThresholdField && s === '—') continue;
     total++;
 
-    const level = diffLevelCompat(c, s, f.key);
+    const level = options.evaluateField ? options.evaluateField(c, s, f.key) : diffLevelCompat(c, s, f.key);
     if (level === 'none') continue;
 
     const w = FIELD_WEIGHTS[f.key] || DEFAULT_WEIGHT;
@@ -920,7 +920,7 @@ export function computeCompScore(comp, subjectValues, allFields) {
       subjectValue: s,
       compValue: c,
       points,
-      explanation: buildFieldExplanation(f.key, f.label, s, c, level),
+      explanation: options.explainField ? options.explainField(f.key, f.label, s, c, level) : buildFieldExplanation(f.key, f.label, s, c, level),
     });
   }
 

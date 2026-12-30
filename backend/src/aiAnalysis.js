@@ -18,8 +18,6 @@
  *     list needs expanding, update FAIR_HOUSING_TERMS in scoring.js.
  * ============================================================================ */
 
-import Anthropic from '@anthropic-ai/sdk';
-import { config } from './config.js';
 import { createHash } from 'node:crypto';
 
 // Explicit timeout + retry count — without these, the SDK's defaults (up to
@@ -27,7 +25,7 @@ import { createHash } from 'node:crypto';
 // request silently tie up a queue worker slot for a long time. A 3min
 // timeout with 2 retries fails fast enough that the OUTER queue-level retry
 // (see queue.js's analysisQueue attempts/backoff) can take over instead.
-const anthropic = new Anthropic({ apiKey: config.anthropicApiKey, timeout: 3 * 60 * 1000, maxRetries: 2 });
+// Hosted AI intentionally disabled; no client is instantiated.
 
 export const SYSTEM_PROMPT = `You are an expert mortgage underwriter and appraisal review specialist. When given a Fannie Mae Form 1004 appraisal, analyze it thoroughly and return ONLY a JSON object (no markdown, no backticks) with this exact structure:
 
@@ -113,34 +111,7 @@ EXTRACTION RULES:
 
 
 export async function analyzeAppraisalPdf(base64Pdf) {
-  const response = await anthropic.messages.create({
-    model: 'claude-sonnet-4-6',
-    max_tokens: 8000,
-    temperature: 0, // minimize run-to-run variance in extraction
-    system: SYSTEM_PROMPT,
-    messages: [{
-      role: 'user',
-      content: [
-        { type: 'document', source: { type: 'base64', media_type: 'application/pdf', data: base64Pdf } },
-        { type: 'text', text: 'Analyze this 1004 appraisal form and return the JSON analysis.' },
-      ],
-    }],
-  });
-
-  const text = response.content.map((b) => (b.type === 'text' ? b.text : '')).join('');
-  const parsed = parseModelJson(text);
-  parsed.extractionAudit = extractionAudit(response, 'request-time configuration');
-
-  // Attach real usage data for cost tracking
-  if (response.usage) {
-    parsed._usage = {
-      inputTokens: response.usage.input_tokens,
-      outputTokens: response.usage.output_tokens,
-      costCents: (response.usage.input_tokens / 1000000 * 3 + response.usage.output_tokens / 1000000 * 15) * 100,
-    };
-  }
-
-  return parsed;
+  throw new Error('Hosted AI is disabled. Local PDF extraction is not yet available.');
 }
 
 export function extractionAudit(response, configurationBasis) {
@@ -211,25 +182,7 @@ export function parseModelJson(text) {
 }
 
 export async function submitBatch(items) {
-  const requests = items.map((item) => ({
-    custom_id: item.customId,
-    params: {
-      model: 'claude-sonnet-4-6',
-      max_tokens: 8000,
-      temperature: 0,
-      system: SYSTEM_PROMPT,
-      messages: [{
-        role: 'user',
-        content: [
-          { type: 'document', source: { type: 'base64', media_type: 'application/pdf', data: item.base64Pdf } },
-          { type: 'text', text: 'Analyze this 1004 appraisal form and return the JSON analysis.' },
-        ],
-      }],
-    },
-  }));
-
-  const batch = await anthropic.beta.messages.batches.create({ requests });
-  return batch.id;
+  throw new Error('Hosted AI is disabled. Local PDF extraction is not yet available.');
 }
 
 export function chunkIntoBatches(items, maxBytesPerChunk = 180 * 1024 * 1024, maxItemsPerChunk = 20000) {
@@ -257,36 +210,9 @@ export function chunkIntoBatches(items, maxBytesPerChunk = 180 * 1024 * 1024, ma
 }
 
 export async function getBatchStatus(batchId) {
-  return anthropic.beta.messages.batches.retrieve(batchId);
+  throw new Error('Hosted AI is disabled. Local PDF extraction is not yet available.');
 }
 
 export async function getBatchResults(batchId) {
-  const results = [];
-  const stream = await anthropic.beta.messages.batches.results(batchId);
-  for await (const entry of stream) {
-    if (entry.result.type === 'succeeded') {
-      const text = entry.result.message.content
-        .map((b) => (b.type === 'text' ? b.text : ''))
-        .join('');
-      try {
-        const data = parseModelJson(text);
-        data.extractionAudit = extractionAudit(entry.result.message, 'retrieval-time configuration; original batch request prompt/configuration not independently recorded');
-        // Attach usage for cost tracking (Batch API billed at 50% of real-time)
-        const usage = entry.result.message.usage;
-        if (usage) {
-          data._usage = {
-            inputTokens: usage.input_tokens,
-            outputTokens: usage.output_tokens,
-            costCents: (usage.input_tokens / 1000000 * 1.5 + usage.output_tokens / 1000000 * 7.5) * 100,
-          };
-        }
-        results.push({ customId: entry.custom_id, ok: true, data });
-      } catch (err) {
-        results.push({ customId: entry.custom_id, ok: false, error: 'Could not parse model output: ' + err.message });
-      }
-    } else {
-      results.push({ customId: entry.custom_id, ok: false, error: entry.result.type });
-    }
-  }
-  return results;
+  throw new Error('Hosted AI is disabled. Local PDF extraction is not yet available.');
 }
