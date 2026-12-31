@@ -44,3 +44,14 @@ class CertificationTests(unittest.TestCase):
                  appraisedValue=dict(evidence=[cell("185000.00",2),cell("190000",3),
                                               cell("200000",4,"ambiguous"),cell("185000",6)]))
         self.assertEqual([c["status"] for c in certification_checks(out)],["match","different"])
+
+    def test_section_isolation(self):
+        from certification import extract_section_fields
+        class SectionPage:
+            def search(self, pattern, regex=False):
+                return [box("Name:",20,220,30),box("Name:",310,220,30)]
+        words=[box("Lender",55,220,40),box("Supervisor",345,220,60)]
+        left=extract_section_fields(SectionPage(),words,box("LENDER/CLIENT",20,200,100),310,{"name":"Name"},6)
+        right=extract_section_fields(SectionPage(),words,box("SUPERVISORY APPRAISER",310,200,120),612,{"name":"Name"},6)
+        self.assertEqual(left["name"]["value"],"Lender")
+        self.assertEqual(right["name"]["value"],"Supervisor")
