@@ -99,6 +99,20 @@ def certification_checks(out):
                 checks.append(dict(field="subjectAddress",status="match",
                     certification=address,comparison=parts[0],components=parts,
                     policyBasis="internal_consistency"))
+        # Chronology is a review indicator, not a license validity determination.
+        for field, earlier, later in (
+            ("signatureBeforeEffectiveDate", fields.get("signatureDate"), fields.get("effectiveDate")),
+            ("licenseExpirationBeforeSignature", fields.get("expirationDate"), fields.get("signatureDate")),
+        ):
+            if not valid(earlier) or not valid(later):
+                continue
+            try:
+                a = datetime.strptime(earlier["value"], "%Y-%m-%d").date()
+                b = datetime.strptime(later["value"], "%Y-%m-%d").date()
+            except (ValueError, TypeError):
+                continue
+            checks.append(dict(field=field,status="different" if a < b else "match",
+                certification=earlier,comparison=later,policyBasis="internal_consistency"))
         cell = fields.get("appraisedValue")
         if not valid(cell):
             continue
