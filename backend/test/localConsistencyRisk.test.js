@@ -37,3 +37,13 @@ test('cross-page evidence must come from distinct pages',()=>{
 test('empty input remains unscored',()=>{
   assert.deepEqual(evaluateLocalConsistency({}),{preliminary:true,score:null,findings:[]});
 });
+
+test('certification discrepancy retains both independent sources',()=>{
+  const c={field:'appraisedValue',status:'different',policyBasis:'internal_consistency',
+    certification:cell('190000',6),comparison:cell('185000',2)};
+  const r=evaluateLocalConsistency({certificationChecks:[c]});
+  assert.equal(r.score,null);
+  assert.equal(r.findings[0].ruleId,'CERT-VALUE-CONSISTENCY');
+  assert.deepEqual(r.findings[0].pages,[6,2]);
+  assert.equal(evaluateLocalConsistency({certificationChecks:[{...c,status:'match'}]}).findings.length,0);
+});
