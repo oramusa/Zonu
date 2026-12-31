@@ -4,6 +4,7 @@ from decimal import Decimal, ROUND_HALF_UP
 from pathlib import Path
 
 import pdfplumber
+from certification import extract_certification, certification_checks
 
 NUMBER = r"(?:\d{1,3}(?:,\d{3})+|\d+)(?:\.\d{1,2})?"
 COMP = re.compile(r"comparable\s+(?:sale\s*#|(?:no\.?|number)\s*#?)\s*(\d{1,3})", re.I)
@@ -1896,6 +1897,9 @@ def parse(path):
                     first.update(first_page_parking_amenity_checkboxes(page, n))
                     first.update(first_page_appliance_checkboxes(page, n))
                     out.setdefault("firstPageEvidence", []).append(first)
+                certification = extract_certification(page, n) if ws else None
+                if certification is not None:
+                    out.setdefault('certificationEvidence', []).append(certification)
                 lines = page.extract_text_lines()
                 # Reconstruct only anchored reconciliation rows from nearby words.
                 for line in lines:
@@ -2040,6 +2044,8 @@ def parse(path):
     out["siteAreaChecks"] = site_area_checks(out)
     out["improvementsChecks"] = improvements_checks(out)
     out["crossPageChecks"] = cross_page_checks(out)
+    if out.get("certificationEvidence"):
+        out["certificationChecks"] = certification_checks(out)
     if not text_seen:
         out["status"] = "ocr_needed"
     elif not out["issues"]:
