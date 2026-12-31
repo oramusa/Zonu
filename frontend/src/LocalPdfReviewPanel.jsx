@@ -68,6 +68,19 @@ export default function LocalPdfReviewPanel({ result, printMode = false }) {
           </table> : <p>No verified adjustment cells available.</p>}
         </div>
       </details>
+      <details open={printMode || undefined} style={{ marginTop: 12 }}>
+        <summary style={{cursor:"pointer",fontWeight:600}}>Certification source review</summary>
+        <p>Preliminary extraction. Signature authenticity and license validity have not been verified.</p>
+        {Array.isArray(evidence?.certificationEvidence) && evidence.certificationEvidence.length ? evidence.certificationEvidence.map((cert,i)=><div key={i}>
+          <h4>Source page {cert.page}</h4>
+          {[["Appraiser",cert.fields],["Lender / Client",cert.lenderFields],["Supervisory Appraiser",cert.supervisoryFields],["Inspection",cert.inspectionFields]].map(([label,fields])=><div key={label}>
+            <strong>{label}</strong>
+            {Object.keys(fields || {}).length ? <dl>{Object.entries(fields).map(([key,cell])=><div key={key} style={{breakInside:"avoid"}}>
+              <dt>{key}</dt><dd>{cell.status==="extracted" ? String(cell.value) : "Not verified"} · Page {cell.page}</dd>
+            </div>)}</dl> : <p>No verified fields captured.</p>}
+          </div>)}
+        </div>) : <p>Certification evidence unavailable.</p>}
+      </details>
       <p style={{ fontSize: 12, color: "#64748b", marginBottom: 0 }}>Extraction warnings are not appraisal risk findings. Captured cells may include blanks.</p>
     </section>
   );
