@@ -35,5 +35,11 @@ export function evaluateLocalConsistency(raw) {
     add('CROSS-PAGE-CONSISTENCY',c.field,[c.firstPage,c.grid],
       'Reported values differ across form pages; review both sources.');
   }
+  for (const c of raw?.certificationChecks || []) {
+    if (c?.status !== 'different' || c.field !== 'appraisedValue' ||
+        c.policyBasis !== 'internal_consistency' || c.certification?.page === c.comparison?.page) continue;
+    add('CERT-VALUE-CONSISTENCY',c.field,[c.certification,c.comparison],
+      'Certification and reconciliation values differ; review both sources.');
+  }
   return {preliminary:true,score:null,findings};
 }
