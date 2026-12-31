@@ -30,13 +30,15 @@ def extract_certification(page, page_no):
     words = page.extract_words()
     boundary = b["x0"]
     result = {}
+    lender = [m for m in page.search("LENDER/CLIENT", regex=False) or [] if m["x0"] < boundary and m["top"] > a["bottom"]]
+    end = min((m["top"] for m in lender), default=page.height if hasattr(page, "height") else float("inf"))
     for key,label in LABELS.items():
         matches = [m for m in page.search(label,regex=False) or []
-                   if m["top"] > a["bottom"] and m["x1"] < boundary and abs(m["x0"]-a["x0"]) <= 12]
+                   if a["bottom"] < m["top"] < end and m["x1"] < boundary and abs(m["x0"]-a["x0"]) <= 12]
         # Exclude State within longer labels by requiring a colon immediately after it.
         if key == "state":
             matches = [m for m in page.search(r"\bState:",regex=True) or []
-                       if m["top"] > a["bottom"] and m["x1"] < boundary and abs(m["x0"]-a["x0"]) <= 12]
+                       if a["bottom"] < m["top"] < end and m["x1"] < boundary and abs(m["x0"]-a["x0"]) <= 12]
         if len(matches) != 1:
             continue
         m=matches[0]
