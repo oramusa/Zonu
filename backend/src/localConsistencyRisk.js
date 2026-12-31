@@ -36,7 +36,13 @@ export function evaluateLocalConsistency(raw) {
       'Reported values differ across form pages; review both sources.');
   }
   for (const c of raw?.certificationChecks || []) {
-    if (c?.status !== 'different' || c.field !== 'appraisedValue' ||
+    if (c?.status !== 'different' || c.policyBasis !== 'internal_consistency') continue;
+    if (['signatureBeforeEffectiveDate','licenseExpirationBeforeSignature'].includes(c.field)) {
+      add('CERT-DATE-REVIEW',c.field,[c.certification,c.comparison],
+        'Reported certification dates warrant review; this is not a license validity or compliance determination.');
+      continue;
+    }
+    if (c.field !== 'appraisedValue' ||
         c.policyBasis !== 'internal_consistency' || c.certification?.page === c.comparison?.page) continue;
     add('CERT-VALUE-CONSISTENCY',c.field,[c.certification,c.comparison],
       'Certification and reconciliation values differ; review both sources.');
