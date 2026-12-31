@@ -35,3 +35,12 @@ class CertificationTests(unittest.TestCase):
         self.assertIsNone(r["fields"]["effectiveDate"]["value"])
     def test_missing_heading(self):
         self.assertIsNone(extract_certification(Page(right=False),6))
+
+    def test_value_comparison(self):
+        from certification import certification_checks
+        def cell(value,page,status="extracted"):
+            return dict(value=value,page=page,status=status,bbox=[10,20,30,40])
+        out=dict(certificationEvidence=[dict(fields=dict(appraisedValue=cell("185000",6)))],
+                 appraisedValue=dict(evidence=[cell("185000.00",2),cell("190000",3),
+                                              cell("200000",4,"ambiguous"),cell("185000",6)]))
+        self.assertEqual([c["status"] for c in certification_checks(out)],["match","different"])
