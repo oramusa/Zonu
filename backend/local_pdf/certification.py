@@ -63,3 +63,28 @@ def extract_certification(page, page_no):
                                max(w["x1"] for w in row),max(w["bottom"] for w in row)])
     return dict(page=page_no,fields=result,signatureVerification="not_performed",
                 licenseVerification="not_performed",status="preliminary")
+
+def certification_checks(out):
+    """Compare independently extracted values without resolving conflicts."""
+    checks = []
+    def valid(e):
+        return (isinstance(e, dict) and e.get("status") == "extracted"
+                and e.get("value") is not None and e.get("bbox") is not None
+                and isinstance(e.get("page"), int))
+    for cert in out.get("certificationEvidence", []):
+        cell = cert.get("fields", {}).get("appraisedValue")
+        if not valid(cell):
+            continue
+        for other in (out.get("appraisedValue") or {}).get("evidence", []):
+            if not valid(other) or other["page"] == cell["page"]:
+                continue
+            try:
+                a,b = Decimal(cell["value"]),Decimal(other["value"])
+                if not a.is_finite() or not b.is_finite():
+                    continue
+            except (ArithmeticError, TypeError, ValueError):
+                continue
+            checks.append(dict(field="appraisedValue", status="match" if a == b else "different",
+                               certification=cell, comparison=other,
+                               policyBasis="internal_consistency"))
+    return checks
