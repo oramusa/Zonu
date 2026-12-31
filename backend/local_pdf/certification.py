@@ -69,7 +69,8 @@ def extract_certification(page, page_no):
             {"name":"Name","companyName":"Company Name","companyAddress":"Company Address","email":"Email Address"}, page_no)
     supervisor_fields = extract_section_fields(page, words, b, getattr(page,"width",612),
         {k:v for k,v in LABELS.items() if k not in ("subjectAddress","appraisedValue","effectiveDate")}, page_no)
-    return dict(page=page_no,fields=result,lenderFields=lender_fields,
+    inspection = extract_inspection(page, words, b, getattr(page,"width",612), page_no)
+    return dict(page=page_no,fields=result,lenderFields=lender_fields,inspectionFields=inspection,
                 supervisoryFields=supervisor_fields,signatureVerification="not_performed",
                 licenseVerification="not_performed",status="preliminary")
 
@@ -124,4 +125,37 @@ def extract_section_fields(page, words, heading, boundary, labels, page_no):
         result[key]=dict(raw=raw,value=value,status=status,page=page_no,
                          bbox=[min(w["x0"] for w in row),min(w["top"] for w in row),
                                max(w["x1"] for w in row),max(w["bottom"] for w in row)])
+    return result
+
+def extract_inspection(page, words, heading, boundary, page_no):
+    """Only capture dates within independently located inspection sections."""
+    result = {}
+    sections = []
+    for key,label in (("subject","SUBJECT PROPERTY"),("comparables","COMPARABLE SALES")):
+        matches = [m for m in page.search(label,regex=False) or []
+                   if m["top"] > heading["bottom"] and m["x0"] >= heading["x0"]
+                   and m["x1"] < boundary and abs(m["x0"]-heading["x0"]) <= 12]
+        if len(matches)==1:
+            sections.append((matches[0]["top"],key,matches[0]))
+    sections.sort(key=lambda x:x[0])
+    for i,(_,key,h) in enumerate(sections):
+        end=sections[i+1][0] if i+1<len(sections) else getattr(page,"height",1008)
+        matches=[m for m in page.search("Date of Inspection",regex=False) or []
+                 if h["bottom"] < m["top"] < end and m["x0"] >= heading["x0"] and m["x1"] < boundary]
+        if len(matches)!=1:
+            continue
+        m=matches[0]
+        row=[w for w in words if w["x0"] >= m["x1"]-.2 and w["x1"] < boundary
+             and abs(w["top"]-m["top"])<=2]
+        raw=" ".join(w["text"] for w in sorted(row,key=lambda w:w["x0"])).strip(" :")
+        if not raw:
+            continue
+        try:
+            value=datetime.strptime(raw,"%m/%d/%Y").date().isoformat()
+            status="extracted"
+        except ValueError:
+            value,status=None,"ambiguous"
+        result[key+"InspectionDate"]=dict(value=value,raw=raw,status=status,page=page_no,
+            bbox=[min(w["x0"] for w in row),min(w["top"] for w in row),
+                  max(w["x1"] for w in row),max(w["bottom"] for w in row)])
     return result
