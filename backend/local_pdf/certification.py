@@ -1,0 +1,61 @@
+"""Preliminary certification extraction; never verifies signatures or licenses."""
+import re
+from decimal import Decimal
+from datetime import datetime
+
+LABELS = {
+    "name": "Name", "companyName": "Company Name",
+    "companyAddress": "Company Address", "telephone": "Telephone Number",
+    "email": "Email Address", "signatureDate": "Date of Signature and Report",
+    "effectiveDate": "Effective Date of Appraisal",
+    "stateCertification": "State Certification #",
+    "stateLicense": "or State License #", "state": "State",
+    "expirationDate": "Expiration Date of Certification or License",
+    "subjectAddress": "ADDRESS OF PROPERTY APPRAISED",
+    "appraisedValue": "APPRAISED VALUE OF SUBJECT PROPERTY",
+}
+def extract_certification(page, page_no):
+    # Require distinct column headings, not a fixed physical page number.
+    left = page.search(r"(?m)^APPRAISER\s*$", regex=True) or []
+    right = page.search(r"SUPERVISORY APPRAISER", regex=True) or []
+    if len(left) != 1 or len(right) != 1:
+        return None
+    a,b = left[0],right[0]
+    if abs(a["top"]-b["top"]) > 8 or b["x0"] <= a["x0"]:
+        return None
+    words = page.extract_words()
+    boundary = b["x0"]
+    result = {}
+    for key,label in LABELS.items():
+        matches = [m for m in page.search(label,regex=False) or []
+                   if m["top"] > a["bottom"] and m["x1"] < boundary]
+        # Exclude State within longer labels by requiring a colon immediately after it.
+        if key == "state":
+            matches = [m for m in page.search(r"\bState:",regex=True) or []
+                       if m["top"] > a["bottom"] and m["x1"] < boundary]
+        if len(matches) != 1:
+            continue
+        m=matches[0]
+        row=sorted((w for w in words if w["x0"] >= m["x1"]-0.2
+                    and w["x1"] < boundary and abs(w["top"]-m["top"])<=2),
+                   key=lambda w:w["x0"])
+        raw=" ".join(w["text"] for w in row).strip(" :")
+        if not raw:
+            continue
+        value=raw
+        status="extracted"
+        if key == "appraisedValue":
+            if re.fullmatch(r"\$?\s*\d+(?:,\d{3})*(?:\.\d{2})?",raw):
+                value=str(Decimal(raw.replace("$","").replace(",","").strip()))
+            else:
+                value,status=None,"ambiguous"
+        if key.endswith("Date"):
+            try:
+                value=datetime.strptime(raw,"%m/%d/%Y").date().isoformat()
+            except ValueError:
+                value,status=None,"ambiguous"
+        result[key]=dict(raw=raw,value=value,status=status,page=page_no,
+                         bbox=[min(w["x0"] for w in row),min(w["top"] for w in row),
+                               max(w["x1"] for w in row),max(w["bottom"] for w in row)])
+    return dict(page=page_no,fields=result,signatureVerification="not_performed",
+                licenseVerification="not_performed",status="preliminary")
