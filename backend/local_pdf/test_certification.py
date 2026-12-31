@@ -55,3 +55,26 @@ class CertificationTests(unittest.TestCase):
         right=extract_section_fields(SectionPage(),words,box("SUPERVISORY APPRAISER",310,200,120),612,{"name":"Name"},6)
         self.assertEqual(left["name"]["value"],"Lender")
         self.assertEqual(right["name"]["value"],"Supervisor")
+
+    def test_inspection_dates(self):
+        from certification import extract_inspection
+        class InspectionPage:
+            height=1008
+            def search(self, pattern, regex=False):
+                return {"SUBJECT PROPERTY":[box(pattern,310,300,100)],
+                        "COMPARABLE SALES":[box(pattern,310,400,100)],
+                        "Date of Inspection":[box(pattern,310,350,100),box(pattern,310,450,100)]}.get(pattern,[])
+        words=[box("08/11/2009",420,350,65),box("08/12/2009",420,450,65)]
+        r=extract_inspection(InspectionPage(),words,box("SUPERVISORY APPRAISER",310,100,120),612,6)
+        self.assertEqual(r["subjectInspectionDate"]["value"],"2009-08-11")
+        self.assertEqual(r["comparablesInspectionDate"]["value"],"2009-08-12")
+    def test_address_agreement(self):
+        from certification import certification_checks
+        def cell(value,page):
+            return dict(value=value,page=page,status="extracted",bbox=[10,20,30,40])
+        first={k:cell(v,1) for k,v in zip(("propertyAddress","city","state","zipCode"),("123 Main St","Orlando","FL","32801"))}
+        cert=dict(fields=dict(subjectAddress=cell("123 MAIN ST, ORLANDO FL 32801",6)))
+        out=dict(firstPageEvidence=[first],certificationEvidence=[cert])
+        self.assertEqual(certification_checks(out)[0]["status"],"match")
+        cert["fields"]["subjectAddress"]["value"]="123 Main Street"
+        self.assertEqual(certification_checks(out),[])
