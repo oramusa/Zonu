@@ -16,11 +16,15 @@ LABELS = {
 }
 def extract_certification(page, page_no):
     # Require distinct column headings, not a fixed physical page number.
-    left = page.search(r"(?m)^APPRAISER\s*$", regex=True) or []
+    left = page.search(r"\bAPPRAISER\b", regex=True) or []
     right = page.search(r"SUPERVISORY APPRAISER", regex=True) or []
-    if len(left) != 1 or len(right) != 1:
+    if len(right) != 1:
         return None
-    a,b = left[0],right[0]
+    b = right[0]
+    left = [m for m in left if abs(m["top"]-b["top"]) <= 8 and m["x1"] < b["x0"]]
+    if len(left) != 1:
+        return None
+    a = left[0]
     if abs(a["top"]-b["top"]) > 8 or b["x0"] <= a["x0"]:
         return None
     words = page.extract_words()
@@ -28,11 +32,11 @@ def extract_certification(page, page_no):
     result = {}
     for key,label in LABELS.items():
         matches = [m for m in page.search(label,regex=False) or []
-                   if m["top"] > a["bottom"] and m["x1"] < boundary]
+                   if m["top"] > a["bottom"] and m["x1"] < boundary and abs(m["x0"]-a["x0"]) <= 12]
         # Exclude State within longer labels by requiring a colon immediately after it.
         if key == "state":
             matches = [m for m in page.search(r"\bState:",regex=True) or []
-                       if m["top"] > a["bottom"] and m["x1"] < boundary]
+                       if m["top"] > a["bottom"] and m["x1"] < boundary and abs(m["x0"]-a["x0"]) <= 12]
         if len(matches) != 1:
             continue
         m=matches[0]
