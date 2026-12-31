@@ -4,6 +4,8 @@ export default function LocalPdfReviewPanel({ result, printMode = false }) {
   if (!isLocalPdf(result)) return null;
   const audit = result.extractionAudit || result.analysisAudit?.extraction || {};
   const evidence = audit.evidence;
+  const consistency = audit.consistencyReview;
+  const findings = Array.isArray(consistency?.findings) ? consistency.findings : null;
   const comps = Array.isArray(evidence?.comparables) ? evidence.comparables : null;
   const issues = Array.isArray(evidence?.issues) ? evidence.issues : null;
   const cells = comps?.reduce((sum, comp) => sum + (Array.isArray(comp.adjustments) ? comp.adjustments.length : 0), 0);
@@ -32,6 +34,19 @@ export default function LocalPdfReviewPanel({ result, printMode = false }) {
       <div>Adjustment cells captured: {cells ?? "Unavailable"}</div>
       <div>Extraction warnings: {issues?.length ?? "Unavailable"}</div>
       {issues?.length > 0 ? <ul>{issues.map((issue, i) => <li key={i}>{issue.code === "partial_coordinate_grid" ? "Partial grid extraction — verify source fields" : String(issue.code || "Unspecified extraction issue").replaceAll("_", " ")}{issue.page != null ? " (page " + issue.page + ")" : ""}</li>)}</ul> : null}
+      <details open={printMode || undefined} style={{ marginTop: 12 }}>
+        <summary style={{ cursor: "pointer", fontWeight: 600 }}>Internal consistency review — {findings?.length ?? "Unavailable"} findings</summary>
+        <p>Preliminary internal checks only. Not agency compliance findings or a risk score.</p>
+        {findings === null ? <p>Consistency review was not available for this report.</p> : findings.length === 0 ? <p>No verified discrepancies flagged by the available checks. This does not establish completeness.</p> :
+          <ul>{findings.map((finding,i) => <li key={i} style={{breakInside:"avoid",marginBottom:8}}>
+            <strong>{finding.ruleId} — {finding.field}</strong>
+            <div>{finding.explanation}</div>
+            {(Array.isArray(finding.evidence) ? finding.evidence : []).map((cell,j) => <div key={j} style={{fontSize:12}}>
+              Page {cell.page}: {String(cell.value ?? "Unavailable")}
+              {Array.isArray(cell.bbox) ? " · Bounds: " + cell.bbox.map(n=>Number(n).toFixed(2)).join(", ") : ""}
+            </div>)}
+          </li>)}</ul>}
+      </details>
       <details open={printMode || undefined} style={{ marginTop: 12 }}>
         <summary style={{ cursor: "pointer", fontWeight: 600 }}>Source adjustments — compare all comparables</summary>
         <div style={{ overflowX: printMode ? "visible" : "auto" }}>
