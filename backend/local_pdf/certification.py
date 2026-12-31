@@ -63,7 +63,14 @@ def extract_certification(page, page_no):
         result[key]=dict(raw=raw,value=value,status=status,page=page_no,
                          bbox=[min(w["x0"] for w in row),min(w["top"] for w in row),
                                max(w["x1"] for w in row),max(w["bottom"] for w in row)])
-    return dict(page=page_no,fields=result,signatureVerification="not_performed",
+    lender_fields = {}
+    if len(lender) == 1:
+        lender_fields = extract_section_fields(page, words, lender[0], boundary,
+            {"name":"Name","companyName":"Company Name","companyAddress":"Company Address","email":"Email Address"}, page_no)
+    supervisor_fields = extract_section_fields(page, words, b, getattr(page,"width",612),
+        {k:v for k,v in LABELS.items() if k not in ("subjectAddress","appraisedValue","effectiveDate")}, page_no)
+    return dict(page=page_no,fields=result,lenderFields=lender_fields,
+                supervisoryFields=supervisor_fields,signatureVerification="not_performed",
                 licenseVerification="not_performed",status="preliminary")
 
 def certification_checks(out):
@@ -90,3 +97,31 @@ def certification_checks(out):
                                certification=cell, comparison=other,
                                policyBasis="internal_consistency"))
     return checks
+
+def extract_section_fields(page, words, heading, boundary, labels, page_no):
+    """Capture only unique, same-row, column-local labels and values."""
+    result = {}
+    for key,label in labels.items():
+        pattern = r"(?<!\w)" + re.escape(label) + r"\s*:"
+        matches = [m for m in page.search(pattern,regex=True) or []
+                   if m["top"] > heading["bottom"] and m["x1"] < boundary
+                   and abs(m["x0"]-heading["x0"]) <= 12]
+        if len(matches) != 1:
+            continue
+        m = matches[0]
+        row = sorted((w for w in words if w["x0"] >= m["x1"]-.2
+                      and w["x1"] < boundary and abs(w["top"]-m["top"]) <= 2),
+                     key=lambda w:w["x0"])
+        raw = " ".join(w["text"] for w in row).strip(" :")
+        if not raw:
+            continue
+        value,status=raw,"extracted"
+        if key.endswith("Date"):
+            try:
+                value=datetime.strptime(raw,"%m/%d/%Y").date().isoformat()
+            except ValueError:
+                value,status=None,"ambiguous"
+        result[key]=dict(raw=raw,value=value,status=status,page=page_no,
+                         bbox=[min(w["x0"] for w in row),min(w["top"] for w in row),
+                               max(w["x1"] for w in row),max(w["bottom"] for w in row)])
+    return result
