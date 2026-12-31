@@ -82,7 +82,24 @@ def certification_checks(out):
                 and e.get("value") is not None and e.get("bbox") is not None
                 and isinstance(e.get("page"), int))
     for cert in out.get("certificationEvidence", []):
-        cell = cert.get("fields", {}).get("appraisedValue")
+        fields = cert.get("fields", {})
+        address = fields.get("subjectAddress")
+        # Compare only complete, explicitly captured address components.
+        for first in out.get("firstPageEvidence", []):
+            parts = [first.get(k) for k in ("propertyAddress","city","state","zipCode")]
+            if not valid(address) or not all(valid(p) for p in parts):
+                continue
+            if len({p["page"] for p in parts}) != 1 or parts[0]["page"] == address["page"]:
+                continue
+            combined = " ".join(str(p["value"]) for p in parts)
+            normalize = lambda v: " ".join(re.sub(r"[,]", " ", str(v).upper()).split())
+            # Exact normalized agreement is useful; differing abbreviations or
+            # incomplete addresses are not automatically contradictions.
+            if normalize(address["value"]) == normalize(combined):
+                checks.append(dict(field="subjectAddress",status="match",
+                    certification=address,comparison=parts[0],components=parts,
+                    policyBasis="internal_consistency"))
+        cell = fields.get("appraisedValue")
         if not valid(cell):
             continue
         for other in (out.get("appraisedValue") or {}).get("evidence", []):
