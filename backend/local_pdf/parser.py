@@ -365,7 +365,7 @@ def coordinate_grid(lines, ws, page_no, edges=(), vertical_edges=(), chars=()):
                 ne.update(value=None, status="contradictory")
         if nm and nm[1].startswith(("-", "+")):
             ne = evidence(nm[1], page_no, nb, signed=True)
-        gm = re.fullmatch(r"Gross Adj\.\s*([\d. ]+)\s*%\s*\$(?:\s*"+NUMBER+")?", vt, re.I)
+        gm = re.fullmatch(r"Gross Adj\.\s*([\d. ]+)\s*%\s*\$(?:\s*"+NUMBER+r")?", vt, re.I)
         gross = None
         if gm:
             try:
@@ -590,6 +590,8 @@ def first_page_fields(page, page_no):
             e = dict(raw=raw, value=raw if valid else None,
                      status="extracted" if valid else ("ambiguous" if raw else "missing"),
                      page=page_no, bbox=[round(v, 3) for v in box] if box else None)
+        if key == "contractPrice" and re.fullmatch(r"\$?\s*N\s*/\s*A", raw, re.I):
+            e.update(value=None, status="missing", reason="explicit_not_applicable")
         result[key] = e
     return result
 
@@ -768,7 +770,7 @@ def first_page_neighborhood(page, page_no):
             if len(matches) != 1:
                 break
             m = matches[0]
-            rects = [r for r in page.rects if not r.get("fill")
+            rects = [r for r in checkbox_rectangles(page) if not r.get("fill")
                      and 5 <= r["width"] <= 12 and 5 <= r["height"] <= 12
                      and abs(r["top"]-m["top"]) <= 2 and 0 <= m["x0"]-r["x1"] <= 6]
             if len(rects) != 1:
@@ -903,7 +905,7 @@ def first_page_site(page, page_no):
                max(c["x1"] for c in chars),max(c["bottom"] for c in chars)] if chars else None
         e = dict(raw=raw,value=raw or None,status="extracted" if raw else "missing",page=page_no,bbox=box)
         if key=="siteArea" and raw:
-            m = re.fullmatch(r"(\d+(?:,\d{3})*(?:\.\d+)?)\s*(sf|sq\.?\s*ft\.?|ac|acres?)",raw,re.I)
+            m = re.fullmatch(r"(\d+(?:,\d{3})*(?:\.\d+)?)\s*(sf|sq\.?\s*ft\.?|ac|acres?|acre\(s\))",raw,re.I)
             if m:
                 unit = "acre" if m[2].lower().startswith("ac") else "sqft"
                 n = Decimal(m[1].replace(",",""))
@@ -937,7 +939,7 @@ def first_page_site_checkboxes(page, page_no):
         if len(rows) != 1:
             continue
         row = rows[0]
-        rects = sorted((r for r in page.rects if not r.get("fill")
+        rects = sorted((r for r in checkbox_rectangles(page) if not r.get("fill")
                         and 5 <= r["width"] <= 12 and 5 <= r["height"] <= 12
                         and abs(r["top"]-row["top"]) <= 2
                         and r["x0"] > row["x1"]), key=lambda r:r["x0"])
@@ -1083,7 +1085,7 @@ def first_page_improvement_checkboxes(page, page_no):
             m = labels[0]
 
             rects = [
-                r for r in page.rects
+                r for r in checkbox_rectangles(page)
                 if not r.get("fill")
                 and 5 <= r["width"] <= 12
                 and 5 <= r["height"] <= 12
@@ -1321,6 +1323,45 @@ def first_page_appliance_checkboxes(page, page_no):
 
 
 
+def checkbox_rectangles(page):
+    """Return native or verified four-line checkbox borders."""
+    native = [r for r in page.rects if not r.get("fill")
+              and 5 <= r["width"] <= 12 and 5 <= r["height"] <= 12]
+    if native:
+        return native
+    cached = getattr(page, "_verified_checkbox_rectangles", None)
+    if cached is not None:
+        return cached
+    horizontal, vertical = set(), set()
+    for line in page.lines:
+        if not line.get("stroke") or line.get("fill"):
+            continue
+        x0, top, x1, bottom = (round(line[k], 2) for k in ("x0", "top", "x1", "bottom"))
+        width, height = x1-x0, bottom-top
+        if 5 <= width <= 12 and abs(height) <= 0.05:
+            horizontal.add((x0, x1, top))
+        elif 5 <= height <= 12 and abs(width) <= 0.05:
+            vertical.add((x0, top, bottom))
+    def close(a, b):
+        return abs(a-b) <= 0.12
+    boxes = {}
+    for x0, x1, top in sorted(horizontal):
+        for vx, vt, bottom in sorted(vertical):
+            if not close(vx, x0) or not close(vt, top):
+                continue
+            height, width = bottom-top, x1-x0
+            if not 5 <= height <= 12 or abs(width-height) > 0.6:
+                continue
+            if not any(close(rx,x1) and close(rt,top) and close(rb,bottom) for rx,rt,rb in vertical):
+                continue
+            if not any(close(bx0,x0) and close(bx1,x1) and close(by,bottom) for bx0,bx1,by in horizontal):
+                continue
+            boxes[(x0,top,x1,bottom)] = dict(x0=x0,top=top,x1=x1,bottom=bottom,width=width,height=height,fill=False,stroke=True,object_type="line_checkbox")
+    result = list(boxes.values())
+    page._verified_checkbox_rectangles = result
+    return result
+
+
 def detect_checkbox_mark(page, r):
     keys = ("x0", "top", "x1", "bottom")
     supported = ("√", "✓", "✔", "X", "x", "☒", "×")
@@ -1456,7 +1497,7 @@ def extract_independent_checkboxes(
         m = labels[0]
 
         rects = [
-            r for r in page.rects
+            r for r in checkbox_rectangles(page)
             if not r.get("fill")
             and 5 <= r["width"] <= 12
             and 5 <= r["height"] <= 12
@@ -1600,6 +1641,12 @@ def first_page_improvement_materials(page, page_no):
                 value=None
             if value is None:
                 status="ambiguous"
+        if key in capacity_anchors and raw:
+            capacity = re.fullmatch(r"(\d+)\s*CARS?", raw, re.I)
+            if capacity:
+                value, status = str(int(capacity[1])), "extracted"
+            elif raw.upper() == "NONE":
+                value, status = "0", "extracted"
         bbox=[min(c["x0"] for c in chars),min(c["top"] for c in chars),
               max(c["x1"] for c in chars),max(c["bottom"] for c in chars)] if chars else None
         result[key]=dict(value=value,raw=raw,status=status,page=page_no,bbox=bbox)
