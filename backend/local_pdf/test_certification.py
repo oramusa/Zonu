@@ -1,0 +1,37 @@
+import unittest
+from certification import extract_certification
+
+def box(text,x,y,width):
+    return dict(text=text,x0=x,x1=x+width,top=y,bottom=y+8)
+
+class Page:
+    def __init__(self, date="08/11/2009", right=True):
+        self.date=date
+        self.right=right
+    def search(self, pattern, regex=False):
+        if pattern == r"\bAPPRAISER\b":
+            return [box("APPRAISER",20,100,60)]
+        if pattern == "SUPERVISORY APPRAISER":
+            return [box(pattern,310,100,120)] if self.right else []
+        if pattern == "Effective Date of Appraisal":
+            return [box(pattern,20,140,125)]
+        if pattern == "Name":
+            return [box("Name",20,120,30),box("Name",60,130,30)]
+        return []
+    def extract_words(self):
+        return [box("Example",55,120,40),box("Appraiser",100,120,45),
+                box(self.date,150,140,60),box("Other",330,120,40)]
+
+class CertificationTests(unittest.TestCase):
+    def test_physical_page_and_column(self):
+        r=extract_certification(Page(),12)
+        self.assertEqual(r["fields"]["name"]["value"],"Example Appraiser")
+        self.assertEqual(r["fields"]["name"]["page"],12)
+        self.assertEqual(r["fields"]["effectiveDate"]["value"],"2009-08-11")
+        self.assertEqual(r["signatureVerification"],"not_performed")
+    def test_invalid_date(self):
+        r=extract_certification(Page("99/99/2009"),6)
+        self.assertEqual(r["fields"]["effectiveDate"]["status"],"ambiguous")
+        self.assertIsNone(r["fields"]["effectiveDate"]["value"])
+    def test_missing_heading(self):
+        self.assertIsNone(extract_certification(Page(right=False),6))
