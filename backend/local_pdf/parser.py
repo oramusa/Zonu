@@ -255,7 +255,12 @@ def coordinate_grid(lines, ws, page_no, edges=(), vertical_edges=(), chars=()):
     if not all((adj, gla, sale, net)) or not sale["top"] < adj["top"] < gla["top"] < net["top"]:
         return None
     def row_words(line):
-        return sorted(words(ws, (0, line["top"] - 1, 10000, line["bottom"] + 1)), key=lambda w: w["x0"])
+        box = (0, line["top"] - 1, 10000, line["bottom"] + 1)
+        selected = sorted(words(ws, box), key=lambda w: w["x0"])
+        if chars and any(re.search(r"\dGross$|sq\.ft\.\$$", w["text"], re.I) for w in selected):
+            from pdfplumber.utils import extract_words
+            selected = sorted(extract_words(words(chars, box), x_tolerance=0.5), key=lambda w: w["x0"])
+        return selected
     aw = row_words(adj)
     desc = [w for w in aw if w["text"].upper() == "DESCRIPTION"]
     signs = [w for w in aw if w["text"] == "+(-)"]
@@ -273,7 +278,7 @@ def coordinate_grid(lines, ws, page_no, edges=(), vertical_edges=(), chars=()):
     amounts = []
     for i,j in enumerate(starts):
         group = sw[j+1:starts[i+1] if i < 3 else len(sw)]
-        if not group and i == 0:
+        if i == 0 and (not group or clean(" ".join(w["text"] for w in group)).upper() in ("N/A", "NA", "N / A")):
             amounts.append(None)
         elif len(group) == 1 and re.fullmatch(NUMBER, group[0]["text"]):
             amounts.append(group[0])
@@ -546,6 +551,8 @@ def first_page_fields(page, page_no):
         ("effectiveAge", "Effective Age (Yrs)", "Dampness", 45, r"\d{1,3}"),
     )
     def anchors(label):
+        if label == "Finished area above grade":
+            return page.search(r"Finished area\s*above grade", regex=True) or []
         return page.search(label, regex=False) or []
     if not anchors("Borrower") or not all(len(anchors(label)) == 1 for label in (
             "Property Address", "Contract Price", "Year Built",
@@ -664,7 +671,7 @@ def first_page_subject_fields(page, page_no):
 def first_page_above_grade(page, page_no):
     labels = ("Finished area above grade contains:", "Rooms", "Bedrooms", "Bath(s)",
               "Square Feet of Gross Living Area Above Grade")
-    start = page.search(labels[0], regex=False) or []
+    start = page.search(r"Finished area\s*above grade contains:", regex=True) or []
     if len(start) != 1:
         return {}
     anchors = [start[0]]
@@ -1818,8 +1825,10 @@ def parse(path):
     with pdfplumber.open(path) as doc:
         if len(doc.pages) > 40:
             raise ValueError("PDF exceeds local page limit")
-        for n, page in enumerate(doc.pages, 1):
+        for n, original_page in enumerate(doc.pages, 1):
+            page = original_page
             try:
+                page = original_page.dedupe_chars(tolerance=0.5)
                 ws = page.extract_words()
                 if len(ws) > 12000 or len(page.edges) > 8000:
                     raise ValueError("Page exceeds local layout limits")
@@ -1898,7 +1907,9 @@ def parse(path):
                                          area=kind == "subject")
                             (subject if kind == "subject" else final).append(e)
             finally:
-                page.close()
+                if page is not original_page:
+                    page.close()
+                original_page.close()
     def consensus(items, field):
         values = {e["value"] for e in items if e["status"] == "extracted"}
         if len(values) > 1:
