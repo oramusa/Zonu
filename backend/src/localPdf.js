@@ -5,6 +5,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { evaluateLocalComparableFields } from './localPdfRisk.js';
+import { evaluateLocalConsistency } from './localConsistencyRisk.js';
 const run = promisify(execFile);
 const cli = fileURLToPath(new URL('../local_pdf/cli.py', import.meta.url));
 export async function extractLocalPdf(base64Pdf, thresholds = {}) {
@@ -75,6 +76,8 @@ export async function extractLocalPdf(base64Pdf, thresholds = {}) {
     };
     result._scoreDetail = evaluateLocalComparableFields(result, thresholds);
     result.flags = result._scoreDetail.flags;
+    // Keep subject consistency findings separate from comparable scoring flags.
+    result.extractionAudit.consistencyReview = evaluateLocalConsistency(raw);
     return result;
   } finally { await rm(dir, { recursive: true, force: true }); }
 }
