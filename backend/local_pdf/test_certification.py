@@ -78,3 +78,14 @@ class CertificationTests(unittest.TestCase):
         self.assertEqual(certification_checks(out)[0]["status"],"match")
         cert["fields"]["subjectAddress"]["value"]="123 Main Street"
         self.assertEqual(certification_checks(out),[])
+
+    def test_chronology(self):
+        from certification import certification_checks
+        def cell(value):
+            return dict(value=value,page=6,status="extracted",bbox=[10,20,30,40])
+        fields=dict(signatureDate=cell("2009-08-10"),effectiveDate=cell("2009-08-11"),
+                    expirationDate=cell("2009-08-09"))
+        checks=certification_checks(dict(certificationEvidence=[dict(fields=fields)]))
+        self.assertEqual([c["status"] for c in checks],["different","different"])
+        fields["expirationDate"]["status"]="ambiguous"
+        self.assertEqual(len(certification_checks(dict(certificationEvidence=[dict(fields=fields)]))),1)
