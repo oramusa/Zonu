@@ -200,8 +200,9 @@ successful source cleanup follows the committed report.
 Do not apply the migration or set this environment variable in production:
 the implementation refuses production mode. All participating development
 API/worker processes must use the same private, durable directory and schema.
-Uncertain, failed, deleted-report and incomplete staging sources are
-retained for future lifecycle reconciliation, not silently deleted.
+Ready sources without committed success or a durable terminal-failure
+claim remain retained, including uncertain submissions and deleted-report
+associations. Incomplete staging reservations have a separate lifecycle.
 Tests in `privatePdfQueueSource.test.js` exercise authoritative binding,
 legacy compatibility, ambiguous submission and committed-result recovery
 using a disposable PGlite database.
@@ -222,3 +223,30 @@ For the actual API/worker timer use the persistent restart harness with
 `--private-source --private-source-failure`. It runs a failing local
 parser, ages only its synthetic queue record, and waits for the ordinary
 timer to expire the reference. No production retention setting changes.
+
+
+### Incomplete private PDF stage abandonment
+
+After 24 hours, a never-ready reservation can be claimed independently
+of Redis. The producer locks the ledger row across durable publication
+and readiness. The bounded worker sweep skips locked rows, records a
+durable abandonment claim, and terminalizes a matching pending History
+row without charging again. A ready reference with uncertain queue
+submission is never treated as an incomplete stage.
+
+The development store replaces the two exact reserved filesystem names
+with empty mode-0600 barriers, in staging-then-publication order. This
+prevents pathname resurrection by a late producer even if its database
+connection was lost while holding an open descriptor. Claims are
+retryable after filesystem refusal; unknown files, widened permissions
+or a mismatched published binding are not blindly deleted. Empty barrier
+files are intentionally retained; their metadata/capacity lifecycle and
+backup erasure are separate gates.
+
+Run `NODE_ENV=test node validation/realPrivatePdfStageAbandonmentSmoke.mjs --disposable-local-services`
+against dedicated empty local PostgreSQL. The fixture verifies a live
+row lock, a late open writer, partially written and fully published
+never-ready sources, durable claim retry, fresh/ready sources and
+normal producer operation. For the actual timer append
+`--private-source --private-stage-abandonment` to the disposable
+persistent restart harness. No production settings or real PDFs.

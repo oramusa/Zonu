@@ -21,7 +21,7 @@ import { createPdfTombstoneCompactionSweep } from './pdfTombstoneCompaction.js';
 import { createRetentionReaders } from './pdfRetentionAudit.js';
 import { resolvePrivatePdfSource, readPrivatePdfSource, cleanupCommittedPrivatePdfSource,
   sweepCommittedPrivatePdfSources, privatePdfSourcesEnabled, getFailedPrivatePdfSource,
-  expireClaimedPrivatePdfSource, sweepClaimedPrivatePdfSources } from './privatePdfQueueSource.js';
+  expireClaimedPrivatePdfSource, sweepClaimedPrivatePdfSources, sweepAbandonedPrivatePdfStages } from './privatePdfQueueSource.js';
 import { createPrivatePdfFailureExpirySweep } from './privatePdfFailureExpiry.js';
 
 const connection = new IORedis(config.redisUrl, { maxRetriesPerRequest: null });
@@ -111,6 +111,7 @@ const expireReferenceSources = privatePdfSourcesEnabled
 let sweepTimer;
 function reconcileUnfinishedReports() {
   // Previously authorized SQL claims can be resumed independently of Redis.
+  void sweepAbandonedPrivatePdfStages().catch(() => console.error('Abandoned private PDF stage sweep unavailable.'));
   void sweepClaimedPrivatePdfSources().catch(() => console.error('Claimed private PDF source sweep unavailable.'));
   if (!isPdfQueueReady()) return;
   if (expireReferenceSources) void expireReferenceSources().catch(() => console.error('Private PDF expiry sweep unavailable.'));

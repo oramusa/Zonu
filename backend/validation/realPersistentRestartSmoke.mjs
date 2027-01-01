@@ -15,7 +15,7 @@ import { Queue } from 'bullmq';
 import jwt from 'jsonwebtoken';
 
 assert.ok(process.argv.includes('--disposable-local-services'));
-assert.ok(process.argv.slice(2).every(arg=>['--disposable-local-services','--active-crash','--private-source','--private-source-failure'].includes(arg)));
+assert.ok(process.argv.slice(2).every(arg=>['--disposable-local-services','--active-crash','--private-source','--private-source-failure','--private-stage-abandonment'].includes(arg)));
 const pgBin=process.env.APPRAISAL_TEST_PG_BIN;
 const pgShare=process.env.APPRAISAL_TEST_PG_SHARE;
 const redisBin=process.env.APPRAISAL_TEST_REDIS_SERVER;
@@ -24,7 +24,8 @@ const dir=await mkdtemp(join(tmpdir(),'appraisal-persistent-smoke-'));
 const pgData=join(dir,'pgdata'), redisData=join(dir,'redis');
 const privateMode=process.argv.includes('--private-source');
 const failureMode=process.argv.includes('--private-source-failure');
-assert.ok(!failureMode||privateMode);
+const abandonmentMode=process.argv.includes('--private-stage-abandonment');
+assert.ok(!(failureMode||abandonmentMode)||privateMode);
 const sourceDirectory=join(dir,'source-store');
 const secret=randomUUID()+randomUUID();
 const role='appraisal_restart';
@@ -267,10 +268,29 @@ try{
     assert.equal((await get(owner,failed)).status,'error');
     console.log('PASS: actual worker timer expired the aged failed reference source, retained terminal report, rejected subsequent retry and consumed no additional allowance.');
   }
+  const expectedBarriers=[];
+  if(abandonmentMode) {
+    // Simulate a crash before publication readiness using only a synthetic
+    // reservation. The normal worker's timer must claim and fence it.
+    const interrupted=randomUUID(), ref=randomUUID();
+    const before=await allowance();
+    await db.query("INSERT INTO analyses(id,user_id,file_name) VALUES($1,$2,'interrupted-stage.pdf')",[interrupted,owner.id]);
+    await db.query("INSERT INTO private_pdf_sources(analysis_id,owner_id,source_ref,created_at) VALUES($1,$2,$3,now()-interval '25 hours')",[interrupted,owner.id,ref]);
+    await writeFile(join(sourceDirectory,ref+'.source.part'),pdf,{mode:0o600});
+    const row=await eventually(()=>sourceRow(interrupted),r=>Boolean(r?.removed_at),40000);
+    assert.ok(row.staging_abandoned_at);
+    assert.equal(row.ready_at,null);
+    expectedBarriers.push(ref+'.source',ref+'.source.part');
+    for(const name of expectedBarriers) assert.equal((await readFile(join(sourceDirectory,name))).length,0);
+    assert.equal((await get(owner,interrupted)).status,'error');
+    assert.equal(await queue.getJobState(interrupted),'unknown');
+    assert.deepEqual(await allowance(),before);
+    console.log('PASS: actual worker timer fenced an aged incomplete reservation, retained a terminal History error and consumed no additional allowance.');
+  }
   if(privateMode) {
     assert.equal(await aofContains(source),false);
     assert.equal(await aofContains(pdf),false);
-    assert.deepEqual(await readdir(sourceDirectory),[]);
+    assert.deepEqual((await readdir(sourceDirectory)).sort(),expectedBarriers.sort());
     assert.deepEqual((await get(owner,completed)).result_json,saved.result_json);
     console.log('PASS: real API/worker reference mode kept exact synthetic PDF bytes out of plain AOF throughout restart and completed source cleanup; SQL result and allowance preserved.');
   } else {

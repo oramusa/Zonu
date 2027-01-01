@@ -2,7 +2,7 @@
 // A trusted, private directory on a durable volume is required; never use a
 // shared temp directory or an untrusted parent. No secure-erasure guarantee.
 import { constants } from 'node:fs';
-import { open, realpath, lstat, link, unlink } from 'node:fs/promises';
+import { open, realpath, lstat, link, unlink, rename } from 'node:fs/promises';
 import { isAbsolute, resolve, join } from 'node:path';
 import { createHash, randomUUID } from 'node:crypto';
 import { isValidPdfBuffer } from './pdfValidation.js';
@@ -132,5 +132,44 @@ export async function createPrivatePdfSourceStore(directory) {
     return true;
   }
 
-  return Object.freeze({ put, read, remove });
+  // Only the durable incomplete-stage claim may authorize this operation.
+  // Replace both names with empty private barriers rather than merely
+  // unlinking: a producer whose SQL connection died might still hold an
+  // open file descriptor or be about to publish. Its bytes cannot reappear
+  // at either name after fencing. No future writer may reuse this token.
+  async function fenceAbandoned(token, binding) {
+    const path = pathFor(token);
+    if (!bindingValid(binding)) throw invalid();
+    await assertPrivateDirectory();
+    async function inspect(name, published) {
+      let stat;
+      try { stat = await lstat(name); }
+      catch (err) { if (err.code === 'ENOENT') return; throw invalid(); }
+      if (!privateFile(stat)) throw invalid();
+      if (published && stat.size !== 0) await read(token, binding);
+    }
+    await inspect(path, true);
+    await inspect(path + '.part', false);
+    async function fence(name) {
+      const temp = path + '.fence-' + randomUUID();
+      let handle, created = false;
+      try {
+        handle = await open(temp, 'wx', 0o600);
+        created = true;
+        await handle.sync();
+        await handle.close(); handle = undefined;
+        await rename(temp, name);
+      } finally {
+        await handle?.close().catch(() => {});
+        if (created) await unlink(temp).catch(() => {});
+      }
+    }
+    // A writer can link only from the part name and never overwrite the
+    // final name. Freeze the part first, then the publication name.
+    await fence(path + '.part');
+    await fence(path);
+    await syncDirectory();
+  }
+
+  return Object.freeze({ put, read, remove, fenceAbandoned });
 }

@@ -1,7 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
-import { mkdtemp, readFile, readdir, rm } from 'node:fs/promises';
+import { mkdtemp, readFile, readdir, rm, lstat, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { PGlite } from '@electric-sql/pglite';
@@ -10,12 +10,12 @@ import { pool } from '../src/db.js';
 test('development reference ledger enforces ownership, preserves uncertain/failed sources and repairs committed cleanup', async t => {
   const dir=await mkdtemp(join(tmpdir(),'private-pdf-ledger-'));
   const db=new PGlite();
-  const originalQuery=pool.query;
+  const originalQuery=pool.query, originalConnect=pool.connect;
   const oldDir=process.env.LOCAL_PDF_SOURCE_DIR, oldMode=process.env.NODE_ENV;
   process.env.NODE_ENV='test';
   process.env.LOCAL_PDF_SOURCE_DIR=dir;
   t.after(async()=>{
-    pool.query=originalQuery;
+    pool.query=originalQuery;pool.connect=originalConnect;
     if(oldDir===undefined) delete process.env.LOCAL_PDF_SOURCE_DIR;else process.env.LOCAL_PDF_SOURCE_DIR=oldDir;
     if(oldMode===undefined) delete process.env.NODE_ENV;else process.env.NODE_ENV=oldMode;
     await db.close();await rm(dir,{recursive:true,force:true});
@@ -26,6 +26,7 @@ test('development reference ledger enforces ownership, preserves uncertain/faile
     const result=await db.query(sql,params);
     return {...result,rowCount:result.rows.length || result.affectedRows || 0};
   };
+  pool.connect=async()=>({query:pool.query,release:()=>{}});
   const api=await import('../src/privatePdfQueueSource.js');
   const owner=(await db.query("INSERT INTO users(email,password_hash) VALUES('owner@example.test','unused') RETURNING id")).rows[0].id;
   const other=(await db.query("INSERT INTO users(email,password_hash) VALUES('other@example.test','unused') RETURNING id")).rows[0].id;
@@ -75,6 +76,18 @@ test('development reference ledger enforces ownership, preserves uncertain/faile
   assert.equal(staged.ready_at,null);
   await assert.rejects(api.resolvePrivatePdfSource({id:failed,name:'analyze-reference',data:{analysisId:failed,sourceRef:staged.source_ref}}),/association is unavailable/);
   assert.equal(await api.cleanupCommittedPrivatePdfSource({analysisId:randomUUID(),ownerId:owner,sourceRef:randomUUID()}),false);
+  await api.sweepAbandonedPrivatePdfStages();
+  assert.equal((await db.query('SELECT staging_abandoned_at FROM private_pdf_sources WHERE analysis_id=$1',[failed])).rows[0].staging_abandoned_at,null);
+  await writeFile(join(dir,staged.source_ref+'.source.part'),pdf,{mode:0o600});
+  await db.query("UPDATE private_pdf_sources SET created_at=now()-interval '25 hours' WHERE analysis_id=$1",[failed]);
+  await api.sweepAbandonedPrivatePdfStages();
+  const abandoned=(await db.query('SELECT staging_abandoned_at,removed_at,ready_at FROM private_pdf_sources WHERE analysis_id=$1',[failed])).rows[0];
+  assert.ok(abandoned.staging_abandoned_at && abandoned.removed_at);
+  assert.equal(abandoned.ready_at,null);
+  assert.equal((await db.query('SELECT status FROM analyses WHERE id=$1',[failed])).rows[0].status,'error');
+  assert.equal((await lstat(join(dir,staged.source_ref+'.source.part'))).size,0);
+  assert.equal((await lstat(join(dir,staged.source_ref+'.source'))).size,0);
+  assert.equal((await readdir(dir)).includes(alternate.sourceRef+'.source'),true);
   const expiryId=await analysis(owner);
   const expiry=await api.stagePrivatePdfSource(expiryId,owner,pdf);
   assert.equal(await api.expireClaimedPrivatePdfSource({analysisId:expiryId,...expiry}),false);

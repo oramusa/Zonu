@@ -567,3 +567,44 @@ additional allowance consumption. Pending work recovered after the
 disposable durable service restart; exact synthetic PDF bytes remained
 absent from plain AOF. All 392 backend, 162 Python and 16 frontend tests
 passed (570 total); frontend lint and build passed.
+
+## Development checkpoint — 2027-01-01 (abandoned private staging)
+
+The development-only reference producer now locks its SQL reservation
+through filesystem publication and the ready transition. A bounded
+periodic sweep claims never-ready reservations after a 24-hour
+eligibility threshold, skips active row locks, persists the abandonment
+authorization before changing files and marks only a matching pending
+History record as interrupted. Fresh reservations and ready references
+with uncertain queue acknowledgement remain protected. Sources whose
+History record was deleted before readiness can still be fenced using
+the retained authoritative reservation.
+
+Both exact reserved filesystem names are atomically replaced with
+empty private barriers in staging-then-publication order. Even a
+producer whose SQL connection was lost with an open descriptor cannot
+publish original bytes under either address after fencing. A claimed
+source cannot become ready again. A widened-permission file is
+preserved for retry; unknown files and mismatched published bindings
+are not deleted by inference. The barriers are empty metadata, not a
+secure-erasure or physical-storage reclamation guarantee.
+
+The isolated real PostgreSQL fixture passed: an aged producer row
+locked by another actual transaction was skipped; fresh and ready
+sources remained readable; incomplete partial, published and absent
+objects were fenced; a previously authorized claim and a permission
+failure recovered; a simulated late open writer could not publish
+bytes; normal producer operation succeeded. The real durable
+HTTP/API/worker restart fixture also passed, including ordinary
+worker-timer abandonment of an artificially aged reservation, a
+pollable terminal History error, unchanged allowance, no queue job,
+zero hosted AI calls and no exact synthetic raw/base64 PDF in plain
+AOF. Waiting work recovered in about 3 seconds.
+
+All 394 backend, 162 Python and 16 frontend tests passed (572 total);
+frontend lint and build passed. Remaining: ready references with
+uncertain submission, deleted History associations after readiness,
+unassociated files and empty-barrier/ledger capacity, reference
+tombstone compaction, managed storage/backup lifecycle, other upload
+paths, real ACI/TOTAL benchmark and production approval. No production
+schema, deployment, billing or real appraisal data changed.

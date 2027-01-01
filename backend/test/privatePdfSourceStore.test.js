@@ -1,7 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
-import { chmod, lstat, mkdir, mkdtemp, readFile, readdir, rm, symlink, writeFile } from 'node:fs/promises';
+import { chmod, lstat, mkdir, mkdtemp, readFile, readdir, rm, symlink, writeFile, open, link } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { createPrivatePdfSourceStore, PRIVATE_PDF_MAX_BYTES } from '../src/privatePdfSourceStore.js';
@@ -113,4 +113,41 @@ test('a reserved token cannot overwrite an existing source', async t => {
   await assert.rejects(store.put(Buffer.from('%PDF-1.7\nother'),identity(),token),/missing or invalid/);
   assert.deepEqual(await store.read(token,binding),bytes);
   assert.deepEqual(await readdir(directory),[token+'.source']);
+});
+
+
+test('abandoned-stage barriers prevent a disconnected live writer from publishing bytes', async t => {
+  const { directory, store } = await fixture(t);
+  const binding=identity(), token=randomUUID();
+  const path=join(directory,token+'.source');
+  const handle=await open(path+'.part','wx',0o600);
+  try {
+    await handle.writeFile(bytes);
+    await store.fenceAbandoned(token,binding);
+    // The old inode may still be open, but it is no longer addressable.
+    await handle.writeFile(bytes);
+    await handle.sync();
+    await assert.rejects(link(path+'.part',path),{code:'EEXIST'});
+    assert.equal((await lstat(path)).size,0);
+    assert.equal((await lstat(path+'.part')).size,0);
+    await assert.rejects(store.put(bytes,binding,token),/missing or invalid/);
+    await assert.rejects(store.read(token,binding),/missing or invalid/);
+  } finally { await handle.close(); }
+  await store.fenceAbandoned(token,binding);
+  assert.equal((await lstat(path)).size,0);
+});
+
+test('abandonment fences a published source and refuses a mismatched binding or symlink', async t => {
+  const { directory, store } = await fixture(t);
+  const binding=identity(), token=await store.put(bytes,binding);
+  const path=join(directory,token+'.source');
+  await assert.rejects(store.fenceAbandoned(token,identity()),/missing or invalid/);
+  assert.deepEqual(await store.read(token,binding),bytes);
+  const other=randomUUID();
+  await symlink(path,join(directory,other+'.source.part'));
+  await assert.rejects(store.fenceAbandoned(other,binding),/missing or invalid/);
+  assert.deepEqual(await store.read(token,binding),bytes);
+  await store.fenceAbandoned(token,binding);
+  assert.equal((await lstat(path)).size,0);
+  assert.equal((await lstat(path+'.part')).size,0);
 });
