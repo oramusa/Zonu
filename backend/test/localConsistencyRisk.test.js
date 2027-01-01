@@ -47,3 +47,19 @@ test('certification discrepancy retains both independent sources',()=>{
   assert.deepEqual(r.findings[0].pages,[6,2]);
   assert.equal(evaluateLocalConsistency({certificationChecks:[{...c,status:'match'}]}).findings.length,0);
 });
+
+test('subject rights and basement cross-page findings preserve roles and never score',()=>{
+  const raw={crossPageChecks:[
+    {field:'propertyRights',status:'different',firstPage:cell('Fee Simple',1),grid:cell('Leasehold',2)},
+    {field:'basementArea',status:'different',firstPage:cell('1524',1),grid:{...cell('1500',2),sourceValue:'1500sf579sfwo'}},
+    {field:'basementArea',status:'match',firstPage:cell('0',1),grid:cell('0',2)}
+  ]};
+  const r=evaluateLocalConsistency(raw);
+  assert.equal(r.score,null);
+  assert.equal(r.findings.length,2);
+  assert.deepEqual(r.findings[0].evidence.map(e=>[e.sourceRole,e.value,e.page]),[
+    ['Subject — first page','Fee Simple',1],['Subject — sales comparison','Leasehold',2]
+  ]);
+  assert.equal(r.findings[1].evidence[1].sourceValue,'1500sf579sfwo');
+  assert.ok(r.findings.every(f=>f.preliminary && f.policyBasis==='internal_consistency'));
+});

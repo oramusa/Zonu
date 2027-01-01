@@ -889,14 +889,41 @@ def cross_page_checks(out):
     def compare(field, first, grid, normalize=lambda v: v):
         if not verified(first) or not verified(grid) or first["page"] == grid["page"]:
             return
-        status = "match" if normalize(first["value"]) == normalize(grid["value"]) else "different"
+        left, right = normalize(first["value"]), normalize(grid["value"])
+        if left is None or right is None:
+            return
+        status = "match" if left == right else "different"
         checks.append(dict(field=field, status=status, firstPage=first, grid=grid))
         if status == "different":
             out["issues"].append(dict(code="cross_page_discrepancy", field=field,
                                       pages=[first["page"], grid["page"]]))
     def address_key(v):
         return clean(re.sub(r"[,]", " ", v.upper()))
-    for first in out.get("firstPageEvidence", []):
+    def rights_key(v):
+        # Compare only explicit equivalent categories. "Other", qualified
+        # interests and shorthand without a verified mapping must abstain.
+        text = clean(str(v)).casefold()
+        return text if text in ("fee simple", "leasehold") else None
+    def basement_key(v):
+        text = str(v)
+        return int(text) if re.fullmatch(r"\d{1,9}", text) else None
+    def basement_area_cell(cell):
+        if not verified(cell):
+            return None
+        # The UAD basement token contains total sf followed optionally
+        # by finished sf and an entrance code. Do not read the second
+        # number as total area or infer area from free-text descriptions.
+        m = re.fullmatch(r"(\d[\d,]*)sf(?:\d[\d,]*sf(?:in|wo|wu)?)?",
+                         str(cell["value"]), re.I)
+        if not m:
+            return None
+        digits = m[1]
+        if not re.fullmatch(r"\d+|\d{1,3}(?:,\d{3})+", digits):
+            return None
+        return dict(cell, value=str(int(digits.replace(",", ""))),
+                    sourceValue=cell["value"], normalizedUnit="sqft")
+    first_pages = out.get("firstPageEvidence", [])
+    for first in first_pages:
         parts = [first.get(k) for k in ("propertyAddress", "city", "state", "zipCode")]
         address = None
         if all(verified(e) for e in parts):
@@ -909,6 +936,11 @@ def cross_page_checks(out):
             compare("propertyAddress", address, grid.get("address"), address_key)
             for key in ("totalRooms", "bedrooms", "bathrooms"):
                 compare(key, first.get(key), grid.get(key), Decimal)
+            # Do not infer a single first-page identity from multiple
+            # distinct first-page records.
+            if len(first_pages) == 1:
+                compare("propertyRights", first.get("propertyRights"), grid.get("leasehold"), rights_key)
+                compare("basementArea", first.get("basementArea"), basement_area_cell(grid.get("basement")), basement_key)
         for grid in out.get("subjectPriceEvidence", []):
             compare("contractPrice", first.get("contractPrice"), grid.get("salePrice"), Decimal)
     return checks

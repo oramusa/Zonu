@@ -247,3 +247,25 @@ test('subject and contract checkbox source review preserves blank, false and amb
     assert.doesNotMatch(renderToStaticMarkup(React.createElement(Panel,{result})),/Subject and contract source review/);
   } finally { await server.close(); }
 });
+
+test('cross-page subject mismatches identify first-page and sales-comparison reported values', async () => {
+  const server=await createServer({server:{middlewareMode:true,hmr:false},appType:'custom',optimizeDeps:{noDiscovery:true,include:[]}});
+  try{
+    const {default:Panel}=await server.ssrLoadModule('/src/LocalPdfReviewPanel.jsx');
+    const result={extractionAudit:{method:'local-pdfplumber',providerCalls:0,consistencyReview:{findings:[
+      {ruleId:'CROSS-PAGE-CONSISTENCY',field:'propertyRights',explanation:'Reported values differ across form pages; review both sources.',evidence:[
+        {sourceRole:'Subject — first page',page:3,value:'Fee Simple',bbox:[1,2,3,4]},
+        {sourceRole:'Subject — sales comparison',page:4,value:'Leasehold',bbox:[5,6,7,8]}
+      ]},
+      {ruleId:'CROSS-PAGE-CONSISTENCY',field:'basementArea',explanation:'Reported values differ across form pages; review both sources.',evidence:[
+        {sourceRole:'Subject — first page',page:3,value:'1524',bbox:[1,2,3,4]},
+        {sourceRole:'Subject — sales comparison',page:4,value:'1500',bbox:[5,6,7,8]}
+      ]}
+    ]}}};
+    for(const printMode of [false,true]){
+      const html=renderToStaticMarkup(React.createElement(Panel,{result,printMode}));
+      for(const expected of ['Property rights','Basement area (sq ft)','Subject — first page · Page 3: Fee Simple','Subject — sales comparison · Page 4: Leasehold','Subject — first page · Page 3: 1524','Subject — sales comparison · Page 4: 1500'])assert.ok(html.includes(expected),expected);
+      assert.match(html,/no risk score has been produced/);
+    }
+  }finally{await server.close();}
+});

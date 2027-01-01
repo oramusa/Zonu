@@ -1,6 +1,8 @@
 import { isLocalPdf } from "./reportHelpers";
 import { discrepancyLabels, formatDiscrepancyValue } from "./localPdfDiscrepancies";
 
+const consistencyFieldLabels = {propertyRights:"Property rights",basementArea:"Basement area (sq ft)"};
+
 const certificationLabels = {
   subjectInspectionType: "Subject inspection type",
   subjectInspectionDate: "Subject inspection date",
@@ -141,10 +143,10 @@ export default function LocalPdfReviewPanel({ result, printMode = false }) {
         <p>Preliminary internal checks only. Not agency compliance findings or a risk score.</p>
         {findings === null ? <p>Consistency review was not available for this report.</p> : findings.length === 0 ? <p>No verified discrepancies flagged by the available checks. This does not establish completeness.</p> :
           <ul>{findings.map((finding,i) => <li key={i} style={{breakInside:"avoid",marginBottom:8}}>
-            <strong>{finding.ruleId} — {finding.field}</strong>
+            <strong>{finding.ruleId} — {consistencyFieldLabels[finding.field] || finding.field}</strong>
             <div>{finding.explanation}</div>
             {(Array.isArray(finding.evidence) ? finding.evidence : []).map((cell,j) => <div key={j} style={{fontSize:12}}>
-              Page {cell.page}: {String(cell.value ?? "Unavailable")}
+              {cell.sourceRole ? cell.sourceRole + " · " : ""}Page {cell.page}: {String(cell.value ?? "Unavailable")}
               {Array.isArray(cell.bbox) ? " · Bounds: " + cell.bbox.map(n=>Number(n).toFixed(2)).join(", ") : ""}
             </div>)}
           </li>)}</ul>}

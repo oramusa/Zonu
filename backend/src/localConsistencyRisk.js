@@ -31,8 +31,8 @@ export function evaluateLocalConsistency(raw) {
   }
   for (const c of raw?.crossPageChecks || []) {
     if (c?.status !== 'different' || c.firstPage?.page === c.grid?.page) continue;
-    if (!['propertyAddress','totalRooms','bedrooms','bathrooms','contractPrice'].includes(c.field)) continue;
-    add('CROSS-PAGE-CONSISTENCY',c.field,[c.firstPage,c.grid],
+    if (!['propertyAddress','totalRooms','bedrooms','bathrooms','contractPrice','propertyRights','basementArea'].includes(c.field)) continue;
+    add('CROSS-PAGE-CONSISTENCY',c.field,[{...c.firstPage,sourceRole:'Subject — first page'},{...c.grid,sourceRole:'Subject — sales comparison'}],
       'Reported values differ across form pages; review both sources.');
   }
   for (const c of raw?.certificationChecks || []) {

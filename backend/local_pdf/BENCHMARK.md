@@ -422,3 +422,23 @@ saved-analysis browser view and PDF export passed; the rendered
 were visible in the section, bounds were concealed until disclosure,
 and the exported PDF retained the printed values and exact bounds.
 No parser, risk-policy, main, or production changes were made.
+
+### Subject cross-page consistency — 2027-01-01
+
+Compare explicit Fee Simple/Leasehold categories and total basement
+square footage between the first page and the subject sales comparison
+grid (including continuation pages). Preserve the original UAD basement
+token, source page and bounds; do not confuse finished area with total
+area. Unknown, qualified, ambiguous and same-page evidence abstains;
+explicit zero is retained. A distinct mismatch produces a preliminary
+yellow internal-consistency finding, with both source roles and values
+visible in screen and print. It does not create a risk score.
+
+Development evidence: ACI public sample matched both fields between
+pages 3 and 4 (2/2); REALVALS TOTAL matched both fields between page 3
+and pages 4 and 5 (4/4). Both remained unscored with zero hosted AI
+calls. Synthetic tests cover discrepancies, abstention and explicit zero.
+Full local regression: 150 Python, 329 backend and 12 frontend tests
+passed (491 total); frontend lint and production build passed. These
+development samples are not independent vendor holdouts. No source
+reports were committed and no production release was made.
