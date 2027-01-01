@@ -1,6 +1,7 @@
 // Experimental, deliberately not called by live routes. All balance writers
 // must honor reserved capacity before activation. No Stripe calls are made.
-import {randomUUID} from 'node:crypto';
+import {randomUUID,createHmac,timingSafeEqual} from 'node:crypto';
+import {normalizePolicyContext} from './submissionPolicy.js';
 import {InsufficientUploadCapacityError,OVERAGE_CREDIT_COST_CENTS} from './db.js';
 
 async function transaction(pool, work) {
@@ -16,7 +17,42 @@ async function transaction(pool, work) {
   } finally { client.release(); }
 }
 
-export async function reserveUploadDev(pool,{accountId,userId,requestId,fileName}) {
+const UUID=/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+const REQUEST_UUID=/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
+export class UploadIntentConflictError extends Error {
+  constructor(){super('This upload request ID is already bound to a different submission.');this.name='UploadIntentConflictError';}
+}
+
+// Server-only, versioned HMAC. No raw content or standalone file hash is
+// persisted. Including user/account/request identity prevents linkability
+// across different uploads. Only user-selected processing context belongs
+// in the retry identity; server policy/profile changes must not turn an
+// otherwise identical retry into a second submission.
+function uploadIntent({accountId,userId,requestId,fileName,ingestionPath,policyContext={},bytes},key) {
+  if(!Number.isSafeInteger(accountId)||accountId<=0||typeof userId!=='string'||!UUID.test(userId)||
+      typeof requestId!=='string'||!REQUEST_UUID.test(requestId)||typeof fileName!=='string'||
+      !fileName.trim()||fileName.length>512||!['legacy-pdf','uad36-zip'].includes(ingestionPath)||
+      !Buffer.isBuffer(bytes)||!bytes.length||bytes.length>(ingestionPath==='legacy-pdf'?15:100)*1024**2||
+      !Buffer.isBuffer(key)||key.length<32)throw new Error('Invalid upload intent.');
+  const metadata={version:'upload-intent-v1',accountId,userId:userId.toLowerCase(),requestId:requestId.toLowerCase(),
+    fileName,ingestionPath,policyContext:normalizePolicyContext(policyContext),length:bytes.length};
+  return createHmac('sha256',key).update(JSON.stringify(metadata)).update(bytes).digest('hex');
+}
+function equalIntent(a,b){
+  return typeof a==='string'&&/^[a-f0-9]{64}$/.test(a)&&timingSafeEqual(Buffer.from(a,'hex'),Buffer.from(b,'hex'));
+}
+function visibleReservation(row,status,replayed){
+  const {intent_digest: _private,...visible}=row;
+  return {...visible,analysis_status:status,replayed};
+}
+
+// The caller supplies actual validated file bytes and a dedicated secret
+// from server configuration, never a client-supplied digest/key. This
+// interface is not wired to production routes. A stable key across
+// process restarts is mandatory; rotation/retention needs a migration plan.
+export async function reserveUploadDev(pool,input,{intentKey}={}) {
+  const {accountId,userId,requestId,fileName}=input;
+  const digest=uploadIntent(input,intentKey);
   return transaction(pool,async db=>{
     // Lock order: account, reservation, analysis. Account lock serializes
     // availability and capture, including concurrent duplicate submissions.
@@ -28,9 +64,14 @@ export async function reserveUploadDev(pool,{accountId,userId,requestId,fileName
     if(!member) throw new Error('Upload account membership required.');
     const {rows:[existing]}=await db.query(
       'SELECT * FROM upload_reservations WHERE account_id=$1 AND user_id=$2 AND request_id=$3',[accountId,userId,requestId]);
-    // The API must bind an opaque request ID to the original upload intent
-    // before exposing this operation; reuse never starts a new analysis.
-    if(existing)return {...existing,replayed:true};
+    // Membership is checked before any replay. A mismatched intent never
+    // returns the prior report identity or starts a second reservation.
+    if(existing){
+      if(!equalIntent(existing.intent_digest,digest))throw new UploadIntentConflictError();
+      const {rows:[analysis]}=await db.query('SELECT status FROM analyses WHERE id=$1 AND user_id=$2',[existing.analysis_id,userId]);
+      if(!analysis&&existing.state==='reserved')throw new Error('Reserved report missing; reconcile before retrying.');
+      return visibleReservation(existing,analysis?.status??'deleted',true);
+    }
     // Keep cycle equality inside PostgreSQL; JavaScript Date truncates
     // microseconds and would otherwise miss an active hold or capture.
     const cycle=account.billing_cycle_reset_at;
@@ -41,7 +82,7 @@ export async function reserveUploadDev(pool,{accountId,userId,requestId,fileName
       const advance=()=>next.setUTCMonth(next.getUTCMonth()+1);
       while(next<=now)advance();
       used=0;
-      await db.query('UPDATE accounts SET monthly_uploads_used=0,billing_cycle_reset_at=$2,updated_at=now() WHERE id=$1',[accountId,cycle]);
+      await db.query('UPDATE accounts SET monthly_uploads_used=0,billing_cycle_reset_at=$2,updated_at=now() WHERE id=$1',[accountId,next]);
     }
     const {rows:[held]}=await db.query(`SELECT
       count(*) FILTER (WHERE source='included' AND cycle_reset_at=(SELECT billing_cycle_reset_at FROM accounts WHERE id=$1))::int AS included,
@@ -53,10 +94,10 @@ export async function reserveUploadDev(pool,{accountId,userId,requestId,fileName
     const analysisId=randomUUID();
     await db.query("INSERT INTO analyses(id,user_id,file_name,status) VALUES($1,$2,$3,'pending')",[analysisId,userId,fileName]);
     const {rows:[reservation]}=await db.query(`INSERT INTO upload_reservations
-      (analysis_id,account_id,user_id,request_id,source,amount_cents,cycle_reset_at)
-      VALUES($1,$2,$3,$4,$5,$6,CASE WHEN $5='included' THEN (SELECT billing_cycle_reset_at FROM accounts WHERE id=$2) ELSE NULL END) RETURNING *`,
-      [analysisId,accountId,userId,requestId,source,source==='credits'?OVERAGE_CREDIT_COST_CENTS:0]);
-    return {...reservation,replayed:false};
+      (analysis_id,account_id,user_id,request_id,source,amount_cents,cycle_reset_at,intent_digest)
+      VALUES($1,$2,$3,$4,$5,$6,CASE WHEN $5='included' THEN (SELECT billing_cycle_reset_at FROM accounts WHERE id=$2) ELSE NULL END,$7) RETURNING *`,
+      [analysisId,accountId,userId,requestId,source,source==='credits'?OVERAGE_CREDIT_COST_CENTS:0,digest]);
+    return visibleReservation(reservation,'pending',false);
   });
 }
 

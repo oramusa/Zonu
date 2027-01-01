@@ -7,6 +7,7 @@ CREATE TABLE IF NOT EXISTS upload_reservations (
   account_id INTEGER NOT NULL REFERENCES accounts(id),
   user_id UUID NOT NULL,
   request_id UUID NOT NULL,
+  intent_digest TEXT NOT NULL CHECK (intent_digest ~ '^[a-f0-9]{64}$'),
   source TEXT NOT NULL CHECK (source IN ('included','credits')),
   amount_cents BIGINT NOT NULL CHECK (amount_cents >= 0),
   cycle_reset_at TIMESTAMPTZ,

@@ -468,3 +468,17 @@ appraisal compliance or dictate a charge. Report-level extraction warnings can
 block eligibility even when all measured core fields are source-supported.
 The review panel shows these scoped counts and missing field names in English
 on screen and in print; no actual billing status is inferred.
+
+The disposable reservation schema now requires an intent HMAC. The development
+entry point accepts actual validated bytes, the normalized user-selected
+policy context, report filename, ingestion path, account/user IDs and a
+version-4 request UUID; the server supplies a separate stable 32-byte-or-longer
+secret. A changed intent yields an explicit conflict; the original request
+replays its pending/error/done/deleted status without reserving again. Only a
+request-scoped keyed digest is retained, not a standalone file hash or source
+content; the digest is not returned to callers. Key rotation, retention and
+old prototype schema migration are activation blockers. Use fresh disposable
+databases for the revised development migration; never recreate live tables.
+A corrected lazy cycle rollover stores the future reset date once, preventing
+repeated usage resets. Single PDF/UAD route integration and file-stream
+handling remain pending; bulk/team entitlements are unchanged.

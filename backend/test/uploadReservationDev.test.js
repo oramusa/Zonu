@@ -1,7 +1,7 @@
 import {test,before,after} from 'node:test';
 import assert from 'node:assert/strict';
 import {readFileSync} from 'node:fs';
-import {randomUUID} from 'node:crypto';
+import {randomUUID,randomBytes} from 'node:crypto';
 import {PGlite} from '@electric-sql/pglite';
 import {reserveUploadDev,settleUploadDev} from '../src/uploadReservationDev.js';
 import {pool as unusedPgPool} from '../src/db.js';
@@ -20,8 +20,9 @@ before(async()=>{
   await db.query("INSERT INTO account_members(account_id,user_id,role) VALUES($1,$2,'owner')",[accountId,owner]);
 });
 after(async()=>{await db?.close();await unusedPgPool.end();});
-const request=(requestId=randomUUID())=>({accountId,userId:owner,requestId,fileName:'synthetic.pdf'});
-const reserve=async(r=request())=>reserveUploadDev(pool,r);
+const intentKey=randomBytes(32);
+const request=(requestId=randomUUID())=>({accountId,userId:owner,requestId,fileName:'synthetic.pdf',ingestionPath:'legacy-pdf',bytes:Buffer.from('%PDF-synthetic-only'),policyContext:{gse:'fannieMae'}});
+const reserve=async(r=request())=>reserveUploadDev(pool,r,{intentKey});
 const balances=async()=>{const {rows:[r]}=await db.query('SELECT monthly_uploads_used,credits_balance_cents FROM accounts WHERE id=$1',[accountId]);return [r.monthly_uploads_used,Number(r.credits_balance_cents)];};
 const settle=(r,outcome,result=null,override={})=>settleUploadDev(pool,{analysisId:r.analysis_id,accountId,userId:owner,outcome,result,...override});
 const usable={resultJson:{flags:[{field:'Actual appraisal discrepancy'}]},qualityScore:90,recommendation:'review'};
@@ -35,7 +36,7 @@ test('holds do not debit, duplicate request reuses analysis, capacity cannot be 
   const replay=await reserve(input);
   assert.equal(replay.analysis_id,a.analysis_id);assert.equal(replay.replayed,true);
   await assert.rejects(reserve(),/No unreserved upload capacity/);
-  await assert.rejects(reserveUploadDev(pool,{...request(),userId:other}),/membership required/);
+  await assert.rejects(reserve({...request(),userId:other}),/membership required/);
   assert.equal((await db.query('SELECT count(*)::int AS n FROM analyses')).rows[0].n,3);
   assert.equal((await settle(a,'usable',usable)).state,'captured');
   assert.equal((await settle(b,'terminal_failure')).state,'released');
@@ -82,4 +83,56 @@ test('unexpected balance change fails settlement atomically and leaves the hold 
   assert.equal((await db.query('SELECT status FROM analyses WHERE id=$1',[a.analysis_id])).rows[0].status,'pending');
   await settle(a,'terminal_failure');
   assert.deepEqual(await balances(),[1,0]);
+});
+
+test('same request is bound to normalized context, owner, file bytes and ingestion; replay returns existing state',async()=>{
+  // Start a new disposable billing cycle without touching prior ledgers.
+  await db.query("UPDATE accounts SET monthly_uploads_used=0,billing_cycle_reset_at=now()+interval '3 months' WHERE id=$1",[accountId]);
+  const input=request();
+  const a=await reserve(input);
+  assert.equal(a.analysis_status,'pending');
+  assert.equal('intent_digest' in a,false);
+  const r=await reserve({...input,policyContext:JSON.stringify({gse:'fannieMae'})});
+  assert.equal(r.analysis_id,a.analysis_id);
+  assert.equal(r.replayed,true);
+  const n=(await db.query('SELECT count(*)::int n FROM analyses')).rows[0].n;
+  for(const changes of [
+    {bytes:Buffer.from('%PDF-different')},
+    {fileName:'other.pdf'},
+    {policyContext:{gse:'freddieMac'}},
+    {ingestionPath:'uad36-zip'},
+  ])await assert.rejects(reserve({...input,...changes}),{name:'UploadIntentConflictError'});
+  await assert.rejects(reserveUploadDev(pool,input,{intentKey:randomBytes(32)}),{name:'UploadIntentConflictError'});
+  await assert.rejects(reserveUploadDev(pool,input),/Invalid upload intent/);
+  await assert.rejects(reserve({...input,bytes:'attacker-supplied-digest'}),/Invalid upload intent/);
+  await assert.rejects(reserve({...input,requestId:'bad'}),/Invalid upload intent/);
+  await assert.rejects(reserve({...input,userId:other}),/membership required/);
+  assert.equal((await db.query('SELECT count(*)::int n FROM analyses')).rows[0].n,n);
+  await settle(a,'terminal_failure');
+  const retry=await reserve(input);
+  assert.equal(retry.analysis_id,a.analysis_id);assert.equal(retry.analysis_status,'error');assert.equal(retry.state,'released');
+  assert.equal('intent_digest' in retry,false);
+  const b=await reserve(request());
+  const {rows}=await db.query('SELECT intent_digest FROM upload_reservations WHERE analysis_id IN ($1,$2)',[a.analysis_id,b.analysis_id]);
+  assert.equal(new Set(rows.map(x=>x.intent_digest)).size,2);
+  await settle(b,'usable',usable);
+  const done=await reserve({...request(b.request_id)});
+  assert.equal(done.analysis_id,b.analysis_id);assert.equal(done.analysis_status,'done');assert.equal(done.state,'captured');
+  await db.query('DELETE FROM analyses WHERE id=$1',[b.analysis_id]);
+  const deleted=await reserve(request(b.request_id));
+  assert.equal(deleted.analysis_id,b.analysis_id);assert.equal(deleted.analysis_status,'deleted');
+  assert.equal((await db.query('SELECT count(*)::int n FROM analyses')).rows[0].n,n);
+});
+
+test('expired or initially missing cycle is advanced once; repeated reservations cannot reset usage',async()=>{
+  for(const expired of [null,new Date('2026-01-01T00:00:00Z')]){
+    await db.query('UPDATE accounts SET monthly_uploads_used=1,billing_cycle_reset_at=$2 WHERE id=$1',[accountId,expired]);
+    const first=await reserve();
+    assert.equal(first.source,'included');
+    assert.ok(new Date(first.cycle_reset_at)>new Date());
+    await settle(first,'usable',usable);
+    assert.deepEqual(await balances(),[1,0]);
+    await assert.rejects(reserve(),/No unreserved upload capacity/);
+    assert.deepEqual(await balances(),[1,0]);
+  }
 });

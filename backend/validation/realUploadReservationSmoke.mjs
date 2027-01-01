@@ -1,7 +1,7 @@
 // Disposable PostgreSQL concurrency proof for the development-only ledger.
 // Never accepts or uses an existing database URL.
 import assert from 'node:assert/strict';
-import {randomUUID} from 'node:crypto';
+import {randomUUID,randomBytes} from 'node:crypto';
 import {createServer} from 'node:net';
 import {spawn,execFileSync} from 'node:child_process';
 import {mkdtemp,readFile,rm} from 'node:fs/promises';
@@ -36,12 +36,17 @@ try{
   const accountId=(await pool.query(`INSERT INTO accounts(owner_id,plan,monthly_uploads_included,credits_balance_cents,billing_cycle_reset_at)
     VALUES($1,'individual',1,600,now()+interval '1 month') RETURNING id`,[userId])).rows[0].id;
   await pool.query("INSERT INTO account_members(account_id,user_id,role) VALUES($1,$2,'owner')",[accountId,userId]);
-  const params=(requestId=randomUUID())=>({accountId,userId,requestId,fileName:'synthetic.pdf'});
-  const reserve=(p)=>reserveUploadDev(pool,p);
+  const intentKey=randomBytes(32);
+  const params=(requestId=randomUUID())=>({accountId,userId,requestId,fileName:'synthetic.pdf',ingestionPath:'legacy-pdf',bytes:Buffer.from('%PDF-synthetic-only'),policyContext:{gse:'fannieMae'}});
+  const reserve=(p)=>reserveUploadDev(pool,p,{intentKey});
   const id=params();
   const duplicates=await Promise.all(Array.from({length:8},()=>reserve(id)));
   assert.equal(new Set(duplicates.map(r=>r.analysis_id)).size,1);
   assert.equal(duplicates.filter(r=>!r.replayed).length,1);
+  assert.ok(duplicates.every(r=>r.analysis_status==='pending'&&!('intent_digest' in r)));
+  const conflicts=await Promise.allSettled(Array.from({length:8},()=>reserve({...id,bytes:Buffer.from('%PDF-other')})));
+  assert.ok(conflicts.every(r=>r.status==='rejected'&&r.reason.name==='UploadIntentConflictError'));
+  assert.equal((await pool.query('SELECT count(*)::int n FROM analyses')).rows[0].n,1);
   const requests=await Promise.allSettled(Array.from({length:8},()=>reserve(params())));
   const successful=requests.filter(r=>r.status==='fulfilled');
   assert.equal(successful.length,1);
@@ -74,7 +79,17 @@ try{
   await settle(retry,'usable');
   assert.deepEqual(await balances(),[1,0]);
   assert.equal((await pool.query('SELECT count(*)::int n FROM credit_transactions')).rows[0].n,1);
-  console.log('PASS: real PostgreSQL, 8 duplicate submissions, 8 capacity contenders, 8 captures, 8 releases, one paid debit, atomic rollback and one successful retry.');
+  const replay=await reserve(id);
+  assert.equal(replay.analysis_id,included.analysis_id);assert.equal(replay.analysis_status,'error');assert.equal(replay.state,'released');
+  const completed=await reserve(params(retry.request_id));
+  assert.equal(completed.analysis_status,'done');assert.equal(completed.state,'captured');
+  await pool.query("UPDATE accounts SET billing_cycle_reset_at=now()-interval '1 day' WHERE id=$1",[accountId]);
+  const next=await reserve(params());
+  assert.ok(new Date(next.cycle_reset_at)>new Date());
+  await settle(next,'usable');
+  await assert.rejects(reserve(params()),{name:'InsufficientUploadCapacityError'});
+  assert.deepEqual(await balances(),[1,0]);
+  console.log('PASS: real PostgreSQL, 8 duplicate submissions, 8 conflicting intents, 8 capacity contenders, 8 captures, 8 releases, one paid debit, atomic rollback, replay status and cycle rollover.');
 }finally{
   await pool?.end();
   await unusedPool.end();
