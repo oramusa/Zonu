@@ -442,3 +442,24 @@ Full local regression: 150 Python, 329 backend and 12 frontend tests
 passed (491 total); frontend lint and production build passed. These
 development samples are not independent vendor holdouts. No source
 reports were committed and no production release was made.
+
+### Subject cross-page discrepancies: browser and PDF export — 2027-01-01
+
+Added a genuine two-page synthetic PDF with a marked Fee Simple
+checkbox and 1,524 sq ft basement on the first page, versus Leasehold
+and 1,500 sq ft total basement in the continuation subject column.
+The parser, worker, saved history, authenticated application browser,
+and actual downloaded PDF preserved both reported values and source
+pages (1 and 2) for exactly two yellow internal consistency findings.
+The raw basement token and bounds were retained in the stored review.
+The browser test expands Internal consistency review and validates
+the exact evidence labels; PDF export checks the same visible values.
+No score is produced and no hosted AI calls occur.
+
+151 Python, 329 backend, and 12 frontend tests passed (492 total);
+frontend lint/build and the full isolated PDF queue/browser/export
+harness passed. The harness still verifies the existing one-cent
+arithmetic discrepancy and denied access cases. Redis/BullMQ
+transports and the hosted AI client are replaced only in the test
+harness; actual live queue delivery was not validated. No production
+deployment or independent vendor acceptance is implied.

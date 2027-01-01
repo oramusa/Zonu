@@ -10,13 +10,37 @@ from reportlab.pdfgen import canvas
 from parser import coordinate_grid, coordinate_headers, parse
 
 
-def fixture(extra_text=None, last_number="6", extra_price=None, header_label="#", reconciliation=False, aci_sign=None):
+def fixture(extra_text=None, last_number="6", extra_price=None, header_label="#", reconciliation=False, aci_sign=None, subject_conflict=False):
     buffer = BytesIO()
     c = canvas.Canvas(buffer, pagesize=(612, 792))
     c.setFont("Helvetica", 8)
 
     def text(x, top, value):
         c.drawString(x, 792-top-6, value)
+
+    if subject_conflict:
+        # A genuine two-page synthetic PDF, not injected parser output.
+        # Page 1 says Fee Simple and 1,524 sf. The subject column of
+        # the continuation page says Leasehold and 1,500 total sf.
+        c.setFont("Helvetica", 7)
+        for x, top, value in [
+            (28,80,"Property Address"), (28,95,"Borrower"),
+            (28,149,"Property Rights Appraised"),
+            (28,220,"Contract Price $"), (135,220,"Date of Contract"),
+            (60,350,"General Description"),
+            (170,386,"Basement Area"), (265,386,"1,524"), (292,386,"sq.ft."),
+            (30,460,"Year Built"), (95,460,"2002"),
+            (30,570,"Finished area above grade"),
+        ]:
+            c.drawString(x,792-top-8,value)
+        for x,label,marked in [(115,"Fee Simple",True),(180,"Leasehold",False),(247,"Other (describe)",False)]:
+            y=792-149-9
+            c.rect(x,y,8,8)
+            if marked:
+                c.line(x,y+8,x+8,y)
+                c.line(x,y,x+8,y+8)
+            c.drawString(x+12,792-149-8,label)
+        c.showPage()
 
     c.setFont("Helvetica", 7)
     for x, value in [(66,"FEATURE"),(149,"SUBJECT")]:
@@ -46,6 +70,15 @@ def fixture(extra_text=None, last_number="6", extra_price=None, header_label="#"
                     (218,"1,100"),(244,"sq.ft."),(349,"1,300"),(375,"sq.ft."),
                     (506,"sq.ft.")]:
         text(x,312,value)
+    if subject_conflict:
+        c.setFont("Helvetica", 6)
+        for x,top,value in [(28,205,"Quality of Construction"),(147,205,"Q3"),
+                            (28,180,"Leasehold/Fee Simple"),(147,180,"Leasehold"),
+                            (28,335,"Basement & Finished"),(125,335,"1500sf579sfwo")]:
+            text(x,top,value)
+        for x in (266,397,529):
+            c.line(x,792-170,x,792-350)
+        c.setFont("Helvetica", 8)
     if extra_text:
         text(470,190,extra_text)
     for x,value in [(31,"Net Adjustment (Total)"),(219,"+"),(249,"-"),
@@ -162,6 +195,24 @@ class ContinuationLayoutTests(unittest.TestCase):
         self.assertIn({"code":"unverified_grid","page":1},result["issues"])
         self.assertIsNone(result["score"])
         self.assertEqual(result["providerCalls"],0)
+
+    def test_actual_cross_page_subject_mismatches_keep_source_cells(self):
+        with TemporaryDirectory() as directory:
+            path = Path(directory) / "subject-conflict.pdf"
+            path.write_bytes(fixture(subject_conflict=True, reconciliation=True).getvalue())
+            result = parse(path)
+            checks = {c["field"]: c for c in result["crossPageChecks"]}
+            for field,left,right in (("propertyRights","Fee Simple","Leasehold"),
+                                     ("basementArea","1524","1500")):
+                check = checks[field]
+                self.assertEqual(check["status"],"different")
+                self.assertEqual((check["firstPage"]["value"],check["grid"]["value"]),(left,right))
+                self.assertEqual((check["firstPage"]["page"],check["grid"]["page"]),(1,2))
+                self.assertTrue(all(len(check[k]["bbox"])==4 for k in ("firstPage","grid")))
+            self.assertEqual(checks["basementArea"]["grid"]["sourceValue"],"1500sf579sfwo")
+            self.assertEqual([c["number"] for c in result["comparables"]],[4,5])
+            self.assertIsNone(result["score"])
+            self.assertEqual(result["providerCalls"],0)
 
     def test_nonconsecutive_header_abstains(self):
         self.assertIsNone(self.extract(last_number="8"))
