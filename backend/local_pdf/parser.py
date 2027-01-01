@@ -97,6 +97,7 @@ def grid(table, page_words, page_no):
         tagged = {}
         adjustment_header = None
         sale_date_rows = []
+        proximity_rows = []
         for cells in rows[index + 1:]:
             if not cells:
                 continue
@@ -110,6 +111,8 @@ def grid(table, page_words, page_no):
                 adjustment_header = cells
             if label == "date of sale/time":
                 sale_date_rows.append(cells)
+            if label == "proximity to subject":
+                proximity_rows.append(cells)
         if REQUIRED <= tagged.keys() and adjustment_header:
             break
     else:
@@ -165,6 +168,16 @@ def grid(table, page_words, page_no):
         if not a:
             vals["netAdjustment"] = dict(raw="", value=None, status="ambiguous", page=page_no, bbox=None)
         descriptions = {}
+        if len(proximity_rows) == 1:
+            cells = proximity_rows[0]
+            slots = column(cells, span)
+            if (row[0][3] <= cells[0][1] < adjustment_header[0][1]
+                    and len(slots) == 1 and abs(slots[0][0]-span[0]) <= 2
+                    and abs(slots[0][2]-span[2]) <= 2):
+                box = slots[0]
+                reported = clean(read(page_words, box))
+                descriptions["proximity"] = dict(raw=reported, value=reported or None,
+                    status="extracted" if reported else "missing", page=page_no, bbox=list(box))
         # A single dated row must be below the split header, before totals,
         # with the adjustment boundary independently confirmed.
         if a and len(sale_date_rows) == 1:

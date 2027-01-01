@@ -14,7 +14,7 @@ from cli import benchmark, measured
 from parser import parse, evidence
 
 
-def fixture(path, *, conflict=False, bad_total=False, scan=False, continuation=True, duplicate=False, legacy_value=False, positive=False, bad_net=False, first_gla=None, sale_price="$300,000", comp_gla="1,700 sq. ft.", adjusted_price=None, above_grade_label="Finished area above grade contains:", contiguous=False, indicated_value=None, sale_statuses=None, cert_effective_date=None):
+def fixture(path, *, conflict=False, bad_total=False, scan=False, continuation=True, duplicate=False, legacy_value=False, positive=False, bad_net=False, first_gla=None, sale_price="$300,000", comp_gla="1,700 sq. ft.", adjusted_price=None, above_grade_label="Finished area above grade contains:", contiguous=False, indicated_value=None, sale_statuses=None, cert_effective_date=None, proximities=None):
     c = Canvas(str(path), pagesize=(612, 792), invariant=1)
     if first_gla is not None:
         c.setFont("Helvetica", 8)
@@ -54,6 +54,8 @@ def fixture(path, *, conflict=False, bad_total=False, scan=False, continuation=T
             ]
             if sale_statuses is not None:
                 rows.insert(3, ("Date of Sale/Time", "", [(sale_statuses.get(n, ""), "0") for n in numbers], True))
+            if proximities is not None:
+                rows.insert(1, ("Proximity to Subject", "", [proximities.get(n, "") for n in numbers], False))
             for j, (label, sub, values, split) in enumerate(rows):
                 top = 700 - j*25
                 c.line(x[0], top, x[-1], top)
@@ -96,6 +98,15 @@ class ParserTests(unittest.TestCase):
         self.addCleanup(self.dir.cleanup)
         self.pdf = Path(self.dir.name) / "synthetic.pdf"
 
+
+    def test_table_proximity_source_is_independent(self):
+        fixture(self.pdf, first_gla="1,850", contiguous=True,
+                proximities={1:"0.35 miles NE",2:"1.12 miles",3:"4.10 miles SW"})
+        result = parse(self.pdf)
+        values = [comp["descriptions"]["proximity"] for comp in result["comparables"]]
+        self.assertEqual([e["value"] for e in values],["0.35 miles NE","1.12 miles","4.10 miles SW"])
+        self.assertEqual([e["page"] for e in values],[2,2,3])
+        self.assertTrue(all(e["status"] == "extracted" and e["bbox"] for e in values))
 
     def test_effective_date_fixture_links_subject_certification(self):
         fixture(self.pdf, first_gla="1,850", contiguous=True, cert_effective_date="12/10/2026",

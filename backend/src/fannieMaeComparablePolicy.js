@@ -106,6 +106,29 @@ function comparableAge(raw,numbered,context) {
     {effectiveDate:effective.date.value,older,recent,unverified,nonclosed,evidence:source,formatSource:UAD_STATUS});
 }
 
+
+// Reported distance syntax only: no map calculation, maximum allowable
+// distance or inference about market comparability from distance alone.
+function proximityReview(numbered) {
+  let complete=0,missingDirection=0,unverified=0;
+  const evidence=[];
+  for(const comp of numbered){
+    const e=comp.descriptions?.proximity;
+    if(!physical(e)||e.page!==comp.numberEvidence.page||typeof e.value!=='string'||
+        typeof e.raw!=='string'||e.value.trim()!==e.raw.trim()){unverified++;continue;}
+    const m=/^(\d{1,6}(?:\.\d{1,6})?)\s+(?:miles?|mi\.?)(?:\s+(N|NE|E|SE|S|SW|W|NW))?$/i.exec(e.value.trim());
+    if(!m||Number(m[1])<=0){unverified++;continue;}
+    if(m[2]) complete++; else missingDirection++;
+    evidence.push({...cell('Reported proximity to subject',e,comp.number),format:'text'});
+  }
+  const status=missingDirection?'review_required':unverified?'not_assessed':'observed_proximity';
+  const message=missingDirection?'At least one positive reported distance lacks a directional indicator in the extracted field. Review the original and any applicable context. Actual straight-line distance has not been verified.':
+    status==='observed_proximity'?'Reported distances include compass directions. Actual straight-line distance, market similarity and location adjustments are not verified.':
+    'At least one distance or direction is unverified. No distance limit or location-based eligibility is inferred.';
+  return rule('FN-PROXIMITY','Comparable proximity reporting','B4-1.3-08',COMPARABLES,status,message,
+    {complete,missingDirection,unverified,evidence});
+}
+
 export function evaluateFannieMaeComparablePolicy(parsed,context) {
   if (context.programProfile==='fha' || (context.gse && context.gse!=='fannieMae')) return null;
   const raw=parsed.extractionAudit?.evidence;
@@ -113,7 +136,7 @@ export function evaluateFannieMaeComparablePolicy(parsed,context) {
   if (!local) return null;
   const applicable=context.gse==='fannieMae' && context.reportFormat==='2.6' &&
     typeof context.currentSubmissionDate==='string' && context.currentSubmissionDate>=EFFECTIVE_REFERENCE;
-  const base={version:'fannie-mae-legacy-comparables-2025-06-04-v3',sourceDate:EFFECTIVE_REFERENCE,
+  const base={version:'fannie-mae-legacy-comparables-2025-06-04-v4',sourceDate:EFFECTIVE_REFERENCE,
     applicability:applicable?'selected':'unconfirmed',scoringImpact:'none',advisoryOnly:true,humanReviewRequired:true};
   const unassessed=(reason)=>rule('FN-SCA-RANGE','Indicated sales comparison value range','B4-1.3-09',ADJUSTMENTS,'not_assessed',reason);
   const rules=[
@@ -123,6 +146,8 @@ export function evaluateFannieMaeComparablePolicy(parsed,context) {
       'Generally at least three closed comparables are required, subject to applicable exceptions. Closed-sale status and exceptions have not been verified. Listings do not count toward the minimum.'),
     rule('FN-COMP-AGE','Age of comparable sales','B4-1.3-08',COMPARABLES,'not_assessed',
       'Prefer sales closed within 12 months of the appraisal effective date; older sales can be appropriate with explanation. Effective date, chronology and supporting commentary have not been verified.'),
+    rule('FN-PROXIMITY','Comparable proximity reporting','B4-1.3-08',COMPARABLES,'not_assessed',
+      'Reported straight-line distance in miles and direction require verified source evidence. No maximum distance or market similarity is inferred.'),
   ];
   if (!applicable) {
     rules.push(unassessed('Confirm Fannie Mae, legacy UAD 2.6, and the applicable submission date before applying this policy reference.'));
@@ -147,6 +172,7 @@ export function evaluateFannieMaeComparablePolicy(parsed,context) {
   }
   rules[1]=closedCount(numbered);
   rules[2]=comparableAge(raw,numbered,context)||rules[2];
+  rules[3]=proximityReview(numbered);
   const indicated=raw.indicatedSalesComparisonValue;
   const amount=cents(indicated?.value);
   if (indicated?.status!=='extracted' || amount===null || amount<=0n ||

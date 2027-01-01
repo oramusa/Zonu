@@ -172,3 +172,46 @@ test('effective-date review abstains on absent, unrelated, ambiguous and impossi
     assert.equal(ageRule(datedFixture(statuses,date,printed)).effectiveDate,undefined);
   }
 });
+
+const distanceRule=(f,ctx=context)=>evaluateFannieMaeComparablePolicy(f,ctx)?.rules.find(r=>r.code==='FN-PROXIMITY');
+function withProximities(values) {
+  const f=fixture();
+  f.extractionAudit.evidence.comparables.forEach((comp,i)=>{
+    if (values[i]!=null) comp.descriptions={proximity:{...cell(values[i]),raw:values[i]}};
+  });
+  return f;
+}
+test('reported positive miles and compass direction are observed regardless of distance magnitude',()=>{
+  const r=distanceRule(withProximities(['0.35 miles NE','1.2 mi W','45.25 miles SW']));
+  assert.equal(r.status,'observed_proximity');
+  assert.equal(r.complete,3);
+  assert.match(r.message,/not verified/);
+  assert.deepEqual(r.evidence.map(e=>[e.compNumber,e.page,e.format]),[[1,2,'text'],[2,2,'text'],[3,2,'text']]);
+});
+test('explicit positive miles without direction prompts review, not an eligibility decision',()=>{
+  const r=distanceRule(withProximities(['0.35 miles NE','1.2 miles','45.25 miles SW']));
+  assert.equal(r.status,'review_required');
+  assert.deepEqual([r.complete,r.missingDirection,r.unverified],[2,1,0]);
+});
+test('unsupported, zero, missing or uncertain proximity does not become an incorrect directional finding',()=>{
+  for(const value of [null,'0 miles','1.2 km NE','1.2 miles Northeast','1.2 miles NE extra','1.2','<1 mile NE']){
+    const r=distanceRule(withProximities(['0.35 miles NE',value,'45.25 miles SW']));
+    assert.equal(r.status,'not_assessed');
+    assert.equal(r.unverified,1);
+    assert.equal(r.missingDirection,0);
+  }
+  for(const mutate of [p=>p.page=3,p=>p.bbox=null,p=>p.raw='1.2 miles W',p=>p.status='ambiguous']){
+    const f=withProximities(['0.35 miles NE','1.2 miles','45.25 miles SW']);
+    mutate(f.extractionAudit.evidence.comparables[1].descriptions.proximity);
+    assert.equal(distanceRule(f).status,'not_assessed');
+  }
+});
+test('proximity review remains context and identity gated and independent from price arithmetic',()=>{
+  const f=withProximities(['0.35 miles NE','1.2 miles','45.25 miles SW']);
+  f.extractionAudit.evidence.indicatedSalesComparisonValue=null;
+  assert.equal(distanceRule(f).status,'review_required');
+  assert.equal(getRange(f).status,'not_assessed');
+  assert.equal(distanceRule(f,{...context,gse:null}).status,'not_assessed');
+  f.extractionAudit.evidence.ignoredPages.push(4);
+  assert.equal(distanceRule(f).status,'not_assessed');
+});

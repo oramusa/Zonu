@@ -582,3 +582,19 @@ tests passed (516 total), as did frontend lint/build and the full
 isolated browser/PDF queue harness. Narrative sufficiency, independent
 vendor validation and production verification remain open. No hosted AI
 calls or production deployment occurred.
+
+### Comparable proximity reporting — 2027-01-01
+
+The selected Fannie Mae policy review now checks reported positive
+mileage and compass direction using same-page physical source fields.
+A distance without direction requests human review. Unsupported or
+zero distance descriptions, missing fields and ambiguous source identity
+abstain. No maximum mileage, actual straight-line calculation or market
+comparability determination is implied.
+
+The synthetic queue fixture shows two reported distances with direction
+and one without, preserving the exact 1.12-mile source in the saved
+review, real history dashboard and exported PDF. The complete isolated
+harness, 158 Python, 349 backend and 14 frontend tests (521 total),
+frontend lint and build passed. Independent vendor acceptance remains
+open; no hosted AI or production deployment occurred.
