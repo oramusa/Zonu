@@ -66,3 +66,23 @@ the saved result for each comparable; the downloaded PDF includes coverage;
 the authenticated history CSV contains Not assessed and Completed Without
 Score, with blank scored flag totals. 116 Python, 325 backend Node, and 8
 frontend tests passed (449 total), plus lint/build, zero hosted AI calls.
+
+## Follow-up: explain arithmetic discrepancies
+
+New parser results preserve the expected calculated value, reported PDF
+value, signed difference (reported minus expected), comparable identity and
+source page for adjusted price, net adjustment, gross adjustment percentage
+and price per square foot discrepancies. Screen and PDF warnings use
+English labels, exact decimal formatting and explicit source-review language;
+older saved warnings without values say Unavailable rather than inventing
+a calculation. Gross percentage differences are expressed in percentage points.
+Warnings are not compliance or a numerical risk score.
+
+Actual synthetic second upload with reported adjusted sale price $295,000.01
+versus expected $295,000.00 reproduced the one-cent discrepancy on
+comparables 1, 2 and 4. The real authenticated history dashboard and
+downloaded PDF displayed Comp #4 / page 2 and both values plus +$0.01.
+The original successful upload and access-denial tests also passed.
+119 Python, 328 backend and 9 frontend tests passed (456 total), along
+with frontend lint/build and the separate queue/browser harness. Zero
+hosted AI calls; production and main unchanged.

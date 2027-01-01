@@ -38,7 +38,7 @@ const { reportRouter } = await import('../src/routes/report.js');
 const { closeBrowser } = await import('../src/reportExport.js');
 const { requireTrustedOrigin } = await import('../src/sessionCookie.js');
 const browserEnabled = process.argv.includes('--browser');
-let browser;
+let browser, browserPage;
 
 const db = new PGlite();
 const originalQuery = pool.query;
@@ -80,9 +80,9 @@ try {
   config.frontendUrl = 'http://127.0.0.1:' + server.address().port;
   const base = config.frontendUrl + '/api/analyze';
   const headers = user => ({ Authorization: 'Bearer ' + signToken(user) });
-  async function upload(context, user = owner, bytes = pdf) {
+  async function upload(context, user = owner, bytes = pdf, filename = "synthetic.pdf") {
     const body = new FormData();
-    body.append('file', new Blob([bytes], { type: 'application/pdf' }), 'synthetic.pdf');
+    body.append('file', new Blob([bytes], { type: 'application/pdf' }), filename);
     body.append('policyContext', typeof context === 'string' ? context : JSON.stringify(context));
     return fetch(base, { method: 'POST', headers: headers(user), body });
   }
@@ -138,7 +138,7 @@ try {
   if (browserEnabled) {
     const { default: puppeteer } = await import('puppeteer');
     browser = await puppeteer.launch({headless:'shell',args:['--no-sandbox']});
-    const page = await browser.newPage();
+    const page = browserPage = await browser.newPage();
     const browserErrors = [];
     page.on('pageerror', err => browserErrors.push(err.message));
     await page.setRequestInterception(true);
@@ -213,13 +213,45 @@ try {
     assert.deepEqual(browserErrors,[]);
     console.log('PASS: real saved-history dashboard, review filter, source evidence, unassessed state, authenticated PDF export and denied access');
   }
-  const standardUpload = await upload(context);
+  // Run a second actual extraction with a one-cent arithmetic discrepancy.
+  const mismatchPath = join(fixtureDir,'arithmetic-mismatch.pdf');
+  execFileSync(process.env.LOCAL_PDF_PYTHON || 'python3', ['-c', 'from test_parser import fixture; import sys; fixture(sys.argv[1], adjusted_price="$295,000.01")', mismatchPath], {cwd: fileURLToPath(new URL('../local_pdf/', import.meta.url)), timeout:30000});
+  const standardUpload = await upload(context, owner, await fs.readFile(mismatchPath),'arithmetic-mismatch.pdf');
   assert.equal(standardUpload.status,200);
   const standardId = (await standardUpload.json()).id;
   await processor(jobs[1]);
   const standardRow = await (await fetch(base+'/'+standardId,{headers:headers(owner)})).json();
   assert.deepEqual(standardRow.result_json._scoreDetail.riskProfile.thresholds.grossLivingArea,{minor:15,major:20});
   assert.ok(!standardRow.result_json._scoreDetail.compScores.some(c=>c.flags.some(f=>f.fieldKey==='grossLivingArea')));
+  const mismatchIssues = standardRow.result_json.extractionAudit.evidence.issues.filter(i=>i.code==='adjusted_price_discrepancy');
+  assert.deepEqual(mismatchIssues.map(i=>[i.comparable,i.page,i.calculated,i.printed,i.difference]),[
+    [1,1,'295000','295000.01','0.01'],[2,1,'295000','295000.01','0.01'],[4,2,'295000','295000.01','0.01']
+  ]);
+  assert.equal(standardRow.result_json.qualityScore,null);
+  if (browserEnabled) {
+    const page = browserPage;
+    await page.goto(config.frontendUrl+'/');
+    await page.waitForFunction(()=>[...document.querySelectorAll('button')].some(el=>el.textContent.trim()==='History'));
+    await page.evaluate(()=>[...document.querySelectorAll('button')].find(el=>el.textContent.trim()==='History').click());
+    await page.waitForFunction(()=>[...document.querySelectorAll('tr.hist-row')].some(el=>el.innerText.includes('arithmetic-mismatch.pdf')));
+    await page.evaluate(()=>{const row=[...document.querySelectorAll('tr.hist-row')].find(el=>el.innerText.includes('arithmetic-mismatch.pdf')); [...row.querySelectorAll('button')].find(b=>b.textContent.trim()==='View').click();});
+    for (const text of ['Comp #4 · Adjusted sale price mismatch (page 2)','Expected (calculated): $295,000.00','Reported in PDF: $295,000.01','Difference (reported − expected): +$0.01']) {
+      await page.waitForFunction(text=>document.body.innerText.includes(text),{},text);
+    }
+    const exported = page.waitForResponse(r=>r.url().endsWith('/api/history/'+standardId+'/export'),{timeout:60000});
+    await page.evaluate(()=>[...document.querySelectorAll('button')].find(b=>b.textContent.trim()==='Download Report').click());
+    const download = await exported;
+    assert.equal(download.status(),200);
+    const output = join(fixtureDir,'mismatch-download.pdf');
+    await fs.writeFile(output,Buffer.from(await download.buffer()));
+    const text = execFileSync('pdftotext',['-layout',output,'-'],{encoding:'utf8'});
+    assert.match(text,/Comp #4 · Adjusted sale price mismatch \(page 2\)/);
+    assert.match(text,/Expected \(calculated\): \$295,000\.00/);
+    assert.match(text,/Reported in PDF: \$295,000\.01/);
+    assert.match(text,/Difference \(reported − expected\): \+\$0\.01/);
+    console.log('PASS: actual one-cent mismatch, source comparable/page, expected/reported/difference in dashboard and PDF');
+  }
+
   const historical = await (await fetch(base+'/'+id,{headers:headers(owner)})).json();
   assert.deepEqual(historical.result_json._scoreDetail,result._scoreDetail);
   // A later provider failure must not leave a misleading completed report.

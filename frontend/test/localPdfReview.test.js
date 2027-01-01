@@ -163,3 +163,20 @@ test('local comparable coverage counts legacy ratings once and does not infer ab
     assert.match(render(result),/Comp #4: Coverage unavailable/);
   } finally { await server.close(); }
 });
+
+test('source discrepancies show expected, reported, difference and exact comparable in screen and print', async () => {
+  const server = await createServer({server:{middlewareMode:true,hmr:false},appType:'custom',optimizeDeps:{noDiscovery:true,include:[]}});
+  try {
+    const {default:Panel} = await server.ssrLoadModule('/src/LocalPdfReviewPanel.jsx');
+    const result = {extractionAudit:{method:'local-pdfplumber',providerCalls:0,evidence:{issues:[
+      {code:'adjusted_price_discrepancy',comparable:4,page:5,calculated:'480000',printed:'480000.01',difference:'0.01'},
+      {code:'gross_adjustment_discrepancy',comparable:2,page:4,calculated:'18.1',printed:'18.0',difference:'-0.1'},
+      {code:'net_adjustment_discrepancy',comparable:5},
+      {code:'nonpositive_comparable_value',comparable:1,field:'salePrice'}
+    ]}}};
+    for (const printMode of [false,true]) {
+      const html = renderToStaticMarkup(React.createElement(Panel,{result,printMode}));
+      for (const expected of ['Comp #4 · Adjusted sale price mismatch (page 5)','Expected (calculated): $480,000.00','Reported in PDF: $480,000.01','Difference (reported − expected): +$0.01','Comp #2 · Gross adjustment percentage mismatch (page 4)','Expected (calculated): 18.1%','Reported in PDF: 18.0%','Difference (reported − expected): -0.1 pp','Comp #5 · Net adjustment mismatch','Expected (calculated): Unavailable','Comp #1 · nonpositive comparable value','Field: salePrice']) assert.ok(html.includes(expected),expected);
+    }
+  } finally { await server.close(); }
+});

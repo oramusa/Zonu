@@ -7,6 +7,44 @@ const certificationLabels = {
   comparablesInspectionDate: "Comparable sales inspection date",
 };
 
+const discrepancyLabels = {
+  adjusted_price_discrepancy: "Adjusted sale price mismatch",
+  net_adjustment_discrepancy: "Net adjustment mismatch",
+  gross_adjustment_discrepancy: "Gross adjustment percentage mismatch",
+  price_per_sqft_discrepancy: "Price per square foot mismatch",
+};
+
+// Format exact saved decimal strings without converting money to a floating
+// point value or rounding away the discrepancy that the reviewer needs to see.
+function formatDiscrepancyValue(value, percent, difference = false) {
+  if (value == null) return "Unavailable";
+  const m = /^(-?)(\d+)(?:\.(\d+))?$/.exec(String(value));
+  if (!m) return "Unavailable";
+  const sign = m[1] || (difference && /[1-9]/.test(m[2]+(m[3] || "")) ? "+" : "");
+  const digits = m[2].replace(/\B(?=(\d{3})+(?!\d))/g,",");
+  const frac = (m[3] || "").padEnd(percent ? 1 : 2, "0");
+  const amount = digits + "." + frac;
+  return percent ? sign + amount + (difference ? " pp" : "%") : sign + "$" + amount;
+}
+
+function ExtractionWarning({issue}) {
+  const location = issue.comparable != null ? "Comp #" + issue.comparable : issue.field === "subject" ? "Subject" : null;
+  const page = issue.page != null ? " (page " + issue.page + ")" : "";
+  const discrepancy = Object.hasOwn(discrepancyLabels,issue.code);
+  const percent = issue.code === "gross_adjustment_discrepancy";
+  const label = discrepancy ? discrepancyLabels[issue.code] : issue.code === "partial_coordinate_grid" ? "Partial grid extraction — verify source fields" : String(issue.code || "Unspecified extraction issue").replaceAll("_", " ");
+  return <li style={{breakInside:"avoid",marginBottom:discrepancy ? 8 : undefined}}>
+    <strong>{location ? location + " · " : ""}{label}{page}</strong>
+    {discrepancy && <div style={{fontSize:13}}>
+      <div>Expected (calculated): {formatDiscrepancyValue(issue.calculated,percent)}</div>
+      <div>Reported in PDF: {formatDiscrepancyValue(issue.printed,percent)}</div>
+      <div>Difference (reported − expected): {formatDiscrepancyValue(issue.difference,percent,true)}</div>
+      <div style={{color:"#92400e"}}>Verify the source values before making a risk determination.</div>
+    </div>}
+    {!discrepancy && issue.field != null && issue.field !== "subject" ? <div style={{fontSize:12}}>Field: {String(issue.field)}</div> : null}
+  </li>;
+}
+
 export default function LocalPdfReviewPanel({ result, printMode = false }) {
   if (!isLocalPdf(result)) return null;
   const audit = result.extractionAudit || result.analysisAudit?.extraction || {};
@@ -40,7 +78,7 @@ export default function LocalPdfReviewPanel({ result, printMode = false }) {
       <div>Comparables extracted: {comps?.length ?? "Unavailable"}</div>
       <div>Adjustment cells captured: {cells ?? "Unavailable"}</div>
       <div>Extraction warnings: {issues?.length ?? "Unavailable"}</div>
-      {issues?.length > 0 ? <ul>{issues.map((issue, i) => <li key={i}>{issue.code === "partial_coordinate_grid" ? "Partial grid extraction — verify source fields" : String(issue.code || "Unspecified extraction issue").replaceAll("_", " ")}{issue.page != null ? " (page " + issue.page + ")" : ""}</li>)}</ul> : null}
+      {issues?.length > 0 ? <ul>{issues.map((issue, i) => <ExtractionWarning key={i} issue={issue} />)}</ul> : null}
       <details open={printMode || undefined} style={{ marginTop: 12 }}>
         <summary style={{ cursor: "pointer", fontWeight: 600 }}>Internal consistency review — {findings?.length ?? "Unavailable"} findings</summary>
         <p>Preliminary internal checks only. Not agency compliance findings or a risk score.</p>

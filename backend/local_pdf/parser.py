@@ -2060,7 +2060,8 @@ def parse(path):
         calculated = (sale / area).quantize(
             Decimal("0.01"), rounding=ROUND_HALF_UP)
         if calculated != Decimal(p["value"]):
-            issue("price_per_sqft_discrepancy", calculated=str(calculated), printed=p["value"], **where)
+            issue("price_per_sqft_discrepancy", calculated=str(calculated), printed=p["value"],
+                  difference=str(Decimal(p["value"]) - calculated), page=p["page"], **where)
     for fields in out.get("subjectPriceEvidence", []):
         check_ppsf(fields, field="subject")
     seen = set()
@@ -2092,12 +2093,17 @@ def parse(path):
         if all(fields[k]["value"] is not None for k in ("salePrice", "netAdjustment", "adjustedValue")):
             sale, net, adjusted = (Decimal(fields[k]["value"]) for k in ("salePrice", "netAdjustment", "adjustedValue"))
             if sale + net != adjusted:
-                issue("adjusted_price_discrepancy", comparable=number)
+                issue("adjusted_price_discrepancy", comparable=number,
+                      calculated=str(sale + net), printed=fields["adjustedValue"]["value"],
+                      difference=str(adjusted - (sale + net)), page=fields["adjustedValue"]["page"])
         if (reported_net := fields["netAdjustment"].get("percentageSignedValue", fields["netAdjustment"]["value"])) is not None and comp["adjustments"] and all(
                 e["status"] in ("extracted", "missing") for e in comp["adjustments"]):
             # Blank cells contribute nothing to the sum, but remain missing in evidence.
-            if sum(Decimal(e["value"]) for e in comp["adjustments"] if e["value"] is not None) != Decimal(reported_net):
-                issue("net_adjustment_discrepancy", comparable=number)
+            calculated_net = sum(Decimal(e["value"]) for e in comp["adjustments"] if e["value"] is not None)
+            if calculated_net != Decimal(reported_net):
+                issue("net_adjustment_discrepancy", comparable=number,
+                      calculated=str(calculated_net), printed=reported_net,
+                      difference=str(Decimal(reported_net) - calculated_net), page=fields["netAdjustment"]["page"])
         gross = comp.get("grossAdjustmentPercent")
         if (gross and gross.get("status") == "extracted" and gross.get("value") is not None and
                 fields["salePrice"]["value"] is not None and
@@ -2112,7 +2118,8 @@ def parse(path):
                 Decimal("0.1"), rounding=ROUND_HALF_UP)
             if calculated != printed:
                 issue("gross_adjustment_discrepancy", comparable=number,
-                      calculated=str(calculated), printed=str(printed))
+                      calculated=str(calculated), printed=str(printed),
+                      difference=str(printed - calculated), page=gross["page"])
     out["neighborhoodChecks"] = [c for first in out.get("firstPageEvidence", []) for c in neighborhood_number_checks(first)]
     out["siteAreaChecks"] = site_area_checks(out)
     out["improvementsChecks"] = improvements_checks(out)

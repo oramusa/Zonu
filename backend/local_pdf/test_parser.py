@@ -14,7 +14,7 @@ from cli import benchmark, measured
 from parser import parse, evidence
 
 
-def fixture(path, *, conflict=False, bad_total=False, scan=False, continuation=True, duplicate=False, legacy_value=False, positive=False, bad_net=False, first_gla=None, sale_price="$300,000", comp_gla="1,700 sq. ft."):
+def fixture(path, *, conflict=False, bad_total=False, scan=False, continuation=True, duplicate=False, legacy_value=False, positive=False, bad_net=False, first_gla=None, sale_price="$300,000", comp_gla="1,700 sq. ft.", adjusted_price=None):
     c = Canvas(str(path), pagesize=(612, 792), invariant=1)
     if first_gla is not None:
         c.setFont("Helvetica", 8)
@@ -47,7 +47,7 @@ def fixture(path, *, conflict=False, bad_total=False, scan=False, continuation=T
                 ("Gross Living Area", "1,850", [(comp_gla, "+$5,000" if positive else "($4,000)" if bad_net else "($5,000)")] * len(numbers), True),
                 ("Site", "4,000", [("4,500", "0" if n == 1 else "") for n in numbers], True),
                 ("Net Adjustment (Total)", "", [("", "$+5,000" if positive else "-$5,000")] * len(numbers), True),
-                ("Adjusted Sale Price of Comparables", "", ["$294,000" if bad_total else "$305,000" if positive else "$295,000"] * len(numbers), False),
+                ("Adjusted Sale Price of Comparables", "", [adjusted_price if adjusted_price is not None else "$294,000" if bad_total else "$305,000" if positive else "$295,000"] * len(numbers), False),
             ]
             for j, (label, sub, values, split) in enumerate(rows):
                 top = 700 - j*25
@@ -1791,6 +1791,17 @@ class ParserTests(unittest.TestCase):
         self.assertIsNone(result["subjectGla"]["value"])
         self.assertEqual({e["value"] for e in result["subjectGla"]["evidence"]}, {"1850", "1580"})
         self.assertIn("adjusted_price_discrepancy", {i["code"] for i in result["issues"]})
+
+    def test_one_cent_adjusted_price_discrepancy_reports_both_values_and_page(self):
+        fixture(self.pdf, adjusted_price="$295,000.01")
+        result = parse(self.pdf)
+        findings = [i for i in result["issues"] if i["code"] == "adjusted_price_discrepancy"]
+        self.assertEqual([(i["comparable"], i["page"]) for i in findings], [(1,1),(2,1),(4,2)])
+        for issue in findings:
+            self.assertEqual(issue["calculated"], "295000")
+            self.assertEqual(issue["printed"], "295000.01")
+            self.assertEqual(issue["difference"], "0.01")
+        self.assertIsNone(result["score"])
 
     def test_net_discrepancy_with_blank_cells(self):
         fixture(self.pdf, bad_net=True)
