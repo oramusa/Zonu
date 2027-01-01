@@ -1,7 +1,7 @@
 import { Router } from 'express';
 import multer from 'multer';
 import { config } from '../config.js';
-import { pool, createAnalysisRow, getAnalysis, getAccountForUser, checkAndConsumeUpload, InsufficientUploadCapacityError } from '../db.js';
+import { pool, createAnalysisRow, markEnqueueUnconfirmed, getAnalysis, getAccountForUser, checkAndConsumeUpload, InsufficientUploadCapacityError } from '../db.js';
 import { analysisQueue } from '../queue.js';
 import { requireAuth } from '../auth.js';
 import { isValidPdfBuffer } from '../pdfValidation.js';
@@ -61,10 +61,21 @@ async function analyzeHandler(req, res, next) {
     const analysisId = await createAnalysisRow({ userId, fileName: req.file.originalname });
     const base64Pdf = req.file.buffer.toString('base64');
 
-    await analysisQueue.add('analyze', { analysisId, base64Pdf, policyContext, riskThresholds }, {
-      attempts: 3,
-      backoff: { type: 'exponential', delay: 5000 },
-    });
+    try {
+      await analysisQueue.add('analyze', { analysisId, base64Pdf, policyContext, riskThresholds }, {
+        attempts: 3,
+        backoff: { type: 'exponential', delay: 5000 },
+      });
+    } catch {
+      // Redis may have accepted the job even if its acknowledgement was lost.
+      // Record an uncertain submission only while it is still pending; a
+      // subsequent worker can recover it without leaving stale error metadata.
+      const message = 'Could not confirm that PDF processing was queued. Check History before uploading again.';
+      if (await markEnqueueUnconfirmed(analysisId, message)) {
+        return res.status(503).json({ id: analysisId, error: message });
+      }
+      // If a worker already changed the row, let normal polling report its state.
+    }
 
     res.json({ id: analysisId, status: 'pending' });
   } catch (err) {

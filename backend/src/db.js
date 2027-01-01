@@ -124,13 +124,13 @@ export async function createAnalysisRow({ userId, fileName }) {
 }
 
 export async function markProcessing(id) {
-  await pool.query(`UPDATE analyses SET status = 'processing' WHERE id = $1`, [id]);
+  await pool.query(`UPDATE analyses SET status = 'processing', error_message = NULL, completed_at = NULL WHERE id = $1`, [id]);
 }
 
 export async function saveResult(id, { resultJson, qualityScore, recommendation, biasRiskLevel }) {
   await pool.query(
     `UPDATE analyses
-     SET status = 'done', result_json = $2, quality_score = $3, recommendation = $4, bias_risk_level = $5, completed_at = now()
+     SET status = 'done', result_json = $2, quality_score = $3, recommendation = $4, bias_risk_level = $5, error_message = NULL, completed_at = now()
      WHERE id = $1`,
     [id, resultJson, qualityScore, recommendation, biasRiskLevel || 'none']
   );
@@ -141,6 +141,17 @@ export async function markError(id, message) {
     `UPDATE analyses SET status = 'error', error_message = $2, completed_at = now() WHERE id = $1`,
     [id, message]
   );
+}
+
+// A rejected queue acknowledgement is ambiguous: a worker may already
+// have started or completed the job. Never overwrite either state.
+export async function markEnqueueUnconfirmed(id, message) {
+  const { rowCount } = await pool.query(
+    `UPDATE analyses SET status = 'error', error_message = $2, completed_at = now()
+     WHERE id = $1 AND status = 'pending'`,
+    [id, message]
+  );
+  return rowCount === 1;
 }
 
 export async function getAnalysis(id) {

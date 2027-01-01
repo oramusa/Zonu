@@ -985,13 +985,16 @@ export default function App() {
   }, [apiFetch, resetTokenFromUrl, setFakeUser, setAuthView]);
 
   function mapBackendRow(row) {
-    var result2 = row.result_json || {};
-    result2.qualityScore = row.quality_score;
-    result2.recommendation = row.recommendation;
-    // Prefer the backend's real, saved _scoreDetail (present on every fresh
-    // result) — only fall back to the local recompute if it's genuinely
-    // absent. See the "FALLBACK-ONLY SCORING LOGIC" comment above FIELD_GROUPS.
-    result2._scoreDetail = result2._scoreDetail || computeScore(result2);
+    // Never construct a scoreable result from an unfinished or failed row.
+    var result2 = row.status === "done" && row.result_json ? row.result_json : null;
+    if (result2) {
+      result2.qualityScore = row.quality_score;
+      result2.recommendation = row.recommendation;
+      // Prefer the backend's real, saved _scoreDetail (present on every fresh
+      // result) — only fall back to the local recompute if it's genuinely
+      // absent. See the "FALLBACK-ONLY SCORING LOGIC" comment above FIELD_GROUPS.
+      result2._scoreDetail = result2._scoreDetail || computeScore(result2);
+    }
     return {
       id: row.id,
       status: row.status,
@@ -1125,7 +1128,9 @@ export default function App() {
 
   var openHistory = useCallback(function () {
     setMode("history");
-    if (!historyLoaded) { loadHistory(); loadShared(); setHistoryLoaded(true); }
+    // Refresh on every visit: an unconfirmed upload may have recovered.
+    loadHistory();
+    if (!historyLoaded) { loadShared(); setHistoryLoaded(true); }
   }, [historyLoaded, loadHistory, loadShared]);
 
   // Shared by both ingestion paths (PDF -> /analyze, UAD 3.6 ZIP -> /uad) —
@@ -1465,7 +1470,8 @@ export default function App() {
   }
 
   function historyRecommendation(entry) {
-    if (entry.status === "done" && isLocalPdf(entry.result) && entry.result.qualityScore == null) return "review";
+    if (entry.status !== "done" || !entry.result) return null;
+    if (isLocalPdf(entry.result) && entry.result.qualityScore == null) return "review";
     return entry.result ? recFromScore(entry.result.qualityScore) : null;
   }
 
@@ -2008,7 +2014,7 @@ export default function App() {
                     </div>
                   </div>
                   <div style={{ display: "flex", justifyContent: "flex-end", marginBottom: 16 }}>
-                    {selHistMine ? (
+                    {selHistMine && selHistEntry.result ? (
                       <div style={{ display: "flex", gap: 8, alignItems: "center", flexWrap: "wrap" }}>
                         <button onClick={function () { toggleFavorite(selHistEntry); }} title={selHistEntry.favorite ? "Remove from favorites" : "Add to favorites"} style={{ background: selHistEntry.favorite ? "#fffbeb" : "#fff", border: "1px solid " + (selHistEntry.favorite ? "#fbbf24" : "#D8DEE7"), borderRadius: 6, padding: "8px 14px", fontWeight: 600, fontSize: 13, cursor: "pointer", color: selHistEntry.favorite ? "#92400e" : "#5b6b80", display: "flex", alignItems: "center", gap: 6 }}>
                           <span style={{ color: selHistEntry.favorite ? "#f59e0b" : "#D8DEE7" }}>★</span> {selHistEntry.favorite ? "Favorited" : "Add to Favorites"}
@@ -2020,7 +2026,11 @@ export default function App() {
                       </div>
                     ) : null}
                   </div>
-                  <ResultView result={selHistEntry.result} activeTab={activeTab} setActiveTab={setActiveTab} tabs={tabs} apiFetch={apiFetch} analysisId={selHistEntry.id} />
+                  {selHistEntry.result ? <ResultView result={selHistEntry.result} activeTab={activeTab} setActiveTab={setActiveTab} tabs={tabs} apiFetch={apiFetch} analysisId={selHistEntry.id} /> : (
+                    <div role="status" style={{ padding: 20, border: "1px solid " + colors.line, borderRadius: radius, background: colors.white }}>
+                      {selHistEntry.status === "error" ? "Processing could not be confirmed or completed. Refresh History before uploading again." : "Analysis is not complete. Refresh History to check its status."}
+                    </div>
+                  )}
                 </div>
               );
             })() : (
@@ -2028,6 +2038,7 @@ export default function App() {
                 <div style={{ display: "flex", gap: 8, marginBottom: 16, flexWrap: "wrap", alignItems: "center", justifyContent: "space-between" }}>
                   <div style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>
                     <button onClick={function () { setHF("mine"); }} style={{ padding: "7px 16px", borderRadius: 6, border: "1px solid #D8DEE7", cursor: "pointer", fontWeight: 600, fontSize: 13, background: historyFilter === "mine" ? "#0F1B2E" : "#fff", color: historyFilter === "mine" ? "#fff" : "#5b6b80" }}>My Analyses ({historyEntries.length}{favCount > 0 ? (" · ★" + favCount) : ""})</button>
+                    <button onClick={function () { loadHistory(); loadShared(); }} style={{ padding: "7px 16px", borderRadius: 6, border: "1px solid #D8DEE7", background: "#fff", color: "#5b6b80", cursor: "pointer", fontWeight: 600, fontSize: 13 }}>Refresh</button>
                     <button onClick={function () { setHF("shared"); }} style={{ padding: "7px 16px", borderRadius: 6, border: "1px solid #D8DEE7", cursor: "pointer", fontWeight: 600, fontSize: 13, background: historyFilter === "shared" ? "#0F1B2E" : "#fff", color: historyFilter === "shared" ? "#fff" : "#5b6b80" }}>Shared With Me ({sharedEntries.length})</button>
                   </div>
                   {historyFilter === "mine" ? (
@@ -2106,15 +2117,16 @@ export default function App() {
                                 <td style={{ padding: "11px 14px", fontWeight: 600, color: colors.ink, maxWidth: 160, overflow: "hidden", textOverflow: "ellipsis" }}>{e.name}</td>
                                 <td style={{ padding: "11px 14px", color: colors.inkMuted }}>{e.result && e.result.subject ? e.result.subject.address : "—"}</td>
                                 <td style={{ padding: "11px 14px", textAlign: "center", color: colors.inkFaint, fontSize: 12, fontFamily: fonts.mono }}>{e.savedAt ? new Date(e.savedAt).toLocaleDateString() : "—"}</td>
-                                <td style={{ padding: "11px 14px", textAlign: "center", fontWeight: 700, fontFamily: fonts.mono, fontVariantNumeric: "tabular-nums", color: scoreColor(e.result ? e.result.qualityScore : 0) }}>{e.result ? (e.result.qualityScore != null ? e.result.qualityScore : unscoredLocal ? "Not Scored" : "—") : "—"}</td>
+                                <td style={{ padding: "11px 14px", textAlign: "center", fontWeight: 700, fontFamily: fonts.mono, fontVariantNumeric: "tabular-nums", color: scoreColor(e.result ? e.result.qualityScore : null) }}>{e.result ? (e.result.qualityScore != null ? e.result.qualityScore : unscoredLocal ? "Not Scored" : "—") : "—"}</td>
                                 <td style={{ padding: "11px 14px", textAlign: "center" }}>
+                                  {!e.result ? <span style={{ color: e.status === "error" ? colors.stampRed : colors.inkMuted, fontWeight: 600 }}>{e.status === "error" ? "Processing Error" : e.status === "pending" ? "Pending" : e.status === "processing" ? "Processing" : "Result Unavailable"}</span> : null}
                                   {recLabel ? <span style={{ background: recBg, color: recFg, padding: "4px 11px", borderRadius: BR, fontWeight: 700, fontSize: 11, fontFamily: fonts.mono }}>{recLabel}</span> : null}
                                 </td>
                                 <td style={{ padding: "11px 14px", textAlign: "center" }}>
                                   <div style={{ display: "flex", gap: 6, justifyContent: "center" }}>
-                                    <button onClick={function () { setSelectedHistoryId(e.id); }} style={btnPrimary({ padding: "5px 12px", fontSize: 12 })}>View</button>
+                                    {e.result ? <button onClick={function () { setSelectedHistoryId(e.id); }} style={btnPrimary({ padding: "5px 12px", fontSize: 12 })}>View</button> : null}
                                     {historyFilter === "mine" ? <button onClick={function () { setConfirmDelete({ kind: "history", id: e.id, name: e.name, entry: e }); }} title="Delete" style={{ background: colors.white, color: colors.stampRed, border: "1px solid #fecaca", borderRadius: radius, padding: "5px 9px", fontSize: 13, cursor: "pointer" }}>🗑</button> : null}
-                                    {historyFilter === "mine" ? <button onClick={function () { setRequestTarget(e); loadRecipients(e.id); }} title="Manage who can view this report" style={{ background: colors.white, color: colors.brass, border: "1px solid #99E6DD", borderRadius: radius, padding: "5px 9px", fontSize: 11, cursor: "pointer" }}>Manage Access</button> : null}
+                                    {historyFilter === "mine" && e.result ? <button onClick={function () { setRequestTarget(e); loadRecipients(e.id); }} title="Manage who can view this report" style={{ background: colors.white, color: colors.brass, border: "1px solid #99E6DD", borderRadius: radius, padding: "5px 9px", fontSize: 11, cursor: "pointer" }}>Manage Access</button> : null}
                                   </div>
                                 </td>
                               </tr>

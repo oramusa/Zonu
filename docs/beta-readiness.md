@@ -36,3 +36,27 @@ simultaneous request and 8.3 seconds at four; max 12.5 seconds.
 The harness uses an isolated in-process database and mocked Redis/BullMQ.
 These results do not close real staging capacity, real vendor accuracy,
 combined memory usage, or deployment acceptance gates.
+
+## Development checkpoint — 2027-01-01 (PDF queue failure handling)
+
+The HTTP/PGlite harness exercises three injected queue acknowledgement failures:
+rejection before enqueue, acknowledgement lost after enqueue, and acknowledgement
+lost after the worker already saved its result. Pending rows receive a clear,
+non-scored error; a worker that later processes the job clears that error and
+retains the result. An already completed or processing row is not overwritten.
+Intermediate extraction failures remain pollable until the final configured
+attempt; a recovered retry clears stale error metadata. The harness verifies
+ownership, absence of fabricated results, and zero hosted AI calls. Upload
+allowance and job retention settings are unchanged.
+
+This tests application behavior with mocked transport, not Redis failover,
+worker termination/stalled-job reconciliation, a permanently disconnected Redis
+connection, or simultaneous database and queue outages. Those remain staging
+release gates. An unconfirmed queue acknowledgement is not proof the job was
+never accepted; users should check History before submitting it again.
+
+The History view no longer constructs a fallback assessment for pending,
+processing, or failed records. It shows a status without a score, report view,
+or sharing action; a Refresh control and a fresh fetch when returning to History
+allow the user to check for a recovered result. Browser checks use the built
+frontend and isolated synthetic account and verify these states.

@@ -80,8 +80,8 @@ export const worker = new Worker(
   'appraisal-analysis',
   async (job) => {
     const { analysisId, base64Pdf, policyContext, riskThresholds = {} } = job.data;
-    await markProcessing(analysisId);
     try {
+      await markProcessing(analysisId);
       const parsed = await extractLocalPdf(base64Pdf, riskThresholds);
       const scoreDetail = parsed._scoreDetail;
       attachPolicyReview(parsed, policyContext, { ingestionPath: 'legacy-pdf' });
@@ -93,7 +93,12 @@ export const worker = new Worker(
         biasRiskLevel: 'unknown',
       });
     } catch (err) {
-      await markError(analysisId, err.message || 'Analysis failed');
+      // BullMQ increments attemptsMade after the processor throws. Until the
+      // final configured attempt, keep the report pollable as processing.
+      const lastAttempt = (job.attemptsMade ?? 0) + 1 >= (job.opts?.attempts || 1);
+      if (lastAttempt) {
+        await markError(analysisId, 'PDF analysis failed after processing attempts. No hosted AI was used.');
+      }
       throw err;
     }
   },

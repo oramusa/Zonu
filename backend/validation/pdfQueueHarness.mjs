@@ -12,12 +12,24 @@ import { PGlite } from '@electric-sql/pglite';
 // worker processor, scoring, policy rules and SQL persistence run unchanged.
 // This is not a live Redis/BullMQ scheduling or provider-accuracy test.
 const jobs = [];
-let processor, providerCalls = 0;
+let processor, providerCalls = 0, enqueueFailure = null;
 mock.module('ioredis', { defaultExport: class Redis {} });
 mock.module('bullmq', { namedExports: {
   Queue: class Queue {
     constructor(name, options) { this.options = options; }
-    async add(name, data, options) { jobs.push({ name, data, options }); return { id: String(jobs.length) }; }
+    async add(name, data, options) {
+      const job = { name, data, options, opts: options, attemptsMade: 0 };
+      const failure = enqueueFailure;
+      enqueueFailure = null;
+      if (failure === 'before') throw new Error('Synthetic transport failure');
+      jobs.push(job);
+      if (failure === 'after') throw new Error('Synthetic lost acknowledgement');
+      if (failure === 'completed') {
+        await processor(job);
+        throw new Error('Synthetic lost acknowledgement after completion');
+      }
+      return { id: String(jobs.length) };
+    }
   },
   Worker: class Worker {
     constructor(name, fn) { processor = fn; }
@@ -462,13 +474,94 @@ try {
   const failedUpload = await upload({}, owner, Buffer.from('%PDF-1.7\nInvalid PDF'));
   assert.equal(failedUpload.status, 200);
   const failedId = (await failedUpload.json()).id;
-  await assert.rejects(processor(jobs[5]), /Local PDF extraction failed/);
+  for (let attempt = 0; attempt < 3; attempt++) {
+    jobs[5].attemptsMade = attempt;
+    await assert.rejects(processor(jobs[5]), /Local PDF extraction failed/);
+    const interim = await (await fetch(base + '/' + failedId, { headers: headers(owner) })).json();
+    assert.equal(interim.status, attempt === 2 ? 'error' : 'processing');
+    assert.equal(interim.result_json, null);
+    if (attempt < 2) {
+      assert.equal(interim.error_message, null);
+      assert.equal(interim.completed_at, null);
+    }
+  }
   const failed = await fetch(base + '/' + failedId, { headers: headers(owner) });
   const failedRow = await failed.json();
   assert.equal(failedRow.status, 'error');
   assert.equal(failedRow.result_json, null);
   assert.equal((await upload(context)).status, 402);
   assert.equal(jobs.length, 6);
+  // Restore test-only capacity for independent transport-failure scenarios.
+  await db.query('UPDATE accounts SET monthly_uploads_included=12 WHERE id=$1',[account.id]);
+  for (const failure of ['before', 'after', 'completed']) {
+    enqueueFailure = failure;
+    const response = await upload({}, owner, pdf, 'queue-' + failure + '.pdf');
+    assert.equal(response.status, failure === 'completed' ? 200 : 503);
+    const body = await response.json();
+    const read = async () => (await (await fetch(base + '/' + body.id, {headers:headers(owner)})).json());
+    let saved = await read();
+    if (failure !== 'completed') {
+      assert.equal(saved.status,'error');
+      assert.match(body.error,/Check History before uploading again/);
+      assert.equal(saved.error_message,body.error);
+      assert.ok(saved.completed_at);
+      assert.equal(saved.result_json,null);
+      assert.equal((await fetch(base + '/' + body.id, {headers:headers(other)})).status,403);
+    }
+    if (failure === 'after') {
+      await processor(jobs.at(-1));
+      saved = await read();
+    }
+    if (failure !== 'before') {
+      assert.equal(saved.status,'done');
+      assert.equal(saved.error_message,null);
+      assert.ok(saved.result_json);
+      assert.equal(saved.quality_score,null);
+    }
+  }
+  // A genuinely transient parsing failure can recover on a later attempt.
+  const transient = await upload({},owner,pdf,'queue-recovered.pdf');
+  assert.equal(transient.status,200);
+  const transientId = (await transient.json()).id;
+  const transientJob = jobs.at(-1);
+  const validPayload = transientJob.data.base64Pdf;
+  transientJob.data.base64Pdf = Buffer.from('%PDF-1.7\nInvalid PDF').toString('base64');
+  await assert.rejects(processor(transientJob),/Local PDF extraction failed/);
+  assert.equal((await (await fetch(base+'/'+transientId,{headers:headers(owner)})).json()).status,'processing');
+  transientJob.attemptsMade=1;
+  transientJob.data.base64Pdf=validPayload;
+  await processor(transientJob);
+  const recovered=await (await fetch(base+'/'+transientId,{headers:headers(owner)})).json();
+  assert.equal(recovered.status,'done');
+  assert.equal(recovered.error_message,null);
+  if (browserEnabled) {
+    const page = browserPage;
+    await db.query("INSERT INTO analyses(user_id,file_name,status) VALUES ($1,'queue-pending.pdf','pending'),($1,'queue-processing.pdf','processing')",[owner.id]);
+    await page.goto(config.frontendUrl+'/');
+    await page.waitForFunction(()=>[...document.querySelectorAll('button')].some(el=>el.textContent.trim()==='History'));
+    await page.evaluate(()=>[...document.querySelectorAll('button')].find(el=>el.textContent.trim()==='History').click());
+    await page.waitForFunction(()=>[...document.querySelectorAll('tr.hist-row')].some(row=>row.innerText.includes('queue-before.pdf')));
+    const readRow = name => page.$$eval('tr.hist-row',(rows,name)=>{
+      const row=rows.find(row=>row.innerText.includes(name));
+      return {text:row.innerText,buttons:[...row.querySelectorAll('button')].map(b=>b.textContent.trim())};
+    },name);
+    const failedHistory = await readRow('queue-before.pdf');
+    assert.match(failedHistory.text,/Processing Error/);
+    assert.doesNotMatch(failedHistory.text,/Looks Good|Review Required|Needs Careful Review/);
+    assert.ok(!failedHistory.buttons.includes('View') && !failedHistory.buttons.includes('Manage Access'));
+    for (const [name,label] of [['queue-pending.pdf','Pending'],['queue-processing.pdf','Processing']]) {
+      const unfinished = await readRow(name);
+      assert.ok(unfinished.text.includes(label));
+      assert.doesNotMatch(unfinished.text,/Looks Good|Review Required|Needs Careful Review/);
+      assert.ok(!unfinished.buttons.includes('View') && !unfinished.buttons.includes('Manage Access'));
+    }
+    for (const name of ['queue-after.pdf','queue-recovered.pdf','queue-completed.pdf']) {
+      const recoveredHistory = await readRow(name);
+      assert.match(recoveredHistory.text,/Not Scored/);
+      assert.ok(recoveredHistory.buttons.includes('View'));
+    }
+    console.log('PASS: History renders unconfirmed queue rows as errors without report actions or fabricated scores');
+  }
   assert.equal(providerCalls, 0);
   console.log('PDF queue validation passed');
 } finally {
