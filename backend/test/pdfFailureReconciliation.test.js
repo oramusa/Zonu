@@ -54,3 +54,13 @@ test('a failed reconciliation is retried and overlapping sweeps are skipped', as
   assert.deepEqual(await sweep(),{checked:1,updated:1,busy:false});
   assert.equal(attempts,2);
 });
+
+test('reference job reconciliation requires its stable analysis ID', async () => {
+  const ids=[];
+  const queue={getJobState:async()=> 'failed'};
+  const mark=async id=>{ids.push(id);return true;};
+  const id='11111111-1111-1111-1111-111111111111';
+  assert.equal(await reconcileTerminalPdfJob(queue,{id,name:'analyze-reference',data:{analysisId:'wrong'}},mark),false);
+  assert.equal(await reconcileTerminalPdfJob(queue,{id,name:'analyze-reference',data:{analysisId:id}},mark),true);
+  assert.deepEqual(ids,[id]);
+});

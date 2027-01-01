@@ -83,10 +83,9 @@ export async function createPrivatePdfSourceStore(directory) {
     } finally { await handle?.close(); }
   }
 
-  async function put(bytes, binding) {
+  async function put(bytes, binding, token = randomUUID()) {
     if (!Buffer.isBuffer(bytes) || bytes.length > PRIVATE_PDF_MAX_BYTES ||
         !isValidPdfBuffer(bytes) || !bindingValid(binding)) throw invalid();
-    const token = randomUUID();
     const path = pathFor(token);
     const staging = path + '.part';
     const header = Buffer.from(JSON.stringify({

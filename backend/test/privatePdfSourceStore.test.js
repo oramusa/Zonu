@@ -105,3 +105,12 @@ test('store refuses access after its directory permission boundary is widened', 
   await chmod(directory, 0o700);
   assert.deepEqual(await store.read(token, binding), bytes);
 });
+
+test('a reserved token cannot overwrite an existing source', async t => {
+  const { directory, store } = await fixture(t);
+  const binding=identity(), token=randomUUID();
+  await store.put(bytes,binding,token);
+  await assert.rejects(store.put(Buffer.from('%PDF-1.7\nother'),identity(),token),/missing or invalid/);
+  assert.deepEqual(await store.read(token,binding),bytes);
+  assert.deepEqual(await readdir(directory),[token+'.source']);
+});

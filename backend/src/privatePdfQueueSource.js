@@ -1,0 +1,107 @@
+// Development-only integration. Explicit opt-in and a separate ledger
+// migration are required; neither is applied automatically in production.
+import { randomUUID } from 'node:crypto';
+import { createPrivatePdfSourceStore } from './privatePdfSourceStore.js';
+import { pool } from './db.js';
+
+const directory = process.env.LOCAL_PDF_SOURCE_DIR;
+const store = directory === undefined ? null : await createPrivatePdfSourceStore(directory);
+// Fail startup before accepting an upload if the explicitly opted-in
+// development ledger has not been migrated.
+if (store) await pool.query('SELECT analysis_id, owner_id, source_ref, ready_at, removed_at FROM private_pdf_sources LIMIT 0');
+const invalid = () => new Error('Private PDF source association is unavailable.');
+
+export const privatePdfSourcesEnabled = Boolean(store);
+
+export async function stagePrivatePdfSource(analysisId, ownerId, bytes) {
+  if (!store) throw invalid();
+  const sourceRef = randomUUID();
+  // Reserve a durable association before writing bytes. An interrupted
+  // stage is discoverable, and cannot be consumed until ready_at is recorded.
+  const inserted = await pool.query(
+    `INSERT INTO private_pdf_sources (analysis_id, owner_id, source_ref)
+     SELECT id, user_id, $3 FROM analyses WHERE id=$1 AND user_id=$2 AND status='pending'
+     RETURNING analysis_id`, [analysisId, ownerId, sourceRef]);
+  if (inserted.rowCount !== 1) throw invalid();
+  await store.put(bytes, { analysisId, ownerId }, sourceRef);
+  const ready = await pool.query(
+    `UPDATE private_pdf_sources SET ready_at=now()
+     WHERE analysis_id=$1 AND owner_id=$2 AND source_ref=$3 AND removed_at IS NULL
+     RETURNING analysis_id`, [analysisId, ownerId, sourceRef]);
+  if (ready.rowCount !== 1) throw invalid();
+  return { sourceRef };
+}
+
+// Never trust an owner ID from the queue. Require the authoritative
+// association plus a matching current analysis owner. Existing inline
+// jobs remain readable, but cannot impersonate a privately staged job.
+export async function resolvePrivatePdfSource(job) {
+  const data = job.data ?? {};
+  if (!store) {
+    if ('sourceRef' in data || job.name === 'analyze-reference') throw invalid();
+    return null;
+  }
+  const row = (await pool.query(
+    `SELECT s.analysis_id, s.owner_id, s.source_ref, s.ready_at, s.removed_at,
+            a.status, a.result_json IS NOT NULL AS has_result
+     FROM private_pdf_sources s LEFT JOIN analyses a
+       ON a.id=s.analysis_id AND a.user_id=s.owner_id
+     WHERE s.analysis_id=$1`, [data.analysisId])).rows[0];
+  if (!row && !('sourceRef' in data) && job.name !== 'analyze-reference') return null;
+  if (!row || job.name !== 'analyze-reference' || job.id !== data.analysisId || row.source_ref !== data.sourceRef ||
+      !row.ready_at || !row.status || 'base64Pdf' in data) throw invalid();
+  if (row.removed_at && !(row.status === 'done' && row.has_result)) throw invalid();
+  return { analysisId: row.analysis_id, ownerId: row.owner_id, sourceRef: row.source_ref };
+}
+export async function readPrivatePdfSource(source) {
+  if (!store) throw invalid();
+  return (await store.read(source.sourceRef, source)).toString('base64');
+}
+
+async function removeCommittedSource(source) {
+  // Re-check SQL terminal ownership; an error/uncertain enqueue is not
+  // evidence that the source can be removed. A done result is immutable
+  // for PDF replays (beginPdfProcessing refuses it).
+  const row = (await pool.query(
+    `SELECT s.removed_at FROM private_pdf_sources s JOIN analyses a
+      ON a.id=s.analysis_id AND a.user_id=s.owner_id
+     WHERE s.analysis_id=$1 AND s.owner_id=$2 AND s.source_ref=$3
+       AND a.status='done' AND a.result_json IS NOT NULL
+       AND a.completed_at IS NOT NULL AND a.error_message IS NULL`,
+    [source.analysisId, source.ownerId, source.sourceRef])).rows[0];
+  if (!row || row.removed_at) return false;
+  await store.remove(source.sourceRef, source);
+  await pool.query(
+    `UPDATE private_pdf_sources SET removed_at=now()
+      WHERE analysis_id=$1 AND owner_id=$2 AND source_ref=$3 AND removed_at IS NULL`,
+    [source.analysisId, source.ownerId, source.sourceRef]);
+  return true;
+}
+
+export async function cleanupCommittedPrivatePdfSource(source) {
+  if (!store || !source) return false;
+  return removeCommittedSource(source);
+}
+
+// A crash after saveResult but before deletion is recoverable even when
+// the queue hash has already disappeared. Rotate bounded SQL candidates;
+// a failed cleanup is retained for retry, never treated as proof of erasure.
+let cursor = null, sweeping = false;
+export async function sweepCommittedPrivatePdfSources() {
+  if (!store || sweeping) return;
+  sweeping = true;
+  try {
+    const { rows } = await pool.query(
+      `SELECT s.analysis_id AS "analysisId", s.owner_id AS "ownerId", s.source_ref AS "sourceRef"
+       FROM private_pdf_sources s JOIN analyses a ON a.id=s.analysis_id AND a.user_id=s.owner_id
+       WHERE s.removed_at IS NULL AND a.status='done' AND a.result_json IS NOT NULL
+         AND a.completed_at IS NOT NULL AND a.error_message IS NULL
+         AND ($1::uuid IS NULL OR s.analysis_id>$1::uuid)
+       ORDER BY s.analysis_id LIMIT 25`,[cursor]);
+    cursor = rows.length === 25 ? rows.at(-1).analysisId : null;
+    for (const row of rows) {
+      try { await removeCommittedSource(row); }
+      catch { console.error('Private PDF source cleanup will be retried.'); }
+    }
+  } finally { sweeping = false; }
+}

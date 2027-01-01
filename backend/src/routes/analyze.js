@@ -11,6 +11,7 @@ import { asyncHandler } from '../middleware/asyncHandler.js';
 import { normalizePolicyContext } from '../submissionPolicy.js';
 
 import { validateRiskThresholds } from '../localRiskProfile.js';
+import { privatePdfSourcesEnabled, stagePrivatePdfSource } from '../privatePdfQueueSource.js';
 
 // The PDF path uses memory storage. Bound both files and metadata so a
 // signed-in caller cannot bypass the file cap with arbitrary form fields.
@@ -82,10 +83,21 @@ async function analyzeHandler(req, res, next) {
     }
 
     const analysisId = await createAnalysisRow({ userId, fileName: req.file.originalname });
-    const base64Pdf = req.file.buffer.toString('base64');
+    let source;
+    try {
+      source = privatePdfSourcesEnabled
+        ? await stagePrivatePdfSource(analysisId, userId, req.file.buffer)
+        : { base64Pdf: req.file.buffer.toString('base64') };
+    } catch {
+      // No queue command was attempted. Do not fall back to inline bytes
+      // when reference mode is configured, and do not consume again.
+      const message = 'PDF source could not be staged. Check History before uploading again.';
+      await markEnqueueUnconfirmed(analysisId, message);
+      return res.status(503).json({ id: analysisId, error: message });
+    }
 
     try {
-      await submitPdfJob('analyze', { analysisId, base64Pdf, policyContext, riskThresholds }, {
+      await submitPdfJob(privatePdfSourcesEnabled ? 'analyze-reference' : 'analyze', { analysisId, ...source, policyContext, riskThresholds }, {
         jobId: analysisId,
         attempts: 3,
         backoff: { type: 'exponential', delay: 5000 },

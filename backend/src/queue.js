@@ -19,6 +19,8 @@ import { createPdfFailureSweep, reconcileTerminalPdfJob } from './pdfFailureReco
 import { createPdfSourceExpirySweep, PDF_QUEUE_RETENTION_OPTIONS, assertPdfSourceAvailable } from './pdfSourceExpiry.js';
 import { createPdfTombstoneCompactionSweep } from './pdfTombstoneCompaction.js';
 import { createRetentionReaders } from './pdfRetentionAudit.js';
+import { resolvePrivatePdfSource, readPrivatePdfSource, cleanupCommittedPrivatePdfSource,
+  sweepCommittedPrivatePdfSources } from './privatePdfQueueSource.js';
 
 const connection = new IORedis(config.redisUrl, { maxRetriesPerRequest: null });
 const producerConnection = new IORedis(config.redisUrl, {
@@ -33,6 +35,8 @@ const producerConnection = new IORedis(config.redisUrl, {
 // sweep; terminal metadata remains available to repair a missed SQL update.
 // Legacy producers may still carry BullMQ's older lazy-eviction options.
 // This is not a guaranteed wall-clock deletion deadline during outages.
+// Experimental reference jobs use a separate name and retain their source
+// on failure until the retry-safe reference expiry lifecycle is implemented.
 export const analysisQueue = new Queue('appraisal-analysis', {
   connection: producerConnection,
   defaultJobOptions: PDF_QUEUE_RETENTION_OPTIONS,
@@ -51,9 +55,14 @@ export const worker = new Worker(
     // A manually retried tombstone cannot reopen a report or parse a missing source.
     assertPdfSourceAvailable(job);
     const { analysisId, base64Pdf, policyContext, riskThresholds = {} } = job.data;
+    const source = await resolvePrivatePdfSource(job);
     try {
-      if (!await beginPdfProcessing(analysisId)) return;
-      const parsed = await extractLocalPdf(base64Pdf, riskThresholds);
+      if (!await beginPdfProcessing(analysisId)) {
+        if (source) await cleanupCommittedPrivatePdfSource(source).catch(() =>
+          console.error('Private PDF source cleanup will be retried.'));
+        return;
+      }
+      const parsed = await extractLocalPdf(source ? await readPrivatePdfSource(source) : base64Pdf, riskThresholds);
       const scoreDetail = parsed._scoreDetail;
       attachPolicyReview(parsed, policyContext, { ingestionPath: 'legacy-pdf' });
 
@@ -63,6 +72,8 @@ export const worker = new Worker(
         recommendation: scoreDetail.recommendation,
         biasRiskLevel: 'unknown',
       });
+      if (source) await cleanupCommittedPrivatePdfSource(source).catch(() =>
+        console.error('Private PDF source cleanup will be retried.'));
     } catch (err) {
       // BullMQ increments attemptsMade after the processor throws. Until the
       // final configured attempt, keep the report pollable as processing.
@@ -96,6 +107,7 @@ const compactTombstones = createPdfTombstoneCompactionSweep(producerConnection,
 let sweepTimer;
 function reconcileUnfinishedReports() {
   if (!isPdfQueueReady()) return;
+  void sweepCommittedPrivatePdfSources().catch(() => console.error('Private PDF source cleanup sweep unavailable.'));
   void sweep().catch(() => console.error('PDF failure sweep unavailable.'));
   // Independent of PostgreSQL availability and new queue traffic.
   // Compact only after the expiry pass; SQL reconciliation remains separate.

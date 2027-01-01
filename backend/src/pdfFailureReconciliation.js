@@ -3,8 +3,9 @@
 export const PDF_TERMINAL_FAILURE = 'PDF analysis could not be completed after processing interruptions. No hosted AI was used.';
 
 export async function reconcileTerminalPdfJob(queue, job, markFailed) {
-  if (!job || job.name !== 'analyze' || typeof job.id !== 'string' ||
+  if (!job || !['analyze','analyze-reference'].includes(job.name) || typeof job.id !== 'string' ||
       typeof job.data?.analysisId !== 'string') return false;
+  if (job.name === 'analyze-reference' && job.id !== job.data.analysisId) return false;
   if (await queue.getJobState(job.id) !== 'failed') return false;
   return markFailed(job.data.analysisId, PDF_TERMINAL_FAILURE);
 }

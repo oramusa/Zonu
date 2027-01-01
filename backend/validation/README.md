@@ -183,3 +183,25 @@ This is an intentionally disconnected development-only prototype, **not**
 an enabled API/worker or production storage configuration. The owner
 binding is a trusted fixture in this test, not a production authorization
 or SQL integration. File unlinking does not prove secure erasure.
+
+### Development API/worker reference integration
+
+Append `--private-source` (optionally `--active-crash`) to the existing
+`realPersistentRestartSmoke.mjs --disposable-local-services` command.
+The harness creates its own mode-0700 directory and applies
+`db/migrations/20270101_private_pdf_sources_dev.sql` only to the disposable
+database. It sets `LOCAL_PDF_SOURCE_DIR` only on the child's test runtime.
+Actual HTTP uploads then use a SQL-bound opaque reference instead of
+original PDF bytes, and the worker checks the SQL owner before reading.
+The fixture verifies no raw or base64 synthetic PDF bytes appear in the
+plain AOF; a durable Redis/PostgreSQL restart preserves pending work, and
+successful source cleanup follows the committed report.
+
+Do not apply the migration or set this environment variable in production:
+the implementation refuses production mode. All participating development
+API/worker processes must use the same private, durable directory and schema.
+Uncertain, failed, deleted-report and incomplete staging sources are
+retained for future lifecycle reconciliation, not silently deleted.
+Tests in `privatePdfQueueSource.test.js` exercise authoritative binding,
+legacy compatibility, ambiguous submission and committed-result recovery
+using a disposable PGlite database.

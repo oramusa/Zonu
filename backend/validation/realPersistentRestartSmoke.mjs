@@ -15,13 +15,15 @@ import { Queue } from 'bullmq';
 import jwt from 'jsonwebtoken';
 
 assert.ok(process.argv.includes('--disposable-local-services'));
-assert.ok(process.argv.slice(2).every(arg=>['--disposable-local-services','--active-crash'].includes(arg)));
+assert.ok(process.argv.slice(2).every(arg=>['--disposable-local-services','--active-crash','--private-source'].includes(arg)));
 const pgBin=process.env.APPRAISAL_TEST_PG_BIN;
 const pgShare=process.env.APPRAISAL_TEST_PG_SHARE;
 const redisBin=process.env.APPRAISAL_TEST_REDIS_SERVER;
 for(const path of [pgBin,pgShare,redisBin]) assert.ok(path&&isAbsolute(path),'Explicit absolute disposable service binary/share paths required.');
 const dir=await mkdtemp(join(tmpdir(),'appraisal-persistent-smoke-'));
 const pgData=join(dir,'pgdata'), redisData=join(dir,'redis');
+const privateMode=process.argv.includes('--private-source');
+const sourceDirectory=join(dir,'source-store');
 const secret=randomUUID()+randomUUID();
 const role='appraisal_restart';
 const children=new Set();
@@ -102,6 +104,7 @@ async function startApi(python=process.env.LOCAL_PDF_PYTHON||'python3'){
     PATH:process.env.PATH,HOME:dir,TMPDIR:dir,NODE_ENV:'test',DATABASE_URL,REDIS_URL,PORT:String(apiPort),
     JWT_SECRET:secret,FRONTEND_URL:api,QUEUE_CONCURRENCY:'2',LOCAL_PDF_PYTHON:python,
     PYTHONDONTWRITEBYTECODE:'1',
+    ...(privateMode?{LOCAL_PDF_SOURCE_DIR:sourceDirectory}:{}),
   }});
   await eventually(async()=>{
     assert.ok(running(apiProcess),'Disposable API exited.');
@@ -130,9 +133,17 @@ async function aofContains(needle){
 }
 try{
   await mkdir(redisData);
+  if(privateMode) await mkdir(sourceDirectory,{mode:0o700});
   execFileSync(join(pgBin,'initdb'),['-D',pgData,'-L',pgShare,'-U',role,'-A','trust','--no-locale'],{cwd:dir,env,stdio:'ignore',timeout:45000});
   await startServices(true);
   await db.query(await readFile(new URL('../db/schema.sql',import.meta.url),'utf8'));
+  if(privateMode) await db.query(await readFile(new URL('../db/migrations/20270101_private_pdf_sources_dev.sql',import.meta.url),'utf8'));
+  const sourceRow=async id=>(await db.query('SELECT * FROM private_pdf_sources WHERE analysis_id=$1',[id])).rows[0];
+  const assertCleaned=async id=>{
+    if(!privateMode)return;
+    const row=await eventually(()=>sourceRow(id),r=>Boolean(r?.removed_at));
+    assert.equal((await readdir(sourceDirectory)).includes(row.source_ref+'.source'),false);
+  };
   const owner=(await db.query("INSERT INTO users(email,password_hash) VALUES('restart-owner@example.test','unused') RETURNING *")).rows[0];
   const other=(await db.query("INSERT INTO users(email,password_hash) VALUES('restart-other@example.test','unused') RETURNING *")).rows[0];
   const account=(await db.query('INSERT INTO accounts(owner_id,monthly_uploads_included) VALUES($1,6) RETURNING id',[owner.id])).rows[0];
@@ -149,13 +160,25 @@ try{
   const saved=await eventually(()=>get(owner,completed),r=>r.status==='done',60000);
   assert.equal(saved.result_json.extractionAudit.providerCalls,0);
   await eventually(()=>queue.getJobState(completed),v=>v==='unknown');
+  await assertCleaned(completed);
   await queue.pause();
   const pending=await upload(owner,'waiting-before-restart.pdf');
   await eventually(()=>queue.getJobState(pending),v=>v==='waiting');
   assert.equal((await get(owner,pending)).status,'pending');
   const charged=await allowance();
   assert.equal(Number(charged.monthly_uploads_used),2);
-  assert.equal(await aofContains(source),true);
+  assert.equal(await aofContains(source),!privateMode);
+  if(privateMode) {
+    const row=await sourceRow(pending);
+    assert.equal(row.owner_id,owner.id);
+    assert.ok(row.ready_at && !row.removed_at);
+    const job=await queue.getJob(pending);
+    assert.equal(job.name,'analyze-reference');
+    assert.equal(job.data.sourceRef,row.source_ref);
+    assert.equal(Object.hasOwn(job.data,'base64Pdf'),false);
+    assert.equal(await aofContains(Buffer.from(row.source_ref)),true);
+    assert.equal(await aofContains(pdf),false);
+  }
   // Stop application to isolate storage recovery, then stop test databases
   // abruptly (Redis SIGKILL, PostgreSQL immediate shutdown/SIGQUIT).
   await stop(apiProcess,'SIGTERM',true);
@@ -178,6 +201,7 @@ try{
   assert.deepEqual(await allowance(),charged);
   assert.equal((await fetch(api+'/api/analyze/'+pending,{headers:headers(other)})).status,403);
   await eventually(()=>queue.getJobState(pending),v=>v==='unknown');
+  await assertCleaned(pending);
   console.log('PASS: durable Redis AOF and PostgreSQL WAL recovered an acknowledged pending upload and completed SQL result after abrupt storage restart in '+Math.round((performance.now()-start)/1000)+' seconds; no duplicate allowance, zero hosted AI, owner isolation.');
   if(process.argv.includes('--active-crash')){
     // Interrupt a real Python process after it has read the synthetic PDF
@@ -209,18 +233,27 @@ try{
     assert.deepEqual((await get(owner,completed)).result_json,saved.result_json);
     assert.equal((await fetch(api+'/api/analyze/'+interrupted,{headers:headers(other)})).status,403);
     assert.equal((await readdir(dir)).filter(name=>name.startsWith('local-appraisal-')).length,0);
+    await assertCleaned(interrupted);
     console.log('PASS: active parser, worker, Redis and PostgreSQL interruption recovered the same report in '+Math.round((performance.now()-activeStart)/1000)+' seconds with no second allowance, zero hosted AI, owner isolation and no parser source file.');
   }
-  // Logical deletion does not erase AOF history. Demonstrate on synthetic
-  // data only; rewrite the disposable test AOF, not live storage.
-  assert.equal(await aofContains(source),true);
-  console.log('OBSERVED: exact synthetic PDF remained in append-only history after successful job hashes were logically removed.');
-  await redis.bgrewriteaof();
-  await eventually(async()=>{const info=await redis.info('persistence');return /aof_rewrite_in_progress:0/.test(info)&&/aof_last_bgrewrite_status:ok/.test(info);},Boolean,30000);
-  await eventually(()=>aofContains(source),v=>v===false,30000);
-  assert.deepEqual((await get(owner,completed)).result_json,saved.result_json);
-  assert.equal((await get(owner,pending)).status,'done');
-  console.log('PASS: disposable AOF rewrite removed exact synthetic source from current plain AOF files; saved SQL reports remained intact. This is not secure erasure or backup verification.');
+  if(privateMode) {
+    assert.equal(await aofContains(source),false);
+    assert.equal(await aofContains(pdf),false);
+    assert.deepEqual(await readdir(sourceDirectory),[]);
+    assert.deepEqual((await get(owner,completed)).result_json,saved.result_json);
+    console.log('PASS: real API/worker reference mode kept exact synthetic PDF bytes out of plain AOF throughout restart and completed source cleanup; SQL result and allowance preserved.');
+  } else {
+    // Logical deletion does not erase AOF history. Demonstrate on synthetic
+    // data only; rewrite the disposable test AOF, not live storage.
+    assert.equal(await aofContains(source),true);
+    console.log('OBSERVED: exact synthetic PDF remained in append-only history after successful job hashes were logically removed.');
+    await redis.bgrewriteaof();
+    await eventually(async()=>{const info=await redis.info('persistence');return /aof_rewrite_in_progress:0/.test(info)&&/aof_last_bgrewrite_status:ok/.test(info);},Boolean,30000);
+    await eventually(()=>aofContains(source),v=>v===false,30000);
+    assert.deepEqual((await get(owner,completed)).result_json,saved.result_json);
+    assert.equal((await get(owner,pending)).status,'done');
+    console.log('PASS: disposable AOF rewrite removed exact synthetic source from current plain AOF files; saved SQL reports remained intact. This is not secure erasure or backup verification.');
+  }
 }finally{
   await stop(apiProcess,'SIGTERM',true).catch(()=>{});
   await closeClients().catch(()=>{});

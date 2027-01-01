@@ -468,3 +468,54 @@ No production setting, source data, policy, billing or paid AI changed.
 All 388 backend, 162 Python and 16 frontend tests passed (566 total),
 including seven new private source-store tests; frontend lint and build
 passed. The isolated real Redis source-reference smoke also passed.
+
+## Development checkpoint — 2027-01-01 (reference API integration)
+
+The single-PDF HTTP upload path and local worker now support explicit
+development/test-only reference mode. The separate experimental SQL ledger
+must be installed in a disposable development database and a private
+canonical directory configured. Startup fails if the ledger is missing
+or the source store is rejected. The default inline path is unchanged;
+production mode refuses the experimental configuration.
+
+The producer reserves an opaque token and authoritative owner association
+in SQL before writing the source, marks the source ready only after
+durable publication, and enqueues a distinct reference job name with no
+raw PDF payload. It does not fall back to inline bytes when staging fails.
+The worker verifies job/analysis identity, current SQL ownership, matching
+reference and readiness before reading; a legacy inline job cannot
+impersonate a reference job. SQL-backed source associations are separate
+from user-visible History records. Successful processing commits the
+result before unlinking the source. A bounded periodic SQL sweep repairs
+missed post-commit cleanup even if the queue hash disappears, and a
+completed replay does not reprocess the report.
+
+The real isolated HTTP/API/BullMQ/PostgreSQL/Redis test with durable WAL
+and plain AOF passed: waiting work recovered in about 2 seconds and an
+interrupted active parser recovered in about 63 seconds after abrupt
+storage and worker restart. Existing saved results and ownership stayed
+intact, no additional allowance was consumed, and the exact synthetic
+PDF raw/base64 bytes were absent from plain AOF while the reference was
+present. All successfully completed sources were removed from the
+disposable private directory. No hosted AI was called.
+
+The SQL ledger test also confirms wrong owners/references and inline
+substitution are refused, an uncertain acknowledgement retains its
+source, successful SQL state permits idempotent cleanup even after a
+simulated crash, and incomplete staging/deleted-report evidence remains
+available. These are tests of synthetic sources, not managed staging
+or identifiable appraisal data.
+
+**Still open:** failed reference jobs are deliberately named separately
+so the legacy inline-source expiry sweep cannot discard their pointer.
+A dedicated retry-safe failure expiry claim and durable cleanup ledger
+are required; uncertain submissions, orphaned stage files, History
+deletion and disk-capacity limits also require lifecycle integration.
+Do not enable this mode outside isolated development or claim the
+24-hour failed-source threshold is enforced for references until verified.
+Other upload paths and historic AOF/backups remain separate release
+gates. No production schema, deployment, billing or paid AI changed.
+
+All 391 backend, 162 Python and 16 frontend tests passed (569 total);
+frontend lint and build passed. The original inline durable restart
+fixture also passed, preserving its documented AOF retention boundary.
