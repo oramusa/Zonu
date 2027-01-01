@@ -297,3 +297,21 @@ test('multiple first-page records visibly abstain from cross-page checks', async
     }
   }finally{await server.close();}
 });
+
+test('source coverage presents critical missing fields separately from supplemental source counts',async()=>{
+  const server=await createServer({server:{middlewareMode:true,hmr:false},appType:'custom',optimizeDeps:{noDiscovery:true,include:[]}});
+  try{
+    const {default:Panel}=await server.ssrLoadModule('/src/LocalPdfReviewPanel.jsx');
+    const render=coverage=>renderToStaticMarkup(React.createElement(Panel,{printMode:true,result:{extractionAudit:{method:'local-pdfplumber',sourceCoverage:coverage}}}));
+    const data={version:'local-pdf-source-coverage-v1',core:{supported:20,total:21,notVerified:1,groups:[{section:'comparable',number:3,fields:[{field:'salePrice',status:'not_verified'}]}]},
+      otherFirstPageFields:{supported:55,total:60,notVerified:5,fields:[{field:'heatingFuel',status:'not_verified'}]},eligibility:{outcome:'unusable'}};
+    const html=render(data);
+    assert.match(html,/20 \/ 21<\/strong> core fields source-supported · 1 not verified/);
+    assert.match(html,/55 \/ 60<\/strong> additional first-page fields source-supported · 5 not verified/);
+    assert.match(html,/Comp #3:<\/strong> Sale price/);
+    assert.match(html,/Core review eligibility not established/);
+    assert.match(html,/not the entire PDF or appraisal compliance/);
+    assert.doesNotMatch(html,/credit charged|% complete/i);
+    assert.match(render(null),/Field-level extraction coverage unavailable/);
+  }finally{await server.close();}
+});

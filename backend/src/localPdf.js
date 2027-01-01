@@ -3,6 +3,7 @@ import { promisify } from 'node:util';
 import { fileURLToPath } from 'node:url';
 import { evaluateLocalComparableFields } from './localPdfRisk.js';
 import { evaluateLocalConsistency } from './localConsistencyRisk.js';
+import { summarizeLocalPdfSourceCoverage } from './uploadResultUsability.js';
 const run = promisify(execFile);
 const cli = fileURLToPath(new URL('../local_pdf/cli.py', import.meta.url));
 export async function extractLocalPdf(base64Pdf, thresholds = {}) {
@@ -78,5 +79,6 @@ export async function extractLocalPdf(base64Pdf, thresholds = {}) {
   result.flags = result._scoreDetail.flags;
   // Keep subject consistency findings separate from comparable scoring flags.
   result.extractionAudit.consistencyReview = evaluateLocalConsistency(raw);
+  result.extractionAudit.sourceCoverage = summarizeLocalPdfSourceCoverage(result);
   return result;
 }

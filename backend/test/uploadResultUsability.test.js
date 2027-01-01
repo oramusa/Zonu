@@ -7,7 +7,7 @@ import {fileURLToPath} from 'node:url';
 import {execFileSync} from 'node:child_process';
 import {extractLocalPdf} from '../src/localPdf.js';
 import {mapUadToInternalSchema,parseUadXml} from '../src/uadMapping.js';
-import {classifyUploadResult} from '../src/uploadResultUsability.js';
+import {classifyUploadResult,summarizeLocalPdfSourceCoverage} from '../src/uploadResultUsability.js';
 
 const dir=mkdtempSync(join(tmpdir(),'upload-usability-'));
 const pdfs={};
@@ -95,4 +95,36 @@ test('unknown format, incomplete UAD result, absent identity or mismatched trans
   ]){
     const p=sample('SF1');mutate(p);assert.equal(classify(p,'uad36-zip').outcome,'unusable');
   }
+});
+
+test('coverage measures specific critical and additional fields without changing eligibility',()=>{
+  const p=structuredClone(pdfs.valid);
+  const initial=p.extractionAudit.sourceCoverage;
+  assert.equal(initial.eligibility.outcome,'usable');
+  assert.equal(initial.core.supported,initial.core.total);
+  assert.ok(initial.core.total>=21);
+  assert.equal(initial.core.notVerified,0);
+  assert.ok(initial.otherFirstPageFields.total>0);
+  // A missing optional field does not gate an otherwise source-grounded review.
+  const first=p.extractionAudit.evidence.firstPageEvidence[0];
+  const extra=Object.keys(first).find(k=>!['propertyAddress','city','state','zipCode','grossLivingArea'].includes(k)&&first[k].status==='extracted'&&first[k].bbox);
+  assert.ok(extra);
+  first[extra].status='missing';
+  first[extra].value=null;
+  let coverage=summarizeLocalPdfSourceCoverage(p);
+  assert.equal(coverage.eligibility.outcome,'usable');
+  assert.equal(coverage.otherFirstPageFields.supported,initial.otherFirstPageFields.supported-1);
+  // One missing critical amount blocks a charge even if almost all measured fields are supported.
+  p.extractionAudit.evidence.comparables[0].fields.salePrice.status='missing';
+  coverage=summarizeLocalPdfSourceCoverage(p);
+  assert.equal(coverage.core.notVerified,1);
+  assert.equal(coverage.eligibility.outcome,'unusable');
+  assert.deepEqual(coverage.core.groups[1].fields.find(f=>f.field==='salePrice'),{field:'salePrice',status:'not_verified'});
+  // A report-level issue matters even with 100% of measured core evidence.
+  const unknown=structuredClone(pdfs.valid);
+  unknown.extractionAudit.evidence.issues.push({code:'new_unknown_parser_warning'});
+  coverage=summarizeLocalPdfSourceCoverage(unknown);
+  assert.equal(coverage.core.notVerified,0);
+  assert.equal(coverage.eligibility.outcome,'unusable');
+  assert.equal(pdfs.scan.extractionAudit.sourceCoverage,null);
 });

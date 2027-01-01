@@ -4,6 +4,7 @@
 // Missing/ambiguous extraction and unknown formats default to no charge.
 const VERSION='upload-usability-v1';
 const MIN_COMPARABLES=3; // product coverage floor, not three closed sales
+const identityFields=['propertyAddress','city','state','zipCode'];
 const decision=(usable,reason)=>({outcome:usable?'usable':'unusable',reason,version:VERSION});
 const no=reason=>decision(false,reason);
 const yes=()=>decision(true,'core_review_available');
@@ -12,6 +13,7 @@ const number=v=>v!==null&&v!==undefined&&v!==''&&/^\d+(?:\.\d+)?$/.test(String(v
 const positive=v=>number(v)&&Number(v)>0;
 const money=v=>v!==null&&v!==undefined&&/^-?\d{1,14}(?:\.\d{1,2})?$/.test(String(v));
 const positiveMoney=v=>money(v)&&Number(v)>0;
+const comparableFields=[['salePrice',positiveMoney],['netAdjustment',money],['adjustedValue',positiveMoney],['grossLivingArea',positive]];
 const physical=e=>e?.status==='extracted'&&e.value!=null&&Number.isInteger(e.page)&&e.page>0&&
   Array.isArray(e.bbox)&&e.bbox.length===4&&e.bbox.every(Number.isFinite)&&
   e.bbox[0]>=0&&e.bbox[1]>=0&&e.bbox[2]>e.bbox[0]&&e.bbox[3]>e.bbox[1];
@@ -34,7 +36,7 @@ function pdf(result){
       !Array.isArray(raw.ignoredPages)||raw.ignoredPages.length)return no('incomplete_source_coverage');
   if(!Array.isArray(raw.firstPageEvidence)||raw.firstPageEvidence.length!==1)return no('unverified_subject_identity');
   const first=raw.firstPageEvidence[0];
-  const identity=['propertyAddress','city','state','zipCode'].map(k=>first?.[k]);
+  const identity=identityFields.map(k=>first?.[k]);
   if(!identity.every(e=>physical(e)&&nonempty(e.value)&&e.page===identity[0].page))return no('unverified_subject_identity');
   if(!consensus(raw.subjectGla,result.siteAndImprovements?.grossLivingArea,positive)||
       !consensus(raw.appraisedValue,result.salesComparison?.appraisedValue,positiveMoney))return no('incomplete_subject_or_value');
@@ -48,7 +50,7 @@ function pdf(result){
     if(e?.number!==n||matches.length!==1||!same(e.numberEvidence,n))return no('unverified_comparable_identity');
     const c=matches[0];
     if(c.page!==e.numberEvidence.page)return no('unverified_comparable_identity');
-    for(const [field,validate] of [['salePrice',positiveMoney],['netAdjustment',money],['adjustedValue',positiveMoney],['grossLivingArea',positive]]){
+    for(const [field,validate] of comparableFields){
       const source=e.fields?.[field];
       if(!validate(c[field])||!same(source,c[field])||source.page!==c.page)return no('incomplete_comparable_coverage');
     }
@@ -96,4 +98,46 @@ export function classifyUploadResult(result,ingestionPath){
   if(ingestionPath==='legacy-pdf')return pdf(result);
   if(['uad36-zip','bulk-uad36-zip'].includes(ingestionPath))return uad(result);
   return no('unsupported_ingestion');
+}
+
+
+/**
+ * Source coverage is scoped to named fields, never a percentage of the PDF.
+ * Do not derive charging from these counts. The classifier independently
+ * considers report-level issues, uniqueness and complete core evidence.
+ */
+export function summarizeLocalPdfSourceCoverage(result){
+  const audit=result?.extractionAudit,raw=audit?.evidence;
+  if(audit?.method!=='local-pdfplumber'||audit.providerCalls!==0||raw?.providerCalls!==0||
+      !['extracted_for_review','review_required'].includes(raw.status)||raw.status!==audit.status)return null;
+  const first=Array.isArray(raw.firstPageEvidence)&&raw.firstPageEvidence.length===1?raw.firstPageEvidence[0]:null;
+  const identities=identityFields.map(k=>first?.[k]);
+  const slot=(field,verified)=>({field,status:verified?'source_supported':'not_verified'});
+  const subject=identityFields.map((k,i)=>slot(k,physical(identities[i])&&nonempty(identities[i].value)&&identities[i].page===identities[0]?.page));
+  subject.push(slot('grossLivingArea',consensus(raw.subjectGla,result.siteAndImprovements?.grossLivingArea,positive)));
+  subject.push(slot('appraisedValue',consensus(raw.appraisedValue,result.salesComparison?.appraisedValue,positiveMoney)));
+  const sources=Array.isArray(raw.comparables)?raw.comparables:[];
+  const comps=Array.isArray(result.salesComparison?.comps)?result.salesComparison.comps:[];
+  const count=Math.max(MIN_COMPARABLES,sources.length,comps.length);
+  const groups=[{section:'subject',fields:subject}];
+  for(let n=1;n<=count;n++){
+    const e=sources.filter(x=>x?.number===n), c=comps.filter(x=>x?.compNumber===n);
+    const identified=e.length===1&&c.length===1&&same(e[0].numberEvidence,n)&&e[0].numberEvidence.page===c[0].page;
+    const fields=[slot('comparableIdentity',identified)];
+    for(const [field,validate] of comparableFields){
+      const source=e[0]?.fields?.[field],value=c[0]?.[field];
+      fields.push(slot(field,identified&&validate(value)&&same(source,value)&&source.page===c[0].page));
+    }
+    groups.push({section:'comparable',number:n,fields});
+  }
+  const all=groups.flatMap(g=>g.fields);
+  const supported=all.filter(f=>f.status==='source_supported').length;
+  // These are only the additional fields returned by this parser, not all
+  // applicable form fields. A missing/blank or ambiguous value is not a zero.
+  const additional=first?Object.entries(first).filter(([k])=>!identityFields.includes(k)&&k!=='grossLivingArea')
+    .map(([field,e])=>slot(field,physical(e)&&e.page===identities[0]?.page)):null;
+  const additionalSupported=additional?.filter(f=>f.status==='source_supported').length;
+  return {version:'local-pdf-source-coverage-v1',core:{supported,total:all.length,notVerified:all.length-supported,groups},
+    otherFirstPageFields:additional?{supported:additionalSupported,total:additional.length,notVerified:additional.length-additionalSupported,fields:additional}:null,
+    eligibility:pdf(result)};
 }

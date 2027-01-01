@@ -108,6 +108,34 @@ function ExtractionWarning({issue}) {
   </li>;
 }
 
+const coverageLabel = field => ({
+  propertyAddress:"Property address",zipCode:"ZIP code",grossLivingArea:"Gross living area",
+  appraisedValue:"Appraised value",comparableIdentity:"Comparable identity",
+  salePrice:"Sale price",netAdjustment:"Net adjustment",adjustedValue:"Adjusted sale price"
+}[field] || String(field).replace(/([a-z])([A-Z])/g,"$1 $2"));
+
+function SourceCoverage({coverage,printMode}) {
+  const core=coverage?.core,other=coverage?.otherFirstPageFields;
+  const valid=c=>Number.isInteger(c?.supported)&&Number.isInteger(c?.total)&&c.supported>=0&&c.total>=c.supported&&c.notVerified===c.total-c.supported;
+  if(coverage?.version!=="local-pdf-source-coverage-v1"||!valid(core)||!Array.isArray(core.groups))return <p style={{fontSize:12,color:"#526176"}}>Field-level extraction coverage unavailable for this report.</p>;
+  const complete=coverage.eligibility?.outcome==="usable";
+  return <section aria-label="Extraction coverage" style={{border:"1px solid #D8DEE7",borderRadius:8,padding:10,marginTop:12}}>
+    <h4 style={{margin:"0 0 6px"}}>Extraction coverage</h4>
+    <div data-core-source-coverage><strong>{core.supported} / {core.total}</strong> core fields source-supported · {core.notVerified} not verified</div>
+    {valid(other)&&<div data-other-source-coverage><strong>{other.supported} / {other.total}</strong> additional first-page fields source-supported · {other.notVerified} not verified</div>}
+    <p style={{fontSize:12,color:complete?"#475569":"#92400e",margin:"6px 0"}}>{complete?"Core review available":"Core review eligibility not established"}. Counts cover named fields only, not the entire PDF or appraisal compliance. Missing fields may be blank or inapplicable.</p>
+    <details open={printMode||undefined}>
+      <summary style={{cursor:"pointer",fontWeight:600}}>Fields not verified</summary>
+      {core.groups.map((group,i)=>{
+        const fields=Array.isArray(group.fields)?group.fields.filter(f=>f.status!=="source_supported"):[];
+        return fields.length?<div key={i} style={{fontSize:12,marginTop:4}}><strong>{group.section==="subject"?"Subject": "Comp #"+group.number}:</strong> {fields.map(f=>coverageLabel(f.field)).join(", ")}</div>:null;
+      })}
+      {valid(other)&&Array.isArray(other.fields)&&other.notVerified>0?<div style={{fontSize:12,marginTop:4}}><strong>Additional first-page fields:</strong> {other.fields.filter(f=>f.status!=="source_supported").map(f=>coverageLabel(f.field)).join(", ")}</div>:null}
+      {core.notVerified===0&&(!valid(other)||other.notVerified===0)&&<p style={{fontSize:12}}>No unverified fields in these measured groups. Other report areas may remain unassessed.</p>}
+    </details>
+  </section>;
+}
+
 export default function LocalPdfReviewPanel({ result, printMode = false }) {
   if (!isLocalPdf(result)) return null;
   const audit = result.extractionAudit || result.analysisAudit?.extraction || {};
@@ -143,6 +171,7 @@ export default function LocalPdfReviewPanel({ result, printMode = false }) {
       <div>Comparables extracted: {comps?.length ?? "Unavailable"}</div>
       <div>Adjustment cells captured: {cells ?? "Unavailable"}</div>
       <div>Extraction warnings: {issues?.length ?? "Unavailable"}</div>
+      <SourceCoverage coverage={audit.sourceCoverage} printMode={printMode} />
       {issues?.length > 0 ? <ul>{issues.map((issue, i) => <ExtractionWarning key={i} issue={issue} />)}</ul> : null}
       <details open={printMode || undefined} style={{ marginTop: 12 }}>
         <summary style={{ cursor: "pointer", fontWeight: 600 }}>Internal consistency review — {findings?.length ?? "Unavailable"} findings</summary>

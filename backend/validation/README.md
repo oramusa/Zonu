@@ -452,3 +452,14 @@ OCR-needed page, incomplete grid, and contradictory source. The result
 classifier remains disconnected from live charging; do not activate it
 without route and worker integration, complete validation and user-facing
 notices.
+
+The local PDF result also exposes a versioned source-coverage summary:
+six subject identity/value fields and five slots for each expected/observed
+comparable (minimum three), with unavailable fields named separately. Additional
+first-page fields are counted only among parser-returned evidence records;
+missing, ambiguous and ungrounded values are not counted as source-supported.
+These counts are not the percentage of a PDF read, nor do they establish
+appraisal compliance or dictate a charge. Report-level extraction warnings can
+block eligibility even when all measured core fields are source-supported.
+The review panel shows these scoped counts and missing field names in English
+on screen and in print; no actual billing status is inferred.
