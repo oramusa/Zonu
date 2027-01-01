@@ -271,3 +271,36 @@ independent holdouts remain necessary for the acceptance gate.
 
 Regression verification: 134 Python, 328 backend Node, and 10 frontend
 tests passed (472 total); frontend lint and production build passed.
+
+### ACI first-page improvement fields — 2027-01-01
+
+Expanded the development benchmark of the same CCAP demonstration PDF
+(hash above) with 30 separately annotated first-page field/value/source
+expectations. Before extraction, identified the precise PDF words for
+physical page 3, including numeric improvements, interior/exterior
+materials, garage, driveway, carport, heating and amenity fields.
+
+Baseline on the preceding revision: 6/30 exact values and source
+locations; 24 missing improvement material/capacity fields. The ACI
+form prints GENERAL DESCRIPTION in uppercase, shifts the right-column
+header left, and capitalizes WoodStove differently. The parser now
+recognizes the header case-insensitively, derives the right-column
+boundary from a unique printed INTERIOR header within the expected
+row and horizontal region, and locates capacity labels relative to
+their associated parking row. It preserves a printed zero as zero.
+
+After changes: 30/30 exact values, pages, bounding boxes, and combined
+checks; zero unflagged critical errors; zero hosted AI calls. The
+previously annotated REALVALS sample still reports garage capacity
+two and carport capacity zero on physical page 3. A generated fixture
+covers the uppercase header, shifted column, mixed-case woodstove,
+and numeric parking values without using source property data.
+
+Regression verification: 135 Python, 328 backend Node, 10 frontend
+tests passed (473 total); frontend lint/build passed.
+
+This is additional coverage of the same ACI development report, not
+a second independent ACI report or holdout. No original sample,
+manifest, identifiers, or extracted property data is committed. The
+independent gate remains blocked pending further authorized vendor
+originals; checkbox groups remain separately subject to validation.

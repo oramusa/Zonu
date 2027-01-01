@@ -1524,6 +1524,45 @@ class ParserTests(unittest.TestCase):
                         self.assertIsNone(field["bbox"],key)
 
 
+    def test_aci_uppercase_improvements_and_shifted_interior(self):
+        import pdfplumber
+        from parser import first_page_improvement_materials
+        c = Canvas(str(self.pdf), pagesize=(612,1008), invariant=1)
+        c.setFont("Helvetica", 7)
+        for x,y,label in (
+            (60,700,"GENERAL DESCRIPTION"), (463,700,"INTERIOR"),
+            (313,688,"Foundation Walls"), (381,688,"Brick/Good"),
+            (463,688,"Floors"), (513,688,"Tile/Good"),
+            (313,676,"Exterior Walls"), (381,676,"Wood/Good"),
+            (463,676,"Walls"), (513,676,"Plaster/Good"),
+            (474,619,"Driveway"), (510,619,"# of Cars"), (550,619,"4"),
+            (463,607,"Driveway Surface"), (520,607,"Gravel"),
+            (400,607,"WoodStove(s) #"), (453,607,"0"),
+            (474,596,"Garage"), (510,596,"# of Cars"), (550,596,"3"),
+            (474,584,"Carport"), (510,584,"# of Cars"), (550,584,"0"),
+        ):
+            c.drawString(x,y,label)
+        c.save()
+        with pdfplumber.open(self.pdf) as pdf:
+            fields = first_page_improvement_materials(pdf.pages[0], 3)
+        expected = {
+            "foundationWalls": ("Brick/Good",381),
+            "floors": ("Tile/Good",513),
+            "exteriorWalls": ("Wood/Good",381),
+            "interiorWalls": ("Plaster/Good",513),
+            "drivewayCapacity": ("4",550),
+            "drivewaySurface": ("Gravel",520),
+            "woodstoveCount": ("0",453),
+            "garageCapacity": ("3",550),
+            "carportCapacity": ("0",550),
+        }
+        for key,(value,left) in expected.items():
+            with self.subTest(field=key):
+                self.assertEqual(fields[key]["value"],value)
+                self.assertEqual(fields[key]["page"],3)
+                self.assertEqual(fields[key]["status"],"extracted")
+                self.assertAlmostEqual(fields[key]["bbox"][0],left,places=1)
+
     def test_compact_parking_capacity_rows(self):
         import pdfplumber
         from parser import first_page_improvement_materials

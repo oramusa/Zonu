@@ -1620,10 +1620,15 @@ def extract_independent_checkboxes(
 
 
 def first_page_improvement_materials(page, page_no):
-    anchors = page.search("General Description", regex=False) or []
+    anchors = page.search("General Description", regex=False, case=False) or []
     if len(anchors)!=1:
         return {}
     top = anchors[0]["top"]
+    # ACI uses the same improvement rows with a slightly shifted right
+    # column. Resolve its boundary from the printed header when available.
+    interiors = [m for m in page.search("INTERIOR", regex=False, case=False) or []
+                 if abs(m["top"] - top) <= 2 and 455 <= m["x0"] <= 475]
+    interior_left = interiors[0]["x0"] if len(interiors) == 1 else 465
     result = {}
     specs = (
         ("stories","# of Stories",0,170,20,28,None,"number"),
@@ -1653,7 +1658,11 @@ def first_page_improvement_materials(page, page_no):
         ("patioDeckDescription","Patio/Deck",310,393,114,128,None,"text"),
     )
     for key,label,xmin,xmax,lo,hi,end,kind in specs:
-        rows = [m for m in page.search(label,regex=False) or []
+        if xmin == 465:
+            xmin = interior_left - 0.1
+        if xmax == 465:
+            xmax = interior_left
+        rows = [m for m in page.search(label,regex=False,case=False) or []
                 if xmin<=m["x0"]<xmax and top+lo<=m["top"]<=top+hi]
         capacity_anchors = {
             "drivewayCapacity": ("Driveway", 78, 90),
@@ -1670,7 +1679,7 @@ def first_page_improvement_materials(page, page_no):
                 m for m in page.search(
                     anchor_label, regex=False
                 ) or []
-                if 475 <= m["x0"] <= 515
+                if interior_left + 5 <= m["x0"] <= 515
                 and top + anchor_lo <= m["top"]
                 <= top + anchor_hi
             ]
@@ -1684,7 +1693,7 @@ def first_page_improvement_materials(page, page_no):
                 m for m in page.search(
                     "# of Cars", regex=False
                 ) or []
-                if xmin <= m["x0"] < xmax
+                if interior_left + 35 <= m["x0"] < xmax
                 and m["x0"] >= parking_row["x1"]
                 and abs(
                     m["top"] - parking_row["top"]
