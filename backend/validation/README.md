@@ -79,7 +79,9 @@ refuses a non-empty test database or Redis logical DB, uses fixed loopback
 ports and test-only credentials, ignores production connection settings, and
 starts the real API/worker with a clean environment. It checks synthetic
 concurrent uploads, ownership, completed-job payload removal, failed retries,
-and parser temporary-file cleanup. No hosted AI calls are expected. The script
+parser temporary-file cleanup, a real ten-second Redis acknowledgement stall
+with recovery, and single/bulk UAD XML persistence and isolation. No hosted AI
+calls are expected. The script
 leaves synthetic records only in the disposable containers for inspection;
 stop them after the run. A passing result is not a production failover,
 load-capacity, retention-after-crash, or vendor-accuracy certification.

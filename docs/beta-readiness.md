@@ -125,8 +125,8 @@ The regression harness verifies the known-disconnected HTTP path, unmodified
 account state, bounded acknowledgement and late completion/rejection. A new
 opt-in [real-service smoke](../backend/validation/README.md) is provided for
 fresh loopback PostgreSQL and Redis instances. Those service binaries and Docker
-were unavailable in the cloud execution environment; the real-service run is
-not verified yet. Actual failover, worker process death, expired failed-job
+were initially unavailable in the cloud execution environment; see the later
+real-service checkpoint below. Actual failover, worker process death, expired failed-job
 retention and production-like concurrency remain separate release gates.
 
 Local checkpoint: 368 Node backend, 159 Python parser, and 15 frontend tests
@@ -134,3 +134,28 @@ passed (542 total); frontend lint/build passed. The 42-report small-fixture
 throughput rerun and two warm-ups completed with zero hosted AI calls using
 mocked queue transport. The real-service smoke's opt-in guard was verified;
 the isolated PostgreSQL connection was refused because no service was running.
+
+## Development checkpoint — 2027-01-01 (real isolated infrastructure smoke)
+
+Verified the opt-in smoke using actual PostgreSQL 17.12, Redis 8.0.2 and the
+repository's BullMQ/Express code in an isolated cloud workspace. The server
+and worker used exclusively synthetic PDF and repository public UAD demo
+fixtures. Two concurrent PDF uploads completed and cross-account reads were
+denied; successful-job Redis payloads were removed, a malformed PDF failed
+after three attempts, and parser temporary files were removed.
+
+The final run used a real ten-second Redis `CLIENT PAUSE ALL`. The API
+returned HTTP 503 after **5,024 ms**, the pending acknowledgement was persisted
+as an unscored error, and after Redis resumed both the earlier report and a
+new upload completed. The earlier error was cleared. A single UAD and four
+nested UAD packages completed with deterministic XML extraction; another
+account could not access any of them, and temporary upload files were removed.
+No hosted AI calls or production services were used.
+
+This is actual local service integration, not production staging or a
+durability/failover benchmark: Redis persistence was disabled and PostgreSQL
+fsync was disabled for disposable test data. The test services were stopped
+after the run. Worker/host termination and stalled-job recovery, persistent
+Redis/database failover, age-based failed-job/source retention, deployment
+capacity on production-equivalent hardware and independent ACI/TOTAL accuracy
+remain open. No main merge or production deployment was performed.
