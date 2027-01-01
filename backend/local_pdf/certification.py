@@ -158,22 +158,22 @@ def extract_section_fields(page, words, heading, boundary, labels, page_no):
 
 INSPECTION_OPTIONS = {
     "subject": (
-        ("Did not inspect subject property", False),
-        ("Did inspect exterior of subject property from street", True),
-        ("Did inspect interior and exterior of subject property", True),
+        ("Did not inspect subject property", "No inspection", False),
+        ("Did inspect exterior of subject property from street", "Exterior from street", True),
+        ("Did inspect interior and exterior of subject property", "Interior and exterior", True),
     ),
     "comparables": (
-        ("Did not inspect exterior of comparable sales from street", False),
-        ("Did inspect exterior of comparable sales from street", True),
+        ("Did not inspect exterior of comparable sales from street", "No exterior inspection from street", False),
+        ("Did inspect exterior of comparable sales from street", "Exterior from street", True),
     ),
 }
 
 
 def extract_inspection(page, words, heading, boundary, page_no):
-    """Capture only column-local dates with unambiguous row association.
+    """Capture explicit inspection choices and safely associated dates.
 
     The standard form repeats the subject date label for two alternatives.
-    On that layout, only a uniquely marked option may supply a date.
+    Only a uniquely marked option may supply an inspection type or date.
     """
     result = {}
     sections = []
@@ -195,20 +195,20 @@ def extract_inspection(page, words, heading, boundary, page_no):
 
         matches=local_matches("Date of Inspection")
         selection_evidence=None
-        opts=[(local_matches(label),dated) for label,dated in INSPECTION_OPTIONS[key]]
-        if any(rows for rows,_ in opts):
+        opts=[(local_matches(label),label,kind,dated) for label,kind,dated in INSPECTION_OPTIONS[key]]
+        if any(rows for rows,_,_,_ in opts):
             # Do not interpret partially recognized, missing, or ambiguous options.
-            if any(len(rows)!=1 for rows,_ in opts):
+            if any(len(rows)!=1 for rows,_,_,_ in opts):
                 continue
             # Imported lazily to reuse the parser's existing conservative checkbox
             # implementation without creating an import cycle at module import.
             from parser import checkbox_rectangles, detect_checkbox_mark
-            ordered=sorted(((rows[0],dated) for rows,dated in opts),
+            ordered=sorted(((rows[0],label,kind,dated) for rows,label,kind,dated in opts),
                            key=lambda pair:pair[0]["top"])
             selected=[]
             seen=set()
             complete=True
-            for j,(option,dated) in enumerate(ordered):
+            for j,(option,label,kind,dated) in enumerate(ordered):
                 boxes=[r for r in checkbox_rectangles(page)
                        if heading["x0"]-1 <= r["x0"] and 0 <= option["x0"]-r["x1"] <= 7
                        and abs(r["top"]-option["top"]) <= 3]
@@ -229,11 +229,18 @@ def extract_inspection(page, words, heading, boundary, page_no):
                     next_top=ordered[j+1][0]["top"] if j+1<len(ordered) else end
                     selection=dict(raw=raw,value=True,status="extracted",page=page_no,
                                    bbox=list(bbox))
-                    selected.append((dated,[m for m in matches if option["bottom"] < m["top"] < next_top],selection))
-            if not complete or len(selected)!=1 or not selected[0][0]:
+                    type_evidence=dict(raw=label,value=kind,status="extracted",page=page_no,
+                        bbox=[min(bbox[0],option["x0"]),min(bbox[1],option["top"]),
+                              max(bbox[2],option["x1"]),max(bbox[3],option["bottom"])],
+                        selectionEvidence=selection)
+                    selected.append((dated,[m for m in matches if option["bottom"] < m["top"] < next_top],
+                                     selection,type_evidence))
+            if not complete or len(selected)!=1:
                 continue
-            matches=selected[0][1]
-            selection_evidence=selected[0][2]
+            dated,matches,selection_evidence,type_evidence=selected[0]
+            result[key+"InspectionType"]=type_evidence
+            if not dated:
+                continue
         # Preserve the legacy single-label layout when there are no recognized
         # options, but never resolve multiple date rows by non-empty text alone.
         if len(matches)!=1:

@@ -59,7 +59,7 @@ class ReportErrorBoundary extends React.Component {
   render() {
     if (this.state.hasError) {
       return (
-        <div style={{ padding: 40, fontFamily: "sans-serif", color: "#991b1b", textAlign: "center" }}>
+        <div data-report-state="error" style={{ padding: 40, fontFamily: "sans-serif", color: "#991b1b", textAlign: "center" }}>
           <div style={{ fontSize: 18, fontWeight: 700, marginBottom: 10 }}>This report could not be rendered.</div>
           <div style={{ fontSize: 14 }}>Please contact support.</div>
         </div>
@@ -112,10 +112,10 @@ function ReportPrintContent() {
   }, [route.id, route.token]);
 
   if (error) {
-    return <div style={{ padding: 40, fontFamily: "sans-serif", color: "#991b1b" }}>{error}</div>;
+    return <div data-report-state="error" style={{ padding: 40, fontFamily: "sans-serif", color: "#991b1b" }}>{error}</div>;
   }
   if (!result) {
-    return <div style={{ padding: 40, fontFamily: "sans-serif", color: "#5b6b80" }}>Loading report…</div>;
+    return <div data-report-state="loading" style={{ padding: 40, fontFamily: "sans-serif", color: "#5b6b80" }}>Loading report…</div>;
   }
 
   var recParts = recBadge(result.recommendation);
@@ -133,7 +133,7 @@ function ReportPrintContent() {
   var sectionTitle = { margin: "0 0 14px", color: "#0F1B2E", fontSize: 16 };
 
   return (
-    <div style={{ fontFamily: "'IBM Plex Sans', sans-serif", padding: "10px 6px", color: "#0F1B2E", maxWidth: 980, margin: "0 auto" }}>
+    <div data-report-state="ready" style={{ fontFamily: "'IBM Plex Sans', sans-serif", padding: "10px 6px", color: "#0F1B2E", maxWidth: 980, margin: "0 auto" }}>
       <div style={{ display: "flex", alignItems: "center", gap: 12, marginBottom: 22, borderBottom: "2px solid #0F1B2E", paddingBottom: 14 }}>
         <div>
           <div style={{ fontWeight: 700, fontSize: 16 }}>CompCheck — Risk Report</div>

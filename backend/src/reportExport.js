@@ -100,6 +100,15 @@ export async function renderAnalysisPdf(analysisId, printToken) {
   try {
     const url = `${config.frontendUrl}/report/${analysisId}/print?token=${encodeURIComponent(printToken)}`;
     await page.goto(url, { waitUntil: 'networkidle0', timeout: PAGE_GOTO_TIMEOUT_MS });
+    // An error page may itself produce a PDF larger than the byte threshold.
+    // Require the report's explicit terminal state before printing anything.
+    const state = await page.waitForSelector(
+      '[data-report-state="ready"], [data-report-state="error"]',
+      { timeout: PAGE_GOTO_TIMEOUT_MS }
+    );
+    if (await state.evaluate(node => node.getAttribute('data-report-state')) !== 'ready') {
+      throw new EmptyPdfError('The report could not be rendered correctly.');
+    }
     const pdfBytes = await page.pdf({
       format: 'Letter',
       printBackground: true,

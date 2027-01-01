@@ -67,7 +67,8 @@ test('screen and print retain continuation identities and preliminary certificat
     const { default: Panel } = await server.ssrLoadModule('/src/LocalPdfReviewPanel.jsx');
     const { CompareTable } = await server.ssrLoadModule('/src/App.jsx');
     const { computeScore } = await server.ssrLoadModule('/src/reportHelpers.js');
-    const date = (value, page) => ({ value, status: 'extracted', page, bbox: [430,200,475,210] });
+    const selectionEvidence = { value: true, raw: 'X', status: 'extracted', page: 9, bbox: [316,190,324,198] };
+    const date = (value, page) => ({ value, status: 'extracted', page, bbox: [430,200,475,210], selectionEvidence });
     const comps = [1, 2, 3, 4, 5];
     const result = {
       qualityScore: null, recommendation: 'review',
@@ -84,6 +85,7 @@ test('screen and print retain continuation identities and preliminary certificat
             page: 9, status: 'preliminary',
             signatureVerification: 'not_performed', licenseVerification: 'not_performed',
             inspectionFields: {
+              subjectInspectionType: { value: 'Exterior from street', status: 'extracted', page: 9, bbox: [316,190,560,198], selectionEvidence },
               subjectInspectionDate: date('2026-12-01', 9),
               comparablesInspectionDate: date('2026-12-02', 9)
             }
@@ -101,6 +103,9 @@ test('screen and print retain continuation identities and preliminary certificat
       assert.match(table, /Comp #4/);
       assert.match(table, /Comp #5/);
       assert.doesNotMatch(table, /Comp #6/);
+      assert.match(panel, /Subject inspection type/);
+      assert.match(panel, /Exterior from street · Page 9/);
+      assert.match(panel, /Selected checkbox · Page 9 · Bounds: 316.00, 190.00, 324.00, 198.00/);
       assert.match(panel, /2026-12-01 · Page 9/);
       assert.match(panel, /2026-12-02 · Page 9/);
       assert.match(panel, /Signature authenticity and license validity have not been verified/);

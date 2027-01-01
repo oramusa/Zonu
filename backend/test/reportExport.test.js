@@ -32,9 +32,13 @@ function makePlausiblySizedPdfBytes() {
 }
 
 function makeFakePage(overrides = {}) {
-  const calls = { goto: 0, pdf: 0, close: 0 };
+  const calls = { goto: 0, ready: 0, pdf: 0, close: 0 };
   const page = {
     goto: async (...args) => { calls.goto++; return overrides.goto ? overrides.goto(...args) : undefined; },
+    waitForSelector: async (...args) => {
+      calls.ready++;
+      return overrides.waitForSelector ? overrides.waitForSelector(...args) : { evaluate: async () => 'ready' };
+    },
     pdf: async (...args) => { calls.pdf++; return overrides.pdf ? overrides.pdf(...args) : makePlausiblySizedPdfBytes(); },
     close: async () => { calls.close++; },
   };
@@ -123,6 +127,22 @@ describe('renderAnalysisPdf', () => {
       () => renderAnalysisPdf('analysis-1', 'token'),
       /Navigation timeout/
     );
+  });
+
+  test('an error page is rejected before PDF generation regardless of its size', async () => {
+    const page = makeFakePage({ waitForSelector: async () => ({ evaluate: async () => 'error' }) });
+    __setBrowserForTesting(makeFakeBrowser(page));
+    await assert.rejects(() => renderAnalysisPdf('analysis-1', 'token'), EmptyPdfError);
+    assert.equal(page.__calls.pdf, 0);
+    assert.equal(page.__calls.close, 1);
+  });
+
+  test('a report that never reaches a terminal state times out without printing', async () => {
+    const page = makeFakePage({ waitForSelector: async () => { throw new Error('Readiness timeout'); } });
+    __setBrowserForTesting(makeFakeBrowser(page));
+    await assert.rejects(() => renderAnalysisPdf('analysis-1', 'token'), /Readiness timeout/);
+    assert.equal(page.__calls.pdf, 0);
+    assert.equal(page.__calls.close, 1);
   });
 
   describe('empty-PDF defense-in-depth check (2026-07-27)', () => {

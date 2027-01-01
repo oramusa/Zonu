@@ -88,31 +88,44 @@ class CertificationLayoutTests(unittest.TestCase):
             for actual, key in zip(date["bbox"], ("x0", "top", "x1", "bottom")):
                 self.assertAlmostEqual(actual, source[key], places=2)
         self.assertEqual(r["comparablesInspectionDate"]["value"], "2026-12-02")
+        self.assertEqual(r["subjectInspectionType"]["value"], "Exterior from street")
+        self.assertEqual(r["subjectInspectionType"]["selectionEvidence"],date["selectionEvidence"])
+        self.assertEqual(r["comparablesInspectionType"]["value"], "Exterior from street")
 
     def test_selected_interior_row_with_graphical_x(self):
         r = self.extract(subject_marks=("", "", "graphical"))
         self.assertEqual(r["inspectionFields"]["subjectInspectionDate"]["value"], "2026-12-03")
+        self.assertEqual(r["inspectionFields"]["subjectInspectionType"]["value"],"Interior and exterior")
+        self.assertEqual(r["inspectionFields"]["subjectInspectionType"]["selectionEvidence"]["raw"],"graphical_x")
 
     def test_no_inspection_does_not_extract_a_date(self):
         r = self.extract(subject_marks=("X", "", ""), comparable_marks=("X", ""))
-        self.assertEqual(r["inspectionFields"], {})
+        fields=r["inspectionFields"]
+        self.assertEqual(fields["subjectInspectionType"]["value"],"No inspection")
+        self.assertEqual(fields["comparablesInspectionType"]["value"],"No exterior inspection from street")
+        self.assertNotIn("subjectInspectionDate",fields)
+        self.assertNotIn("comparablesInspectionDate",fields)
 
     def test_no_mark_does_not_choose_filled_row(self):
         r = self.extract(subject_marks=("", "", ""), subject_dates=("", "12/03/2026"))
         self.assertNotIn("subjectInspectionDate", r["inspectionFields"])
+        self.assertNotIn("subjectInspectionType", r["inspectionFields"])
         self.assertIn("comparablesInspectionDate", r["inspectionFields"])
 
     def test_multiple_marks_do_not_choose_date(self):
         r = self.extract(subject_marks=("", "X", "X"))
         self.assertNotIn("subjectInspectionDate", r["inspectionFields"])
+        self.assertNotIn("subjectInspectionType", r["inspectionFields"])
 
     def test_unknown_mark_blocks_selection(self):
         r = self.extract(subject_marks=("?", "X", ""))
         self.assertNotIn("subjectInspectionDate", r["inspectionFields"])
+        self.assertNotIn("subjectInspectionType", r["inspectionFields"])
 
     def test_blank_selected_row_never_borrows_other_date(self):
         r = self.extract(subject_dates=("", "12/03/2026"))
         self.assertNotIn("subjectInspectionDate", r["inspectionFields"])
+        self.assertEqual(r["inspectionFields"]["subjectInspectionType"]["value"],"Exterior from street")
 
     def test_invalid_selected_date_remains_ambiguous(self):
         r = self.extract(subject_dates=("13/01/2026", "12/03/2026"))

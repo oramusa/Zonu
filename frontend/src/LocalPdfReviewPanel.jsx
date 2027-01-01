@@ -1,5 +1,12 @@
 import { isLocalPdf } from "./reportHelpers";
 
+const certificationLabels = {
+  subjectInspectionType: "Subject inspection type",
+  subjectInspectionDate: "Subject inspection date",
+  comparablesInspectionType: "Comparable sales inspection type",
+  comparablesInspectionDate: "Comparable sales inspection date",
+};
+
 export default function LocalPdfReviewPanel({ result, printMode = false }) {
   if (!isLocalPdf(result)) return null;
   const audit = result.extractionAudit || result.analysisAudit?.extraction || {};
@@ -70,13 +77,17 @@ export default function LocalPdfReviewPanel({ result, printMode = false }) {
       </details>
       <details open={printMode || undefined} style={{ marginTop: 12 }}>
         <summary style={{cursor:"pointer",fontWeight:600}}>Certification source review</summary>
-        <p>Preliminary extraction. Signature authenticity and license validity have not been verified.</p>
+        <p>Preliminary extraction. Signature authenticity and license validity have not been verified. Inspection choices are recorded from the source, not independently verified.</p>
         {Array.isArray(evidence?.certificationEvidence) && evidence.certificationEvidence.length ? evidence.certificationEvidence.map((cert,i)=><div key={i}>
           <h4>Source page {cert.page}</h4>
           {[["Appraiser",cert.fields],["Lender / Client",cert.lenderFields],["Supervisory Appraiser",cert.supervisoryFields],["Inspection",cert.inspectionFields]].map(([label,fields])=><div key={label}>
             <strong>{label}</strong>
             {Object.keys(fields || {}).length ? <dl>{Object.entries(fields).map(([key,cell])=><div key={key} style={{breakInside:"avoid"}}>
-              <dt>{key}</dt><dd>{cell.status==="extracted" ? String(cell.value) : "Not verified"} · Page {cell.page}</dd>
+              <dt>{certificationLabels[key] || key}</dt><dd>
+                {cell.status==="extracted" ? String(cell.value) : "Not verified"} · Page {cell.page}
+                {cell.selectionEvidence?.status==="extracted" && Array.isArray(cell.selectionEvidence.bbox) ?
+                  <div style={{fontSize:12,color:"#64748b"}}>Selected checkbox · Page {cell.selectionEvidence.page} · Bounds: {cell.selectionEvidence.bbox.map(n=>Number(n).toFixed(2)).join(", ")}</div> : null}
+              </dd>
             </div>)}</dl> : <p>No verified fields captured.</p>}
           </div>)}
         </div>) : <p>Certification evidence unavailable.</p>}
