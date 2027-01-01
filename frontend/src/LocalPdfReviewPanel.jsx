@@ -136,6 +136,8 @@ export default function LocalPdfReviewPanel({ result, printMode = false }) {
     <section style={{ border: "1px solid #D8DEE7", borderRadius: 8, padding: 16, marginBottom: 18, color: "#0F1B2E", background: "#fff" }}>
       <h3 style={{ margin: "0 0 8px", fontSize: 16 }}>Form 1004 — Local extraction review</h3>
       <p style={{ color: "#92400e" }}>Source verification required. Extraction is preliminary; no risk score has been produced.</p>
+      {result?._scoreDetail?.abstentionReason === "multiple_first_page_records" ?
+        <p role="status">Comparable risk checks not assessed — multiple first-page records. Review each report separately.</p> : null}
       <div>Method: Local PDF (pdfplumber)</div>
       <div>Hosted AI calls: {audit.providerCalls ?? "Unavailable"}</div>
       <div>Comparables extracted: {comps?.length ?? "Unavailable"}</div>

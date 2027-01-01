@@ -481,3 +481,23 @@ harness processed a real synthetic combined-report PDF and verified
 the visible abstention and absence of cross-page discrepancy findings.
 No hosted AI calls, independent vendor acceptance or production
 deployment are implied.
+
+### Comparable risk evidence and abstention — 2027-01-01
+
+Multiple identified first-page records now block all preliminary
+comparable risk evaluations, not just cross-page consistency checks.
+The extracted source values and within-comparable arithmetic evidence
+remain available for review. The saved result, application screen
+and exported PDF explicitly state that comparable risk checks were
+not assessed. A known comparable header must agree with the physical
+field page and comparable identifier; a verified, disputed cross-page
+subject site area cannot serve as a risk comparison denominator.
+
+155 Python, 333 backend and 13 frontend tests passed (501 total).
+Frontend lint/build and the full isolated browser/PDF queue harness
+passed on separate runs. A concurrent run earlier exceeded the queue
+test's 30-second budget and one PDF export returned HTTP 500;
+the serial reruns passed without changing production export limits.
+The test-only queue harness timeout is bounded at 90 seconds for
+slower shared workers. No hosted AI calls, live queue verification,
+independent vendor acceptance or production release are implied.

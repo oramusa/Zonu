@@ -28,6 +28,8 @@ export function evaluateLocalComparableFields(result, overrides = {}) {
   };
   const raw = result.extractionAudit?.evidence;
   const subject = result._scoreDetail?.subjectValues || {};
+  const multipleFirstPages = (Array.isArray(raw?.firstPageEvidence) && raw.firstPageEvidence.length > 1) ||
+    (Array.isArray(raw?.issues) && raw.issues.some(i => i?.code === 'cross_page_subject_identity_unverified'));
   const fields = FIELD_GROUPS.flatMap(g => g.fields);
   const allowed = new Set(['grossLivingArea', 'actualAge', 'site',
     'interiorQuality', 'exteriorQuality', 'interiorCondition', 'exteriorCondition',
@@ -66,17 +68,23 @@ export function evaluateLocalComparableFields(result, overrides = {}) {
     e.bbox[0] >= 0 && e.bbox[1] >= 0 && e.bbox[2] > e.bbox[0] && e.bbox[3] > e.bbox[1];
   const descriptions = {site:'site',actualAge:'actualAge',qualityOfConstruction:'quality',condition:'condition'};
   function verifiedValues(v, evidence, subjectMode = false) {
+    // A comparable's extracted header and field must identify the same
+    // physical page. Never attach another page's value to its column.
+    const header = evidence?.numberEvidence;
+    const page = header?.page ?? v.page;
+    const belongs = e => subjectMode || ((page == null || e?.page === page) &&
+      (header == null || (matches(header,v.compNumber) && (v.page == null || v.page === header.page))));
     const out = {};
     const gla = subjectMode ? raw?.subjectGla : evidence?.fields?.grossLivingArea;
     const glaVerified = subjectMode && Array.isArray(gla?.evidence)
       ? gla.status === 'extracted' && String(gla.value) === String(v.grossLivingArea) &&
         gla.evidence.length > 0 && gla.evidence.every(e => matches(e,v.grossLivingArea))
-      : matches(gla,v.grossLivingArea);
+      : matches(gla,v.grossLivingArea) && belongs(gla);
     if (glaVerified)
       out.grossLivingArea = v.grossLivingArea;
     for (const [key,source] of Object.entries(descriptions)) {
       const cells = subjectMode ? (raw?.subjectDescriptionEvidence || []).map(d=>d[source]).filter(e=>e != null) : [evidence?.descriptions?.[source]];
-      if (cells.length && cells.every(e=>matches(e,v[key]))) out[key] = v[key];
+      if (cells.length && cells.every(e=>matches(e,v[key]) && belongs(e))) out[key] = v[key];
     }
     return out;
   }
@@ -106,6 +114,12 @@ export function evaluateLocalComparableFields(result, overrides = {}) {
     ];
   }
   const sv = normalize(verifiedValues(subject,null,true));
+  // A disputed subject lot size is not a reliable comparison denominator.
+  if (Array.isArray(raw?.siteAreaChecks) && raw.siteAreaChecks.some(c =>
+    c?.field === 'siteAreaCrossPage' && c.status === 'different' && !c.assumption &&
+    matches(c.reportedEvidence,c.reportedEvidence?.value) &&
+    matches(c.comparisonEvidence,c.comparisonEvidence?.value) &&
+    c.reportedEvidence.page !== c.comparisonEvidence.page)) delete sv.site;
   const compScores = [];
   // Unknown issue types also block financial checks. Partial grid alone is
   // expected for coordinate extraction, but does not authorize full scoring.
@@ -151,7 +165,7 @@ export function evaluateLocalComparableFields(result, overrides = {}) {
     const sourcePage = source?.fields?.salePrice?.page;
     const samePage = unique && financialKeys.every(k=>matches(source.fields?.[k],comp[k]) &&
       source.fields[k].page === sourcePage) &&
-      (source.numberEvidence == null || source.numberEvidence.page === sourcePage) &&
+      (source.numberEvidence == null || (matches(source.numberEvidence,comp.compNumber) && source.numberEvidence.page === sourcePage)) &&
       (comp.page == null || comp.page === sourcePage);
     if (samePage && (financialReady || reconciledPartialGrid(source,comp)) &&
         sale !== null && sale > 0n && net !== null && adjusted !== null &&
@@ -166,7 +180,7 @@ export function evaluateLocalComparableFields(result, overrides = {}) {
         if (grossVerified) c.grossAdjustmentPct = String(comp.grossAdjustmentPct);
       }
     }
-    const checked = selected.filter(f => c[f.key] != null &&
+    const checked = multipleFirstPages ? [] : selected.filter(f => c[f.key] != null &&
       (f.key === 'netAdjustmentPct' || f.key === 'grossAdjustmentPct' || sv[f.key] != null));
     const evaluated = computeCompScore(c, sv, checked, options);
     const flags = evaluated.flags.filter(f => checked.some(k=>k.key===f.fieldKey) && !['exteriorQuality','exteriorCondition'].includes(f.fieldKey)).map(f => ({
@@ -184,5 +198,6 @@ export function evaluateLocalComparableFields(result, overrides = {}) {
   }
   return {score: null, recommendation: 'review', subjectValues: subject,
     compScores, flags: compScores.flatMap(c => c.flags), preliminary: true,
+    ...(multipleFirstPages ? {abstentionReason:'multiple_first_page_records'} : {}),
     riskProfile: {version: 1, thresholds}};
 }

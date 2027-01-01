@@ -329,6 +329,11 @@ try {
   const combinedRow=await (await fetch(base+'/'+combinedId,{headers:headers(owner)})).json();
   assert.equal(combinedRow.status,'done');
   assert.equal(combinedRow.result_json.qualityScore,null);
+  const combinedScore=combinedRow.result_json._scoreDetail;
+  assert.equal(combinedScore.abstentionReason,'multiple_first_page_records');
+  assert.deepEqual(combinedScore.flags,[]);
+  assert.ok(combinedScore.compScores.length > 0);
+  assert.ok(combinedScore.compScores.every(c=>c.total===0 && c.score===null && c.evaluatedFields.length===0));
   const combinedAudit=combinedRow.result_json.extractionAudit;
   assert.deepEqual(combinedAudit.evidence.crossPageChecks,[]);
   assert.ok(!combinedAudit.consistencyReview.findings.some(f=>f.ruleId==='CROSS-PAGE-CONSISTENCY'||f.field==='siteAreaCrossPage'));
@@ -342,6 +347,8 @@ try {
     await page.evaluate(()=>{const row=[...document.querySelectorAll('tr.hist-row')].find(el=>el.innerText.includes('combined-report.pdf')); [...row.querySelectorAll('button')].find(b=>b.textContent.trim()==='View').click();});
     const notice='Multiple first-page records — cross-page subject checks not assessed';
     await page.waitForFunction(text=>document.body.innerText.includes(text),{timeout:15000},notice);
+    const riskNotice='Comparable risk checks not assessed — multiple first-page records.';
+    await page.waitForFunction(text=>document.body.innerText.includes(text),{timeout:15000},riskNotice);
     const exported=page.waitForResponse(r=>r.url().endsWith('/api/history/'+combinedId+'/export'),{timeout:60000});
     await page.evaluate(()=>[...document.querySelectorAll('button')].find(b=>b.textContent.trim()==='Download Report').click());
     const download=await exported;
@@ -350,6 +357,7 @@ try {
     await fs.writeFile(output,Buffer.from(await download.buffer()));
     const pdfText=execFileSync('pdftotext',['-layout',output,'-'],{encoding:'utf8'}).replace(/\s+/g,' ');
     assert.ok(pdfText.includes(notice));
+    assert.ok(pdfText.includes(riskNotice));
     assert.doesNotMatch(pdfText,/CROSS-PAGE-CONSISTENCY — (Property rights|Basement area)/);
     assert.match(pdfText,/Not Scored/);
     console.log('PASS: combined source PDF abstains from cross-page checks, with visible screen and PDF notice');

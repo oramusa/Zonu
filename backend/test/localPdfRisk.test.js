@@ -192,7 +192,10 @@ test('financial checks reject a cent-level adjusted price mismatch or foreign pa
     assert.ok(r.compScores[0].unevaluatedFields.includes('netAdjustmentPct'));
     assert.ok(r.compScores[0].unevaluatedFields.includes('grossAdjustmentPct'));
     assert.equal(flag(r,'netAdjustmentPct'),undefined);
-    assert.equal(flag(r,'grossLivingArea').severity,'yellow');
+    if(input.extractionAudit.evidence.comparables[0].numberEvidence) {
+      assert.equal(r.compScores[0].total,0);
+      assert.equal(flag(r,'grossLivingArea'),undefined);
+    } else assert.equal(flag(r,'grossLivingArea').severity,'yellow');
   }
 });
 
@@ -223,4 +226,52 @@ test('partial grid does not tolerate a dollar mismatch or round a tie downward',
   assert.ok(evaluateLocalComparableFields(input).compScores[0].unevaluatedFields.includes('netAdjustmentPct'));
   comp.grossAdjustmentPct=source.grossAdjustmentPercent.value='18.1';
   assert.ok(evaluateLocalComparableFields(input).compScores[0].evaluatedFields.includes('netAdjustmentPct'));
+});
+
+test('multiple first-page records abstain from all comparable risk evaluations',()=>{
+  for(const mode of ['records','issue']){
+    const input=fixture(), raw=input.extractionAudit.evidence;
+    if(mode==='records') raw.firstPageEvidence=[{},{}];
+    else raw.issues=[{code:'cross_page_subject_identity_unverified'}];
+    const r=evaluateLocalComparableFields(input);
+    assert.equal(r.abstentionReason,'multiple_first_page_records');
+    assert.equal(r.score,null);
+    assert.deepEqual(r.flags,[]);
+    assert.equal(r.compScores[0].total,0);
+    assert.deepEqual(r.compScores[0].evaluatedFields,[]);
+    assert.ok(r.compScores[0].unevaluatedFields.includes('grossLivingArea'));
+    assert.ok(r.compScores[0].unevaluatedFields.includes('netAdjustmentPct'));
+  }
+});
+
+test('comparable header identity and physical page anchor all risk checks',()=>{
+  const input=fixture(), raw=input.extractionAudit.evidence;
+  const comp=input.salesComparison.comps[0], source=raw.comparables[0];
+  comp.page=4;
+  source.numberEvidence=cell(1);
+  assert.equal(flag(evaluateLocalComparableFields(input),'grossLivingArea').severity,'yellow');
+  source.fields.grossLivingArea.page=5;
+  source.descriptions.actualAge.page=5;
+  let r=evaluateLocalComparableFields(input);
+  assert.ok(r.compScores[0].unevaluatedFields.includes('grossLivingArea'));
+  assert.ok(r.compScores[0].unevaluatedFields.includes('actualAge'));
+  assert.equal(flag(r,'netAdjustmentPct').severity,'red');
+  source.numberEvidence.value=2;
+  r=evaluateLocalComparableFields(input);
+  assert.equal(r.compScores[0].total,0);
+  assert.deepEqual(r.flags,[]);
+});
+
+test('disputed subject site area abstains without suppressing independent fields',()=>{
+  const input=fixture(), raw=input.extractionAudit.evidence;
+  input._scoreDetail.subjectValues.site='10000';
+  raw.subjectDescriptionEvidence[0].site=cell('10000');
+  input.salesComparison.comps[0].site='40000';
+  raw.comparables[0].descriptions.site=cell('40000');
+  assert.ok(evaluateLocalComparableFields(input).compScores[0].evaluatedFields.includes('site'));
+  raw.siteAreaChecks=[{field:'siteAreaCrossPage',status:'different',reportedEvidence:{...cell('9000'),page:1},comparisonEvidence:cell('10000')}];
+  const r=evaluateLocalComparableFields(input);
+  assert.ok(r.compScores[0].unevaluatedFields.includes('site'));
+  assert.equal(flag(r,'site'),undefined);
+  assert.equal(flag(r,'grossLivingArea').severity,'yellow');
 });
