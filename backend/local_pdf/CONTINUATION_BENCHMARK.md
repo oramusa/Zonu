@@ -51,3 +51,21 @@ not independently validate a populated supervisory date.
 - Independent, authorized ACI and TOTAL vendor exports are still required,
   with ground truth, provenance, negative controls and a holdout set.
 - GitHub Actions billing lock and production deployment are not resolved here.
+
+## Full isolated regression and review verification
+
+- Full backend suite: **319/319** passed under Node 24. The environment
+  used a synthetic JWT secret, no production environment variables and no
+  external AI credentials. The 8 consistency-risk tests above are included.
+- Frontend suite: **6/6** passed, including a new regression for continuation
+  identities and certification dates in screen and print markup.
+- Frontend lint and production build both passed locally.
+- The public development PDF was passed from the Node extractor to Python
+  and then rendered through the actual review and compare components in
+  screen and print modes. Both showed five comparables, no fabricated sixth
+  comparable, explicit zero, and an unscored result. Separately, the synthetic
+  certification PDF displayed the two selected inspection dates and the
+  signature/license verification disclaimer. These are server-rendered
+  markup checks, not a physical browser or downloaded PDF export test.
+- Total automated regression cases: **433** (108 Python, 319 backend,
+  6 frontend). No application deployment, main-branch merge or billing change.

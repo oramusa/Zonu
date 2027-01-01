@@ -60,3 +60,52 @@ test('CompareTable renders only verified preliminary flags by comparable identit
     assert.doesNotMatch(render(), /background:#(?:fffbeb|fef2f2)/);
   } finally { await server.close(); }
 });
+
+test('screen and print retain continuation identities and preliminary certification dates', async () => {
+  const server = await createServer({ server: { middlewareMode: true, hmr: false }, appType: 'custom', optimizeDeps: { noDiscovery: true, include: [] } });
+  try {
+    const { default: Panel } = await server.ssrLoadModule('/src/LocalPdfReviewPanel.jsx');
+    const { CompareTable } = await server.ssrLoadModule('/src/App.jsx');
+    const { computeScore } = await server.ssrLoadModule('/src/reportHelpers.js');
+    const date = (value, page) => ({ value, status: 'extracted', page, bbox: [430,200,475,210] });
+    const comps = [1, 2, 3, 4, 5];
+    const result = {
+      qualityScore: null, recommendation: 'review',
+      salesComparison: { comps: comps.map(compNumber => ({ compNumber, salePrice: '400000' })) },
+      extractionAudit: {
+        method: 'local-pdfplumber', providerCalls: 0,
+        evidence: {
+          issues: [{ code: 'partial_coordinate_grid', page: 5 }],
+          comparables: comps.map(number => ({
+            number,
+            adjustments: [{ label: 'Site', value: '0', raw: '0', status: 'extracted', page: number > 3 ? 5 : 4 }]
+          })),
+          certificationEvidence: [{
+            page: 9, status: 'preliminary',
+            signatureVerification: 'not_performed', licenseVerification: 'not_performed',
+            inspectionFields: {
+              subjectInspectionDate: date('2026-12-01', 9),
+              comparablesInspectionDate: date('2026-12-02', 9)
+            }
+          }]
+        }
+      }
+    };
+    for (const printMode of [false, true]) {
+      const panel = renderToStaticMarkup(React.createElement(Panel, { result, printMode }));
+      const table = renderToStaticMarkup(React.createElement(CompareTable, { result, printMode }));
+      assert.match(panel, /Comparables extracted: 5/);
+      assert.match(panel, /Comp #4/);
+      assert.match(panel, /Comp #5/);
+      assert.doesNotMatch(panel, /Comp #6/);
+      assert.match(table, /Comp #4/);
+      assert.match(table, /Comp #5/);
+      assert.doesNotMatch(table, /Comp #6/);
+      assert.match(panel, /2026-12-01 · Page 9/);
+      assert.match(panel, /2026-12-02 · Page 9/);
+      assert.match(panel, /Signature authenticity and license validity have not been verified/);
+      assert.match(panel, /no risk score has been produced/);
+      assert.equal(computeScore(result).score, null);
+    }
+  } finally { await server.close(); }
+});
