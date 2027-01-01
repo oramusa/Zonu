@@ -232,8 +232,16 @@ test('subject and contract checkbox source review preserves blank, false and amb
     }]}}};
     for(const printMode of [false,true]){
       const html=renderToStaticMarkup(React.createElement(Panel,{result,printMode}));
-      for(const expected of ['Subject and contract source review','Purchase Transaction · Page 3','No · Page 3','Unchecked · Page 3','No selection marked · Page 3','Ambiguous — verify source · Page 3','Not verified · Page 3','Bounds: 100.00, 110.00, 110.00, 120.00','No selection does not mean No']) assert.ok(html.includes(expected),expected);
-      assert.doesNotMatch(html, /Yes · Page 3/);
+      for(const expected of ['Subject and contract source review','Reported value','Purchase Transaction','Unchecked','Not marked','Ambiguous','Not verified','Bounds: 100.00, 110.00, 110.00, 120.00','Not marked ≠ No','Source details']) assert.ok(html.includes(expected),expected);
+      for(const [key,value] of [['assignmentType','Purchase Transaction'],['pud','Unchecked'],['offeredForSale','No'],['financialAssistance','Not marked'],['contractAnalyzed','Ambiguous'],['sellerOwnerOfRecord','Not verified']]){
+        const row=html.match(new RegExp('<tr[^>]*data-subject-field="'+key+'"[\\s\\S]*?</tr>'))?.[0];
+        assert.ok(row?.includes('>'+value+'</td>'),key);
+        assert.ok(row?.includes('>3</td>'),key);
+        assert.doesNotMatch(row,/Bounds:/);
+      }
+      const detail=html.match(/<details[^>]*data-subject-source-details[^>]*>/)?.[0];
+      assert.ok(detail);
+      assert.equal(detail.includes('open=""'),printMode);
     }
     result.extractionAudit.evidence.firstPageEvidence=[{}];
     assert.doesNotMatch(renderToStaticMarkup(React.createElement(Panel,{result})),/Subject and contract source review/);

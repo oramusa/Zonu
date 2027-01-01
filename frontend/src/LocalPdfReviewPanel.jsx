@@ -10,14 +10,14 @@ const certificationLabels = {
 
 const subjectContractLabels = {
   occupancy: ["Occupancy", 3],
-  propertyRights: ["Property rights appraised", 3],
+  propertyRights: ["Property rights", 3],
   assignmentType: ["Assignment type", 3],
-  offeredForSale: ["Offered for sale in prior 12 months", 2],
+  offeredForSale: ["Offered for sale (12 mo.)", 2],
   contractAnalyzed: ["Contract analysis", 2],
-  sellerOwnerOfRecord: ["Seller is owner of public record", 2],
+  sellerOwnerOfRecord: ["Seller is record owner", 2],
   financialAssistance: ["Financial assistance", 2],
-  pud: ["PUD checkbox", 0],
-  hoaFrequency: ["HOA payment frequency", 2],
+  pud: ["PUD", 0],
+  hoaFrequency: ["HOA frequency", 2],
 };
 
 function validBounds(bounds) {
@@ -25,32 +25,62 @@ function validBounds(bounds) {
     bounds[0] >= 0 && bounds[1] >= 0 && bounds[2] > bounds[0] && bounds[3] > bounds[1];
 }
 
+function subjectContractRows(fields) {
+  return Object.entries(subjectContractLabels).map(([key,[label,count]])=>{
+    const cell = fields[key];
+    const page = Number.isInteger(cell?.page) && cell.page > 0 ? cell.page : null;
+    const verified = cell?.status === "extracted" && cell.value != null && page != null && validBounds(cell.bbox);
+    const blank = cell?.status === "missing" && count > 0 && page != null &&
+      Array.isArray(cell.options) && cell.options.length === count &&
+      cell.options.every(option=>option.status==="extracted" && option.selected===false && validBounds(option.bbox));
+    let value = verified ? (key==="pud" && typeof cell.value==="boolean" ?
+      (cell.value ? "Checked" : "Unchecked") : String(cell.value)) :
+      blank ? "Not marked" : cell?.status==="ambiguous" ? "Ambiguous" : "Not verified";
+    if (verified && key==="contractAnalyzed") {
+      if (cell.value==="Did") value="Analyzed";
+      if (cell.value==="Did Not") value="Not analyzed";
+    }
+    return {key,label,cell,page,verified,blank,value};
+  });
+}
+
 function SubjectContractEvidence({ evidence, printMode }) {
   const pages = (Array.isArray(evidence?.firstPageEvidence) ? evidence.firstPageEvidence : [])
     .filter(fields => fields && Object.keys(subjectContractLabels).some(key => Object.hasOwn(fields, key)));
   if (!pages.length) return null;
-  return <details open={printMode || undefined} style={{marginTop:12}}>
-    <summary style={{cursor:"pointer",fontWeight:600}}>Subject and contract source review</summary>
-    <p>Printed selections only. No selection does not mean No, and does not establish compliance.</p>
-    {pages.length > 1 && <p>Multiple first-page source records: verify each independently.</p>}
-    {pages.map((fields,i)=><dl key={i}>
-      {Object.entries(subjectContractLabels).map(([key,[label,count]])=>{
-        const cell = fields[key];
-        const page = Number.isInteger(cell?.page) && cell.page > 0 ? cell.page : null;
-        const verified = cell?.status === "extracted" && cell.value != null && page != null && validBounds(cell.bbox);
-        const blank = cell?.status === "missing" && count > 0 && page != null &&
-          Array.isArray(cell.options) && cell.options.length === count &&
-          cell.options.every(option=>option.status==="extracted" && option.selected===false && validBounds(option.bbox));
-        const value = verified ? (key==="pud" && typeof cell.value==="boolean" ?
-          (cell.value ? "Checked" : "Unchecked") : String(cell.value)) :
-          blank ? "No selection marked" : cell?.status==="ambiguous" ? "Ambiguous — verify source" : "Not verified";
-        return <div key={key} style={{breakInside:"avoid"}}>
-          <dt>{label}</dt><dd>{value}{page != null ? " · Page "+page : ""}
-            {verified && <div style={{fontSize:12,color:"#64748b"}}>Bounds: {cell.bbox.map(n=>n.toFixed(2)).join(", ")}</div>}
-          </dd>
+  const header = {padding:"8px 8px",background:"#F1F5F9",textAlign:"left",fontSize:11,color:"#526176",fontWeight:700,letterSpacing:".02em"};
+  const td = {padding:"7px 8px",borderTop:"1px solid #E7EBF0",verticalAlign:"middle",lineHeight:1.25,overflowWrap:"anywhere"};
+  return <details open={printMode || undefined} data-subject-contract-review style={{marginTop:12,minWidth:0,border:"1px solid #D8DEE7",borderRadius:8,background:"#fff"}}>
+    <summary style={{cursor:"pointer",fontWeight:700,padding:"12px 12px",fontSize:14,color:"#0F1B2E"}}>Subject and contract source review</summary>
+    <div style={{padding:"0 10px 10px"}}>
+      <p style={{margin:"0 0 10px",fontSize:11,lineHeight:1.4,color:"#526176"}}>Printed selections only. Not marked ≠ No. Not a compliance determination.</p>
+      {pages.length > 1 && <p style={{fontSize:12,color:"#92400e"}}>Multiple first-page source records: verify each independently.</p>}
+      {pages.map((fields,i)=>{
+        const rows=subjectContractRows(fields);
+        return <div key={i} style={{marginBottom:i<pages.length-1?12:0}}>
+          <div style={{border:"1px solid #D8DEE7",borderRadius:6,overflow:"hidden"}}>
+            <table aria-label="Subject and contract source selections" style={{tableLayout:"fixed",width:"100%",borderCollapse:"collapse",fontSize:12}}>
+              <colgroup><col style={{width:"45%"}}/><col style={{width:"40%"}}/><col style={{width:"15%"}}/></colgroup>
+              <thead><tr><th scope="col" style={header}>Field</th><th scope="col" style={header}>Reported value</th><th scope="col" style={{...header,textAlign:"center",padding:"8px 2px"}}>Page</th></tr></thead>
+              <tbody>{rows.map(({key,label,page,verified,value})=><tr key={key} data-subject-field={key} style={{breakInside:"avoid"}}>
+                <th scope="row" style={{...td,textAlign:"left",fontWeight:500,color:"#45566B"}}>{label}</th>
+                <td style={{...td,fontWeight:600,color:verified?"#0F1B2E":"#92400e"}}>{value}</td>
+                <td style={{...td,padding:"7px 2px",textAlign:"center",color:"#64748b",fontVariantNumeric:"tabular-nums"}}>{page ?? "—"}</td>
+              </tr>)}</tbody>
+            </table>
+          </div>
+          <details open={printMode || undefined} data-subject-source-details style={{marginTop:8}}>
+            <summary style={{cursor:"pointer",fontWeight:600,fontSize:12,color:"#475569",padding:"4px 2px"}}>Source details</summary>
+            <div style={{padding:"4px 2px 0",fontSize:11,lineHeight:1.45,color:"#526176"}}>
+              {rows.map(({key,label,cell,page,verified,blank})=><div key={key} style={{margin:"0 0 6px",breakInside:"avoid"}}>
+                <strong>{label}{page!=null?" · Page "+page:""}</strong>
+                {verified ? <div>Bounds: {cell.bbox.map(n=>n.toFixed(2)).join(", ")}</div> : blank ? <div>No selection marked; all options recorded as unmarked.</div> : <div>No verified selection bounds available.</div>}
+              </div>)}
+            </div>
+          </details>
         </div>;
       })}
-    </dl>)}
+    </div>
   </details>;
 }
 

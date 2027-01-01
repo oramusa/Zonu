@@ -407,3 +407,18 @@ static-markup smoke test also passed for both screen and print panel
 modes (39.6 seconds including rendering, three comparables, null
 risk score, zero hosted AI calls). This was not a browser or exported
 PDF visual check.
+
+### Compact subject/contract review presentation — 2027-01-01
+
+Replaced the long subject/contract evidence list with a nine-row,
+three-column Field / Reported value / Page table. Source coordinates
+are collapsed under Source details on screen and retained in print;
+unmarked and uncertain values remain explicit without implying risk
+or compliance. The frontend suite passed (11/11), lint and build
+passed. On the same ACI development PDF, the actual isolated upload,
+saved-analysis browser view and PDF export passed; the rendered
+430-pixel simulated phone viewport section was 340 pixels wide and
+480 pixels high, without internal horizontal overflow. All nine rows
+were visible in the section, bounds were concealed until disclosure,
+and the exported PDF retained the printed values and exact bounds.
+No parser, risk-policy, main, or production changes were made.
