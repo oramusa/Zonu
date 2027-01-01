@@ -231,3 +231,43 @@ return PDF bytes during this pass, so no ACI extraction claim is made.
 
 Regression verification: 131 Python, 328 backend Node, 10 frontend
 tests passed (469 total); frontend lint and build passed.
+### Public ACI development sample — 2027-01-01
+
+Recovered the migrated CCAP public training PDF from its WordPress media
+catalog (the old training download link no longer resolves). This is a
+16-page demonstration report whose footer explicitly identifies ACI:
+https://www.pacounties.org/wp-content/uploads/2026/11/Module2ResidentialAppraisalReport.pdf
+SHA-256: 3f367b674b8dbb3bf9f96f43fd06eb196a5c7230efd70109d7372367adaf43e3.
+
+Manually annotated 18 expected values and 17 corresponding numeric
+source locations before the first baseline extraction: subject GLA,
+final opinion of value, ordered comparable identities, and five fields
+per comparable (sales prices, GLA, signed net adjustments, adjusted
+prices, and gross adjustment percentages). This report has three
+comparables and no additional comparable grid. No source PDF, private
+manifest, or property identifiers/values are committed.
+
+Baseline on the preceding revision: 1/18 exact values, 0/17 exact
+source pages/boxes, and 0/18 combined. The coordinate grid did not
+recognize the ACI "COMPARABLE SALE NO." header, the first-page
+above-grade label was joined in the text layer, and the reconciliation
+amount was physically overlaid near its printed legal text rather than
+on the same extracted line.
+
+The parser now recognizes explicit numbered ACI headers, joined
+above-grade labels, and a reconciliation amount attached to the
+same physical anchored currency row followed by the effective-date
+statement. Selected X signs in the coordinate net-adjustment row are
+corroborated against signed percentages; a conflicting sign abstains.
+Tests cover these ACI layout variations with generated, unrelated data.
+
+After changes: 18/18 exact values and combined checks, 17/17 exact
+pages and numeric boxes, zero unflagged critical errors, three
+comparables, zero hosted AI calls. The report remains unscored.
+These are narrow development-sample measurements, not vendor-wide
+accuracy, an independently held-out validation, or production approval.
+Further original ACI and TOTAL samples, continuation cases and
+independent holdouts remain necessary for the acceptance gate.
+
+Regression verification: 134 Python, 328 backend Node, and 10 frontend
+tests passed (472 total); frontend lint and production build passed.

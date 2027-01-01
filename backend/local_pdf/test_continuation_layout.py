@@ -10,7 +10,7 @@ from reportlab.pdfgen import canvas
 from parser import coordinate_grid, coordinate_headers, parse
 
 
-def fixture(extra_text=None, last_number="6", extra_price=None):
+def fixture(extra_text=None, last_number="6", extra_price=None, header_label="#", reconciliation=False, aci_sign=None):
     buffer = BytesIO()
     c = canvas.Canvas(buffer, pagesize=(612, 792))
     c.setFont("Helvetica", 8)
@@ -24,7 +24,7 @@ def fixture(extra_text=None, last_number="6", extra_price=None):
     for x in (223,355,486):
         text(x,60,"COMPARABLE")
         text(x+52,60,"SALE")
-        text(x+75,60,"#")
+        text(x+75,60,header_label)
     # Different font/baseline, as in a PDF form with overlaid field values.
     c.setFont("Helvetica", 10)
     for x, number in [(310,"4"),(442,"5"),(573,last_number)]:
@@ -49,16 +49,25 @@ def fixture(extra_text=None, last_number="6", extra_price=None):
     if extra_text:
         text(470,190,extra_text)
     for x,value in [(31,"Net Adjustment (Total)"),(219,"+"),(249,"-"),
-                    (262,"$"),(294,"+20,000"),(350,"+"),(380,"-"),
+                    (262,"$"),(294,"20,000" if aci_sign else "+20,000"),(350,"+"),(380,"-"),
                     (393,"$"),(425,"-10,000"),(481,"+"),(511,"-"),(524,"$")]:
         text(x,437,value)
-    for x,value in [(31,"Adjusted Sale Price"),(196,"Net Adj. 5.0 %"),
-                    (327,"Net Adj. -2.2 %"),(458,"Net Adj. %")]:
+    if aci_sign:
+        text(209 if aci_sign == "+" else 239,437,"X")
+    for x,value in [(31,"Adjusted Sale Price"),(215 if aci_sign else 196,"Net Adj. 5.0 %"),
+                    (340 if aci_sign else 327,"Net Adj. -2.2 %"),(471 if aci_sign else 458,"Net Adj. %")]:
         text(x,449,value)
     for x,value in [(31,"of Comparables"),(196,"Gross Adj. 5.0 %"),(262,"$"),
                     (294,"420,000"),(327,"Gross Adj. 2.2 %"),(393,"$"),
                     (425,"440,000"),(458,"Gross Adj. %"),(524,"$")]:
         text(x,460,value)
+    if reconciliation:
+        c.setFont("Helvetica", 7)
+        text(31, 560, "the real property that is the subject of this report is $")
+        c.setFont("Helvetica", 10)
+        text(490, 558, "452,000")
+        c.setFont("Helvetica", 7)
+        text(31, 572, "as of 01/01/2027, which is the effective date of this appraisal.")
     c.save()
     buffer.seek(0)
     return buffer
@@ -85,6 +94,28 @@ class ContinuationLayoutTests(unittest.TestCase):
             self.assertEqual(len(headers),1)
             self.assertEqual(headers[0][1].groups(),("4","5","6"))
             self.assertEqual(coordinate_headers([line],[w for w in ws if w["text"]!="6"]),[])
+
+    def test_aci_numbered_header_and_reconciliation_overlay(self):
+        with TemporaryDirectory() as directory:
+            path = Path(directory) / "aci-layout-synthetic.pdf"
+            path.write_bytes(fixture(header_label="NO.", reconciliation=True).getvalue())
+            result = parse(path)
+            self.assertEqual([c["number"] for c in result["comparables"]], [4, 5])
+            self.assertEqual(result["appraisedValue"]["value"], "452000")
+            cell = result["appraisedValue"]["evidence"][0]
+            with pdfplumber.open(path) as pdf:
+                word = next(w for w in pdf.pages[0].extract_words() if w["text"] == "452,000")
+            for actual, expected in zip(cell["bbox"], [word[k] for k in ("x0","top","x1","bottom")]):
+                self.assertAlmostEqual(actual, expected, delta=1.0)
+            self.assertIsNone(result["score"])
+
+    def test_aci_x_mark_disagreement_is_not_silently_scored(self):
+        correct = self.extract(aci_sign="+")["comps"][0]["fields"]["netAdjustment"]
+        self.assertEqual(correct["value"], "20000")
+        self.assertEqual(correct["checkboxSign"], "+")
+        conflict = self.extract(aci_sign="-")["comps"][0]["fields"]["netAdjustment"]
+        self.assertIsNone(conflict["value"])
+        self.assertEqual(conflict["status"], "contradictory")
 
     def test_populated_continuation_and_empty_slot(self):
         grid=self.extract()

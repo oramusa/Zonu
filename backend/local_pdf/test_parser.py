@@ -14,7 +14,7 @@ from cli import benchmark, measured
 from parser import parse, evidence
 
 
-def fixture(path, *, conflict=False, bad_total=False, scan=False, continuation=True, duplicate=False, legacy_value=False, positive=False, bad_net=False, first_gla=None, sale_price="$300,000", comp_gla="1,700 sq. ft.", adjusted_price=None):
+def fixture(path, *, conflict=False, bad_total=False, scan=False, continuation=True, duplicate=False, legacy_value=False, positive=False, bad_net=False, first_gla=None, sale_price="$300,000", comp_gla="1,700 sq. ft.", adjusted_price=None, above_grade_label="Finished area above grade contains:"):
     c = Canvas(str(path), pagesize=(612, 792), invariant=1)
     if first_gla is not None:
         c.setFont("Helvetica", 8)
@@ -22,7 +22,7 @@ def fixture(path, *, conflict=False, bad_total=False, scan=False, continuation=T
             (30, 750, "Property Address"), (30, 738, "Borrower"),
             (30, 600, "Contract Price $"), (135, 600, "Date of Contract"),
             (30, 300, "Year Built"), (95, 300, "2002"),
-            (30, 210, "Finished area above grade contains:"),
+            (30, 210, above_grade_label),
             (185, 210, "8"), (196, 210, "Rooms"),
             (260, 210, "4"), (270, 210, "Bedrooms"),
             (320, 210, "3.1"), (340, 210, "Bath(s)"),
@@ -84,6 +84,12 @@ class ParserTests(unittest.TestCase):
         self.addCleanup(self.dir.cleanup)
         self.pdf = Path(self.dir.name) / "synthetic.pdf"
 
+
+    def test_aci_joined_above_grade_label(self):
+        fixture(self.pdf, first_gla="1,850", above_grade_label="Finished area abovegrade contains:")
+        result = parse(self.pdf)
+        self.assertEqual(result["firstPageEvidence"][0]["grossLivingArea"]["value"], "1850")
+        self.assertEqual(result["subjectGla"]["value"], "1850")
 
     def test_first_page_numeric_fields_with_offset_and_repeated_borrower(self):
         for price, age, offset in (("495,000", "10", 2.5), ("679,000", "0", 0), ("", "15", 0.6)):

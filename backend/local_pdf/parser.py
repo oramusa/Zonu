@@ -7,7 +7,7 @@ import pdfplumber
 from certification import extract_certification, certification_checks
 
 NUMBER = r"(?:\d{1,3}(?:,\d{3})+|\d+)(?:\.\d{1,2})?"
-COMP = re.compile(r"comparable\s+(?:sale\s*#|(?:no\.?|number)\s*#?)\s*(\d{1,3})", re.I)
+COMP = re.compile(r"comparable\s+(?:sale\s*#|(?:sale\s+)?(?:no\.?|number)\s*#?)\s*(\d{1,3})", re.I)
 ALIASES = {
     "sale price": "salePrice", "sales price": "salePrice",
     "gross living area": "grossLivingArea", "gross liv. area": "grossLivingArea",
@@ -256,9 +256,9 @@ def description_fields(lines, ws, page_no, vertical_edges, chars, centers, ac, a
 
 
 COORDINATE_HEADER = re.compile(
-    r"FEATURE\s+SUBJECT\s+COMPARABLE SALE #\s*(\d{1,3})\s+COMPARABLE SALE #\s*(\d{1,3})\s+COMPARABLE SALE #\s*(\d{1,3})", re.I)
+    r"FEATURE\s+SUBJECT\s+COMPARABLE SALE (?:#|NO\.)\s*(\d{1,3})\s+COMPARABLE SALE (?:#|NO\.)\s*(\d{1,3})\s+COMPARABLE SALE (?:#|NO\.)\s*(\d{1,3})", re.I)
 UNNUMBERED_COORDINATE_HEADER = re.compile(
-    r"FEATURE\s+SUBJECT(?:\s+COMPARABLE SALE #){3}", re.I)
+    r"FEATURE\s+SUBJECT(?:\s+COMPARABLE SALE (?:#|NO\.)){3}", re.I)
 
 
 def coordinate_headers(lines, ws):
@@ -412,7 +412,7 @@ def coordinate_grid(lines, ws, page_no, edges=(), vertical_edges=(), chars=()):
                 except ArithmeticError:
                     pass
         # Checkbox glyph precedes its associated sign in this layout.
-        check = re.fullmatch(r"(√\s*)?\+\s*(√\s*)?-\s*\$\s*"+NUMBER, nt)
+        check = re.fullmatch(r"((?:√|X)\s*)?\+\s*((?:√|X)\s*)?-\s*\$\s*"+NUMBER, nt)
         if check and bool(check[1]) != bool(check[2]) and ne["value"] is not None:
             checkbox = "+" if check[1] else "-"
             ne["checkboxSign"] = checkbox
@@ -634,7 +634,7 @@ def first_page_fields(page, page_no):
     )
     def anchors(label):
         if label == "Finished area above grade":
-            return page.search(r"Finished area\s*above grade", regex=True) or []
+            return page.search(r"Finished area\s*above\s*grade", regex=True) or []
         return page.search(label, regex=False) or []
     if not anchors("Borrower") or not all(len(anchors(label)) == 1 for label in (
             "Property Address", "Contract Price", "Year Built",
@@ -755,7 +755,7 @@ def first_page_subject_fields(page, page_no):
 def first_page_above_grade(page, page_no):
     labels = ("Finished area above grade contains:", "Rooms", "Bedrooms", "Bath(s)",
               "Square Feet of Gross Living Area Above Grade")
-    start = page.search(r"Finished area\s*above grade contains:", regex=True) or []
+    start = page.search(r"Finished area\s*above\s*grade contains:", regex=True) or []
     if len(start) != 1:
         return {}
     anchors = [start[0]]
@@ -2027,6 +2027,20 @@ def parse(path):
                         match = LEGACY_VALUE.fullmatch(current)
                         if match:
                             final.append(evidence(match[1], n, [line[k] for k in ("x0", "top", "x1", "bottom")]))
+                        elif (re.search(r"subject of this report is\s*\$$", current, re.I)
+                              and any(re.match(r"^as of\b.*effective date of this appraisal", clean(follow["text"]), re.I)
+                                      and 0 < follow["top"] - line["top"] < 20
+                                      for follow in lines)):
+                            # ACI overlays its amount at a slightly different
+                            # baseline. Require the legal reconciliation anchor,
+                            # currency marker, and following effective-date row.
+                            row = sorted(words(ws, (line["x0"], line["top"] - 3,
+                                                     page.width, line["bottom"] + 3)),
+                                         key=lambda w: w["x0"])
+                            raw = clean(" ".join(w["text"] for w in row))
+                            m = re.search(rf"subject of this report is\s*\$\s*({NUMBER})$", raw, re.I)
+                            if m:
+                                final.append(evidence(m[1], n, matched_word_bbox(row, m)))
                     if len(found) == 1:
                         m = re.fullmatch(rf"Indicated Value by Sales Comparison Approach\s*\$\s*({NUMBER})", current, re.I)
                         if m:
