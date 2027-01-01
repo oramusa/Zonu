@@ -177,6 +177,25 @@ try {
     const comparableHeaders = await page.$$eval('th', elements=>elements.map(el=>el.innerText).filter(t=>/^Comp #/.test(t)));
     assert.ok(comparableHeaders.some(t=>t.startsWith('Comp #4')));
     assert.equal(comparableHeaders.some(t=>t.startsWith('Comp #3')),false);
+    const coverageHeaders=await page.$$eval('[data-comp-coverage]',els=>els.map(e=>[Number(e.dataset.compCoverage),e.innerText]));
+    assert.deepEqual(coverageHeaders,result._scoreDetail.compScores.map(c=>[c.compNumber,c.total+' / 7 assessed']));
+    const actualRiskCells=await page.$$eval('[data-risk-state]',els=>els.map(e=>({comp:Number(e.dataset.riskComp),field:e.dataset.riskField,state:e.dataset.riskState,text:e.innerText})));
+    assert.equal(actualRiskCells.length,7*result.salesComparison.comps.length);
+    for(const c of result._scoreDetail.compScores) {
+      const cells=actualRiskCells.filter(e=>e.comp===c.compNumber);
+      assert.equal(cells.filter(e=>e.state!=='not-assessed').length,c.total);
+      for(const flag of c.flags) {
+        const field=({interiorQuality:'qualityOfConstruction',interiorCondition:'condition'})[flag.fieldKey]||flag.fieldKey;
+        assert.equal(cells.find(e=>e.field===field)?.state,flag.severity==='red'?'major':'minor');
+      }
+    }
+    assert.ok(actualRiskCells.some(e=>e.state==='not-assessed'&&e.text.includes('Not assessed')));
+    assert.ok(actualRiskCells.some(e=>e.state==='major'&&e.text.includes('Major')));
+    if(process.env.LOCAL_PDF_COVERAGE_SCREENSHOT) {
+      await page.setViewport({width:1440,height:900});
+      await page.evaluate(()=>document.querySelector('[data-risk-field="grossLivingArea"]').scrollIntoView({block:'center'}));
+      await page.screenshot({path:process.env.LOCAL_PDF_COVERAGE_SCREENSHOT});
+    }
     await click('Flags ('+result.flags.length+')');
     await contains('Preliminary internal risk indicators');
     await contains('Bounds:');
@@ -206,6 +225,8 @@ try {
     assert.match(pdfText,/Not assessed/);
     assert.match(pdfText,/Bounds:/);
     assert.match(pdfText,/Comparable check coverage/);
+    assert.match(pdfText,/\d+ \/ 7 assessed/);
+    assert.match(pdfText,/Checked does not mean compliant/);
     assert.doesNotMatch(pdfText,/No Concerns Found|appraisal looks clean/i);
     assert.equal((await fetch(config.frontendUrl+'/api/history/'+id+'/export',{method:'POST',headers:headers(other)})).status,403);
     assert.equal((await fetch(config.frontendUrl+'/api/history/'+id+'/export',{method:'POST'})).status,401);
@@ -246,6 +267,10 @@ try {
     assert.match(cells[2].text,/Expected: \$295,000\.00/);
     assert.match(cells[2].text,/Reported: \$295,000\.01/);
     assert.match(cells[2].text,/Difference: \+\$0\.01/);
+    const standardStates=await page.$$eval('[data-risk-comp="4"]',els=>Object.fromEntries(els.map(e=>[e.dataset.riskField,e.dataset.riskState])));
+    assert.equal(standardStates.grossLivingArea,'checked');
+    assert.equal(standardStates.netAdjustmentPct,'not-assessed');
+    assert.equal(standardStates.grossAdjustmentPct,'not-assessed');
     const exported = page.waitForResponse(r=>r.url().endsWith('/api/history/'+standardId+'/export'),{timeout:60000});
     await page.evaluate(()=>[...document.querySelectorAll('button')].find(b=>b.textContent.trim()==='Download Report').click());
     const download = await exported;
@@ -260,6 +285,8 @@ try {
     const rawText = execFileSync('pdftotext',[output,'-'],{encoding:'utf8'});
     const printedCards = [...rawText.matchAll(/Source mismatch\s*·\s*Page (\d+)\s+Expected:\s*\$295,000\.00\s+Reported:\s*\$295,000\.01\s+Difference:\s*\+\$0\.01/g)];
     assert.deepEqual(printedCards.map(card=>card[1]),['1','1','2']);
+    assert.match(rawText,/\bChecked\b/);
+    assert.match(rawText,/Not assessed/);
     console.log('PASS: actual one-cent mismatch in evidence panel, exact Compare Homes cells and PDF');
   }
 

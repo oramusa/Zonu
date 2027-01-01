@@ -1,4 +1,5 @@
 import LocalPdfReviewPanel from "./LocalPdfReviewPanel";
+import { LOCAL_CHECKS, localComparableCoverage } from "./localPdfCoverage";
 import { comparableDiscrepancies, formatDiscrepancyValue } from "./localPdfDiscrepancies";
 import { LocalPdfRiskFindings, LocalPdfFairHousingPending } from "./LocalPdfRiskReview";
 import { isLocalPdf, FIELD_GROUPS, FIELD_TOOLTIPS, parseDollar, parseSqft, recFromScore, diffLevel, buildSubjectValues, getAllFields, computeCompScore, scoreColor, sevColor, normalizeFlagSeverity, flagDisplayTitle, flagDisplayMessage, recBadge, computeScore, plainLanguageSummary, plainLanguageIcon } from "./reportHelpers";
@@ -135,11 +136,9 @@ export function CompareTable(props) {
   var sv = scoreDetail.subjectValues || buildSubjectValues(result);
   var compScoresList = scoreDetail.compScores || [];
   var preliminary = localPdf && scoreDetail.preliminary === true;
-  function localComp(c) {
-    if (!preliminary || comps.filter(x => x.compNumber === c.compNumber).length !== 1) return null;
-    var found = compScoresList.filter(x => x.compNumber === c.compNumber);
-    return found.length === 1 ? found[0] : null;
-  }
+  const coverages = localPdf ? comps.map(c => localComparableCoverage(result,c)) : [];
+  const riskLabels = {major:"Major",minor:"Minor",checked:"Checked", "not-assessed":"Not assessed"};
+  const riskKeys = new Set(LOCAL_CHECKS.map(check=>check.key));
   var av = (result.salesComparison && result.salesComparison.appraisedValue) || "";
   var gl = (result.siteAndImprovements && result.siteAndImprovements.grossLivingArea) || "";
   var groups = localPdf ? FIELD_GROUPS.map(function(g) {
@@ -247,7 +246,7 @@ export function CompareTable(props) {
         </div>
       ) : null}
 
-      {localPdf ? <div style={{marginTop:8,fontSize:11.5,color:"#64748b"}}>{preliminary ? 'Preliminary internal risk findings: red = major, yellow = minor; unhighlighted fields may be unevaluated. No overall risk score.' : 'Source values only — risk highlighting pending verification.'} Source mismatch labels indicate extraction arithmetic requiring review, not risk findings.</div> : <div style={{ marginTop: 8, display: "flex", gap: 16, flexWrap: "wrap", fontSize: 11.5, color: "#64748b" }}>
+      {localPdf ? <div style={{marginTop:8,fontSize:11.5,color:"#64748b"}}>{preliminary ? 'Preliminary checks: Major / Minor = internal thresholds exceeded; Checked = no threshold exceeded; Not assessed = no verified assessment. Other rows are source values only. Checked does not mean compliant. No overall risk score.' : 'Source values only — risk checks not assessed.'} Source mismatch labels indicate extraction arithmetic requiring review, not risk findings.</div> : <div style={{ marginTop: 8, display: "flex", gap: 16, flexWrap: "wrap", fontSize: 11.5, color: "#64748b" }}>
         <span style={{ display: "flex", alignItems: "center", gap: 6 }}><span style={{ width: 10, height: 10, borderRadius: 2, background: "#fecaca", display: "inline-block" }}></span> More than 10% difference</span>
         <span style={{ display: "flex", alignItems: "center", gap: 6 }}><span style={{ width: 10, height: 10, borderRadius: 2, background: "#fde68a", display: "inline-block" }}></span> Differs from subject</span>
       </div>}
@@ -291,17 +290,25 @@ export function CompareTable(props) {
                   <div style={{ fontSize: 10.5, opacity: 0.9 }}>{localPdf ? (result.subject?.address || "") : ((result.subject && result.subject.address) || "").split(",")[0]}</div>
                 </th>
                 {comps.map(function (c, i) {
-                  var compResult = localPdf ? (localComp(c) || { total: 0, score: null }) : (compScoresList[i] || computeCompScore(c, sv, allFields));
+                  var coverage = coverages[i];
+                  var compResult = localPdf ? null : (compScoresList[i] || computeCompScore(c, sv, allFields));
+                  const majorCount = coverage ? Object.values(coverage.states).filter(s=>s==="major").length : 0;
+                  const minorCount = coverage ? Object.values(coverage.states).filter(s=>s==="minor").length : 0;
                   return (
                     <th key={i} style={{ background: "#1e3a56", color: "#fff", padding: big ? "6px 14px" : "11px 14px", textAlign: "center", minWidth: 110, fontWeight: 600 }}>
                       <div style={{ display: big ? "flex" : "block", alignItems: "center", justifyContent: "center", gap: 8, flexWrap: "wrap" }}>
                         <div style={{ fontWeight: 700 }}>Comp #{c.compNumber || (i + 1)}</div>
                         <div style={{ fontSize: 10.5, opacity: 0.75 }}>{localPdf ? (c.address || "") : (c.address || "").split(",")[0]}</div>
                         {c.page && !big ? <div style={{ fontSize: 9.5, opacity: 0.55, marginTop: 2 }}>{localPdf ? "Page " + c.page : c.page}</div> : null}
-                        {compResult.total > 0 ? (
+                        {localPdf ? <div style={{fontSize:10,marginTop:4,color:"#e2e8f0"}} data-comp-coverage={c.compNumber ?? ""}>{coverage ? coverage.checked.length + " / " + LOCAL_CHECKS.length + " assessed" : "Coverage unavailable"}</div> : null}
+                        {localPdf && (majorCount || minorCount) ? <div style={{display:"flex",justifyContent:"center",gap:4,marginTop:3,fontSize:10}}>
+                          {majorCount > 0 ? <span style={{background:"#fecaca",color:"#7f1d1d",padding:"1px 5px",borderRadius:4}}>{majorCount} major</span> : null}
+                          {minorCount > 0 ? <span style={{background:"#fde68a",color:"#78350f",padding:"1px 5px",borderRadius:4}}>{minorCount} minor</span> : null}
+                        </div> : null}
+                        {!localPdf && compResult.total > 0 ? (
                           <div style={{ marginTop: big ? 0 : 6, display: "flex", flexDirection: big ? "row" : "column", alignItems: "center", gap: big ? 6 : 3 }}>
-                            {localPdf ? <div style={{fontSize:10}}>Preliminary findings</div> : <><div style={{ fontSize: big ? 12 : 15, fontWeight: 800, color: scoreColor(compResult.score) }}>{compResult.score}</div>
-                            {!big ? <div style={{ fontSize: 9, opacity: 0.65 }}>risk score</div> : null}</>}
+                            <div style={{ fontSize: big ? 12 : 15, fontWeight: 800, color: scoreColor(compResult.score) }}>{compResult.score}</div>
+                            {!big ? <div style={{ fontSize: 9, opacity: 0.65 }}>risk score</div> : null}
                             <div style={{ display: "flex", justifyContent: "center", gap: 6, fontSize: 10 }}>
                               {compResult.red > 0 ? <span style={{ background: "#fecaca", color: "#7f1d1d", padding: "1px 6px", borderRadius: 4, fontWeight: 700 }}>{compResult.red}</span> : null}
                               {compResult.yellow > 0 ? <span style={{ background: "#fde68a", color: "#78350f", padding: "1px 6px", borderRadius: 4, fontWeight: 700 }}>{compResult.yellow}</span> : null}
@@ -333,22 +340,15 @@ export function CompareTable(props) {
                           <td style={{ padding: "9px 14px", textAlign: "center", fontWeight: 700, color: "#0D9488", background: "rgba(13,148,136,0.08)", borderRight: "1px solid #D8DEE7" }}>{displayValue(s, f.key)}</td>
                           {comps.map(function (c, ci) {
                             var v = (localPdf && f.key === 'pricePerSqft' ? c.pricePerSqFt : c[f.key]) ?? "—";
-                            // Real backend-computed severity for this exact
-                            // (comp, field) pair — scoring.js's real
-                            // thresholds/weights/ordinal-step logic, not the
-                            // generic fallback diffLevel() below. A comp
-                            // with a flags array but no entry for this
-                            // fieldKey means backend evaluated it and found
-                            // no mismatch — correctly renders as unhighlighted,
-                            // not as "unknown".
+                            // Local-only statuses come from saved, identified
+                            // backend coverage, never client-side inference.
                             var compFlags = compScoresList[ci] && compScoresList[ci].flags;
                             var maj, minr;
+                            var riskState = null;
                             if (localPdf) {
-                              var verified = localComp(c);
-                              var key = ({qualityOfConstruction:'interiorQuality',condition:'interiorCondition'})[f.key] || f.key;
-                              var finding = verified?.evaluatedFields?.includes(key) && verified?.flags?.find(fl => fl.fieldKey === key && fl.preliminary === true);
-                              maj = finding?.severity === 'red';
-                              minr = finding?.severity === 'yellow';
+                              riskState = riskKeys.has(f.key) ? (coverages[ci]?.states[f.key] || "not-assessed") : null;
+                              maj = riskState === "major";
+                              minr = riskState === "minor";
                             } else if (compFlags) {
                               var matchedFlag = compFlags.find(function (fl) { return fl.fieldKey === f.key; });
                               maj = !!matchedFlag && matchedFlag.severity === "red";
@@ -366,7 +366,9 @@ export function CompareTable(props) {
                             if (maj) color = "#b91c1c";
                             else if (minr) color = "#92400e";
                             return (
-                              <td key={ci} title={v} style={{
+                              <td key={ci} title={riskState ? String(v) + " — " + riskLabels[riskState] : v}
+                                data-risk-state={riskState || undefined} data-risk-field={riskState ? f.key : undefined}
+                                data-risk-comp={riskState ? c.compNumber : undefined} style={{
                                 padding: "9px 14px",
                                 textAlign: "center",
                                 background: bg,
@@ -378,6 +380,7 @@ export function CompareTable(props) {
                                 textOverflow: "ellipsis",
                                 whiteSpace: discrepancies.length ? "normal" : "nowrap"
                               }}>{displayValue(v, f.key)}
+                                {riskState ? <div style={{fontSize:10,lineHeight:1.2,marginTop:2,fontWeight:500,color:maj?"#b91c1c":minr?"#92400e":riskState==="checked"?"#334155":"#64748b"}}>{riskLabels[riskState]}</div> : null}
                                 {discrepancies.map((issue,i) => {
                                   const percent = f.key === "grossAdjustmentPct";
                                   return <div key={i} data-source-mismatch={issue.code} data-comp-number={c.compNumber}

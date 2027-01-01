@@ -501,3 +501,23 @@ the serial reruns passed without changing production export limits.
 The test-only queue harness timeout is bounded at 90 seconds for
 slower shared workers. No hosted AI calls, live queue verification,
 independent vendor acceptance or production release are implied.
+
+### Compare Homes per-field assessment status — 2027-01-01
+
+Compare Homes and the Flags coverage section now share the same seven
+supported preliminary checks. Comparable headers show assessed coverage
+and major/minor counts; supported cells explicitly show Major, Minor,
+Checked (no internal threshold exceeded), or Not assessed. Other rows
+remain source-only. Missing, contradictory, duplicate or unavailable
+saved coverage cannot become a clean check. Legacy quality and condition
+each count once only when both mapped backend fields were assessed.
+The downloadable PDF uses the same statuses; none assert compliance.
+
+155 Python, 333 backend and 13 frontend tests passed (501 total);
+frontend lint/build and the isolated browser/PDF queue harness passed.
+The synthetic browser run checked exact comparable coverage and major
+findings under a custom internal threshold, then confirmed standard
+threshold GLA checks and abstention on arithmetic-disputed adjustments.
+An actual screenshot was captured from the synthetic app. Independent
+vendor acceptance, live queue verification and production deployment
+remain outside this evidence.

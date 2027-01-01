@@ -44,20 +44,31 @@ test('CompareTable renders only verified preliminary flags by comparable identit
       extractionAudit: { method: 'local-pdfplumber' },
       salesComparison: { comps: [{compNumber: 4, qualityOfConstruction:'Q2', condition:'C2', grossLivingArea:'1300'}, {compNumber: 7, qualityOfConstruction:'Q4', condition:'C4'}] },
       _scoreDetail: { score:null, preliminary:true, subjectValues:{qualityOfConstruction:'Q3',condition:'C3'}, compScores:[
-        {compNumber:7,total:1,evaluatedFields:['interiorQuality'],red:1,flags:[{fieldKey:'interiorQuality',severity:'red',preliminary:true}]},
-        {compNumber:4,total:1,evaluatedFields:['interiorQuality'],yellow:1,flags:[{fieldKey:'interiorQuality',severity:'yellow',preliminary:true},{fieldKey:'interiorCondition',severity:'red',preliminary:true}]}
+        {compNumber:7,total:1,evaluatedFields:['interiorQuality','exteriorQuality'],unevaluatedFields:['interiorCondition','exteriorCondition'],red:1,flags:[{fieldKey:'interiorQuality',severity:'red',preliminary:true}]},
+        {compNumber:4,total:1,evaluatedFields:['interiorQuality','exteriorQuality','grossLivingArea'],unevaluatedFields:['interiorCondition','exteriorCondition'],yellow:1,flags:[{fieldKey:'interiorQuality',severity:'yellow',preliminary:true},{fieldKey:'interiorCondition',severity:'red',preliminary:true}]}
       ]}
     };
     const render = () => renderToStaticMarkup(React.createElement(CompareTable,{result,printMode:true}));
     const html = render();
     assert.match(html, /Comp #4/);
     assert.match(html, /Comp #7/);
-    assert.match(html, /background:#fffbeb[^>]*>Q2<\/td>/);
-    assert.match(html, /background:#fef2f2[^>]*>Q4<\/td>/);
-    assert.match(html, /background:transparent[^>]*>C2<\/td>/);
+    assert.match(html, /data-risk-state="minor" data-risk-field="qualityOfConstruction" data-risk-comp="4"[^>]*background:#fffbeb[^>]*>Q2<div[^>]*>Minor<\/div>/);
+    assert.match(html, /data-risk-state="major" data-risk-field="qualityOfConstruction" data-risk-comp="7"[^>]*background:#fef2f2[^>]*>Q4<div[^>]*>Major<\/div>/);
+    assert.match(html, /data-risk-state="not-assessed" data-risk-field="condition" data-risk-comp="4"[^>]*>C2<div[^>]*>Not assessed<\/div>/);
+    assert.match(html, /data-risk-state="checked" data-risk-field="grossLivingArea" data-risk-comp="4"[^>]*>1,300 sq ft<div[^>]*>Checked<\/div>/);
+    assert.match(html, /data-comp-coverage="4">2 \/ 7 assessed/);
+    assert.match(html, /data-comp-coverage="7">1 \/ 7 assessed/);
+    assert.doesNotMatch(html, /data-risk-field="salePrice"/);
     assert.doesNotMatch(html, />risk score<\/div>/);
+    result._scoreDetail.abstentionReason='multiple_first_page_records';
+    assert.doesNotMatch(render(),/data-risk-state="(?:checked|major|minor)"/);
+    delete result._scoreDetail.abstentionReason;
+    result._scoreDetail.compScores.push({...result._scoreDetail.compScores[1]});
+    assert.match(render(), /data-comp-coverage="4">Coverage unavailable/);
+    result._scoreDetail.compScores.pop();
     result._scoreDetail.preliminary = false;
     assert.doesNotMatch(render(), /background:#(?:fffbeb|fef2f2)/);
+    assert.doesNotMatch(render(), /data-risk-state="checked"/);
   } finally { await server.close(); }
 });
 
@@ -145,9 +156,9 @@ test('local comparable coverage counts legacy ratings once and does not infer ab
   const server = await createServer({server:{middlewareMode:true,hmr:false},appType:'custom',optimizeDeps:{noDiscovery:true,include:[]}});
   try {
     const { LocalPdfRiskFindings } = await server.ssrLoadModule('/src/LocalPdfRiskReview.jsx');
-    const result = {flags:[],salesComparison:{comps:[{compNumber:1},{compNumber:4},{compNumber:5}]},_scoreDetail:{compScores:[
-      {compNumber:4,evaluatedFields:['grossLivingArea','interiorQuality','exteriorQuality','interiorCondition'],unevaluatedFields:['exteriorCondition','site','actualAge','netAdjustmentPct','grossAdjustmentPct']},
-      {compNumber:1,evaluatedFields:[],unevaluatedFields:['grossLivingArea']},
+    const result = {flags:[],salesComparison:{comps:[{compNumber:1},{compNumber:4,grossLivingArea:'1000',qualityOfConstruction:'Q3',condition:'C3'},{compNumber:5}]},_scoreDetail:{preliminary:true,compScores:[
+      {compNumber:4,flags:[],evaluatedFields:['grossLivingArea','interiorQuality','exteriorQuality','interiorCondition'],unevaluatedFields:['exteriorCondition','site','actualAge','netAdjustmentPct','grossAdjustmentPct']},
+      {compNumber:1,flags:[],evaluatedFields:[],unevaluatedFields:['grossLivingArea']},
     ]}};
     const render = r => renderToStaticMarkup(React.createElement(LocalPdfRiskFindings,{result:r}));
     const markup = render(result);

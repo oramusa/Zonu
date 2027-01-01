@@ -1,14 +1,4 @@
-// Legacy Form 1004 has one quality and one condition rating, not separate
-// interior/exterior measurements. Count each supported check once.
-const LOCAL_CHECKS = [
-  ["Gross living area", ["grossLivingArea"]],
-  ["Actual age", ["actualAge"]],
-  ["Site", ["site"]],
-  ["Quality of construction", ["interiorQuality", "exteriorQuality"]],
-  ["Condition", ["interiorCondition", "exteriorCondition"]],
-  ["Net adjustment %", ["netAdjustmentPct"]],
-  ["Gross adjustment %", ["grossAdjustmentPct"]],
-];
+import { LOCAL_CHECKS, localComparableCoverage } from "./localPdfCoverage";
 
 function ComparableCoverage({result}) {
   const scores = result._scoreDetail?.compScores;
@@ -20,17 +10,14 @@ function ComparableCoverage({result}) {
     <h4 style={{margin: "8px 0"}}>Comparable check coverage</h4>
     <p style={{color: "#64748b", fontSize: 12}}>Only seven preliminary comparable checks are supported. Other fields and Fair Housing narratives remain outside this coverage. Checked does not mean compliant.</p>
     {comps.map((comp, index) => {
-      const matches = scores.filter(s => s.compNumber === comp.compNumber);
-      const score = matches.length === 1 ? matches[0] : null;
-      const valid = comps.filter(c => c.compNumber === comp.compNumber).length === 1 &&
-        Array.isArray(score?.evaluatedFields) && Array.isArray(score?.unevaluatedFields);
-      if (!valid) return <p key={index} style={{fontSize: 12}}>Comp #{comp.compNumber ?? "Unknown"}: Coverage unavailable.</p>;
-      const checked = LOCAL_CHECKS.filter(([,keys]) => keys.every(k => score.evaluatedFields.includes(k) && !score.unevaluatedFields.includes(k)));
+      const coverage = localComparableCoverage(result,comp);
+      if (!coverage) return <p key={index} style={{fontSize: 12}}>Comp #{comp.compNumber ?? "Unknown"}: Coverage unavailable.</p>;
+      const checked = coverage.checked;
       const notChecked = LOCAL_CHECKS.filter(check => !checked.includes(check));
       return <div key={index} style={{border: "1px solid #D8DEE7", borderRadius: 6, padding: 8, marginBottom: 6, breakInside: "avoid", fontSize: 12}}>
         <strong>Comp #{comp.compNumber}: {checked.length} of {LOCAL_CHECKS.length} preliminary checks evaluated</strong>
-        <div>Checked: {checked.map(([label]) => label).join(", ") || "None"}</div>
-        <div>Not checked: {notChecked.map(([label]) => label).join(", ") || "None within the seven supported checks"}</div>
+        <div>Checked: {checked.map(check => check.label).join(", ") || "None"}</div>
+        <div>Not checked: {notChecked.map(check => check.label).join(", ") || "None within the seven supported checks"}</div>
       </div>;
     })}
   </div>;
