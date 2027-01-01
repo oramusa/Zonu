@@ -9,3 +9,7 @@ CREATE TABLE IF NOT EXISTS private_pdf_sources (
   ready_at TIMESTAMPTZ,
   removed_at TIMESTAMPTZ
 );
+
+-- Durable expiry authorization prevents reopening even if Redis replays
+-- an older payload after the reference's terminal failure was claimed.
+ALTER TABLE private_pdf_sources ADD COLUMN IF NOT EXISTS expiry_claimed_at TIMESTAMPTZ;

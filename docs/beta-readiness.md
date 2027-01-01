@@ -519,3 +519,51 @@ gates. No production schema, deployment, billing or paid AI changed.
 All 391 backend, 162 Python and 16 frontend tests passed (569 total);
 frontend lint and build passed. The original inline durable restart
 fixture also passed, preserving its documented AOF retention boundary.
+
+## Development checkpoint — 2027-01-01 (failed reference source expiry)
+
+The experimental reference path now has a dedicated failure-expiry
+lifecycle without modifying the legacy inline-source sweep. A candidate
+must be an aged (24-hour eligibility threshold), completed failure in
+the queue with a matching authoritative SQL owner/source association and
+terminal error. Redis atomically verifies its terminal timestamp, job
+name and exact source identity, absence of a lock and conflicting active
+or waiting membership. It replaces the payload with an expired marker
+and **retains the opaque reference** in both the job and a durable claim
+index. A retry that races before the claim preserves the source; a retry
+after the claim cannot reach the parser. SQL records expiry authorization
+before file removal and refuses the old payload even if it is replayed.
+Only after confirmed unlink and durable SQL removal evidence does Redis
+replace the reference with the minimal expired tombstone and remove the
+claim index. The SQL sweep can also resume previously authorized cleanup
+independently of Redis. Missing-file retries sync the private directory
+before recording removal.
+
+An actual isolated PostgreSQL/Redis/BullMQ fixture passed. Fresh, active,
+waiting, locked, mismatched-reference and actually retried jobs retained
+their sources. A filesystem permission failure retained its claim and
+pointer; an interrupted claim before SQL authorization retained the
+source; a simulated lost acknowledgement after SQL+unlink retained
+cleanup evidence. Restored permissions and a newly constructed sweeper
+completed all pending claims, and an actual expired-source retry failed
+before any parser input access. Legacy inline expiry remained unchanged.
+These are controlled synthetic interruption simulations in real local
+services, not proof of managed Redis disaster recovery or backup erasure.
+
+Remaining gates: durable recovery from provider snapshot/volume loss,
+incomplete upload staging, deleted History rows without a prior durable
+expiry claim, unconfirmed submissions that never reach terminal queue
+evidence, bounded source-store capacity and age-safe orphan reconciliation,
+reference tombstone compaction, other upload paths, and production storage
+selection/approval. A 24-hour eligibility threshold is not an absolute
+deletion guarantee during service outages or backlogs. No production
+schema, billing, deployment, paid AI or real appraisal files changed.
+
+The actual API/worker timer also passed using the durable restart
+harness: an artificially aged failed local-parser reference was removed
+by the ordinary timer (not the fixture), its error remained pollable,
+and a subsequent BullMQ retry was refused before source access with no
+additional allowance consumption. Pending work recovered after the
+disposable durable service restart; exact synthetic PDF bytes remained
+absent from plain AOF. All 392 backend, 162 Python and 16 frontend tests
+passed (570 total); frontend lint and build passed.

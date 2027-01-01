@@ -8,7 +8,7 @@ const directory = process.env.LOCAL_PDF_SOURCE_DIR;
 const store = directory === undefined ? null : await createPrivatePdfSourceStore(directory);
 // Fail startup before accepting an upload if the explicitly opted-in
 // development ledger has not been migrated.
-if (store) await pool.query('SELECT analysis_id, owner_id, source_ref, ready_at, removed_at FROM private_pdf_sources LIMIT 0');
+if (store) await pool.query('SELECT analysis_id, owner_id, source_ref, ready_at, removed_at, expiry_claimed_at FROM private_pdf_sources LIMIT 0');
 const invalid = () => new Error('Private PDF source association is unavailable.');
 
 export const privatePdfSourcesEnabled = Boolean(store);
@@ -42,7 +42,7 @@ export async function resolvePrivatePdfSource(job) {
     return null;
   }
   const row = (await pool.query(
-    `SELECT s.analysis_id, s.owner_id, s.source_ref, s.ready_at, s.removed_at,
+    `SELECT s.analysis_id, s.owner_id, s.source_ref, s.ready_at, s.removed_at, s.expiry_claimed_at,
             a.status, a.result_json IS NOT NULL AS has_result
      FROM private_pdf_sources s LEFT JOIN analyses a
        ON a.id=s.analysis_id AND a.user_id=s.owner_id
@@ -50,7 +50,7 @@ export async function resolvePrivatePdfSource(job) {
   if (!row && !('sourceRef' in data) && job.name !== 'analyze-reference') return null;
   if (!row || job.name !== 'analyze-reference' || job.id !== data.analysisId || row.source_ref !== data.sourceRef ||
       !row.ready_at || !row.status || 'base64Pdf' in data) throw invalid();
-  if (row.removed_at && !(row.status === 'done' && row.has_result)) throw invalid();
+  if (row.expiry_claimed_at || (row.removed_at && !(row.status === 'done' && row.has_result))) throw invalid();
   return { analysisId: row.analysis_id, ownerId: row.owner_id, sourceRef: row.source_ref };
 }
 export async function readPrivatePdfSource(source) {
@@ -104,4 +104,65 @@ export async function sweepCommittedPrivatePdfSources() {
       catch { console.error('Private PDF source cleanup will be retried.'); }
     }
   } finally { sweeping = false; }
+}
+
+// Read only ledger/report metadata before the Redis claim. A current
+// terminal failure and matching authoritative owner are required; orphan
+// and uncertain submissions without terminal queue evidence are separate.
+export async function getFailedPrivatePdfSource(analysisId) {
+  if (!store) return null;
+  return (await pool.query(
+    `SELECT s.source_ref AS "sourceRef" FROM private_pdf_sources s JOIN analyses a
+       ON a.id=s.analysis_id AND a.user_id=s.owner_id
+     WHERE s.analysis_id=$1 AND s.ready_at IS NOT NULL
+       AND s.removed_at IS NULL AND a.status='error' AND a.result_json IS NULL
+       AND a.completed_at IS NOT NULL AND a.error_message IS NOT NULL`, [analysisId])).rows[0] ?? null;
+}
+
+// Called only after the Redis job was atomically made non-reopenable.
+// Record that claim durably before unlinking; on restart, the ledger
+// retains the binding even if the job hash or History row disappears.
+export async function expireClaimedPrivatePdfSource({analysisId,sourceRef}) {
+  if (!store) return false;
+  await pool.query(
+    `UPDATE private_pdf_sources s SET expiry_claimed_at=now()
+     FROM analyses a WHERE s.analysis_id=$1 AND s.source_ref=$2
+       AND a.id=s.analysis_id AND a.user_id=s.owner_id AND s.ready_at IS NOT NULL
+       AND s.expiry_claimed_at IS NULL AND s.removed_at IS NULL
+       AND a.status='error' AND a.result_json IS NULL
+       AND a.completed_at IS NOT NULL AND a.error_message IS NOT NULL`,[analysisId,sourceRef]);
+  const row=(await pool.query(
+    `SELECT owner_id, removed_at, expiry_claimed_at FROM private_pdf_sources
+     WHERE analysis_id=$1 AND source_ref=$2 AND ready_at IS NOT NULL`,
+    [analysisId,sourceRef])).rows[0];
+  if (!row) return false;
+  // A separately committed success may already have cleaned this source.
+  if (row.removed_at) return true;
+  if (!row.expiry_claimed_at) return false;
+  await store.remove(sourceRef,{analysisId,ownerId:row.owner_id});
+  await pool.query(
+    `UPDATE private_pdf_sources SET removed_at=now()
+     WHERE analysis_id=$1 AND source_ref=$2 AND expiry_claimed_at IS NOT NULL AND removed_at IS NULL`,
+    [analysisId,sourceRef]);
+  return true;
+}
+
+// The SQL claim survives queue hash loss and may be resumed without
+// consulting Redis. No new claim can be inferred from SQL age alone.
+let expiryCursor=null, expirySweeping=false;
+export async function sweepClaimedPrivatePdfSources() {
+  if (!store || expirySweeping) return;
+  expirySweeping=true;
+  try {
+    const {rows}=await pool.query(
+      `SELECT analysis_id AS "analysisId",source_ref AS "sourceRef"
+       FROM private_pdf_sources WHERE expiry_claimed_at IS NOT NULL AND removed_at IS NULL
+        AND ($1::uuid IS NULL OR analysis_id>$1::uuid)
+       ORDER BY analysis_id LIMIT 25`,[expiryCursor]);
+    expiryCursor=rows.length===25?rows.at(-1).analysisId:null;
+    for(const row of rows) {
+      try { await expireClaimedPrivatePdfSource(row); }
+      catch { console.error('Claimed private PDF source cleanup will be retried.'); }
+    }
+  } finally { expirySweeping=false; }
 }

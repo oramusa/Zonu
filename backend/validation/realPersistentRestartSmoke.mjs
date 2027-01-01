@@ -15,7 +15,7 @@ import { Queue } from 'bullmq';
 import jwt from 'jsonwebtoken';
 
 assert.ok(process.argv.includes('--disposable-local-services'));
-assert.ok(process.argv.slice(2).every(arg=>['--disposable-local-services','--active-crash','--private-source'].includes(arg)));
+assert.ok(process.argv.slice(2).every(arg=>['--disposable-local-services','--active-crash','--private-source','--private-source-failure'].includes(arg)));
 const pgBin=process.env.APPRAISAL_TEST_PG_BIN;
 const pgShare=process.env.APPRAISAL_TEST_PG_SHARE;
 const redisBin=process.env.APPRAISAL_TEST_REDIS_SERVER;
@@ -23,6 +23,8 @@ for(const path of [pgBin,pgShare,redisBin]) assert.ok(path&&isAbsolute(path),'Ex
 const dir=await mkdtemp(join(tmpdir(),'appraisal-persistent-smoke-'));
 const pgData=join(dir,'pgdata'), redisData=join(dir,'redis');
 const privateMode=process.argv.includes('--private-source');
+const failureMode=process.argv.includes('--private-source-failure');
+assert.ok(!failureMode||privateMode);
 const sourceDirectory=join(dir,'source-store');
 const secret=randomUUID()+randomUUID();
 const role='appraisal_restart';
@@ -141,7 +143,7 @@ try{
   const sourceRow=async id=>(await db.query('SELECT * FROM private_pdf_sources WHERE analysis_id=$1',[id])).rows[0];
   const assertCleaned=async id=>{
     if(!privateMode)return;
-    const row=await eventually(()=>sourceRow(id),r=>Boolean(r?.removed_at));
+    const row=await eventually(()=>sourceRow(id),r=>Boolean(r?.removed_at),40000);
     assert.equal((await readdir(sourceDirectory)).includes(row.source_ref+'.source'),false);
   };
   const owner=(await db.query("INSERT INTO users(email,password_hash) VALUES('restart-owner@example.test','unused') RETURNING *")).rows[0];
@@ -235,6 +237,35 @@ try{
     assert.equal((await readdir(dir)).filter(name=>name.startsWith('local-appraisal-')).length,0);
     await assertCleaned(interrupted);
     console.log('PASS: active parser, worker, Redis and PostgreSQL interruption recovered the same report in '+Math.round((performance.now()-activeStart)/1000)+' seconds with no second allowance, zero hosted AI, owner isolation and no parser source file.');
+  }
+  if(failureMode) {
+    // Fail the actual local parser, then age only this disposable job to
+    // the existing retention threshold. The ordinary worker timer must
+    // claim and unlink the source, not the fixture.
+    await stop(apiProcess,'SIGTERM',true);
+    const wrapper=join(dir,'fail-parser.sh');
+    await writeFile(wrapper,'#!/bin/sh\ncat >/dev/null\nexit 1\n',{mode:0o700});
+    await startApi(wrapper);
+    const failed=await upload(owner,'failed-reference.pdf');
+    await eventually(()=>queue.getJobState(failed),v=>v==='failed',45000);
+    assert.equal((await get(owner,failed)).status,'error');
+    const failedLedger=await sourceRow(failed);
+    assert.ok(failedLedger.ready_at&&!failedLedger.removed_at);
+    assert.equal((await readdir(sourceDirectory)).includes(failedLedger.source_ref+'.source'),true);
+    const timestamp=Date.now()-86400000-5000;
+    await redis.zadd('bull:appraisal-analysis:failed',timestamp,failed);
+    await redis.hset('bull:appraisal-analysis:'+failed,'finishedOn',timestamp);
+    await assertCleaned(failed);
+    assert.ok((await sourceRow(failed)).expiry_claimed_at);
+    await eventually(async()=>JSON.parse(await redis.hget('bull:appraisal-analysis:'+failed,'data')),v=>v?.sourceExpired===true&&!v.sourceRef,40000);
+    const retried=await queue.getJob(failed);
+    const allowanceBeforeRetry=await allowance();
+    await retried.retry('failed',{resetAttemptsMade:true,resetAttemptsStarted:true});
+    await eventually(()=>queue.getJobState(failed),v=>v==='failed',15000);
+    assert.match((await queue.getJob(failed)).failedReason,/source has expired/);
+    assert.deepEqual(await allowance(),allowanceBeforeRetry);
+    assert.equal((await get(owner,failed)).status,'error');
+    console.log('PASS: actual worker timer expired the aged failed reference source, retained terminal report, rejected subsequent retry and consumed no additional allowance.');
   }
   if(privateMode) {
     assert.equal(await aofContains(source),false);

@@ -75,4 +75,27 @@ test('development reference ledger enforces ownership, preserves uncertain/faile
   assert.equal(staged.ready_at,null);
   await assert.rejects(api.resolvePrivatePdfSource({id:failed,name:'analyze-reference',data:{analysisId:failed,sourceRef:staged.source_ref}}),/association is unavailable/);
   assert.equal(await api.cleanupCommittedPrivatePdfSource({analysisId:randomUUID(),ownerId:owner,sourceRef:randomUUID()}),false);
+  const expiryId=await analysis(owner);
+  const expiry=await api.stagePrivatePdfSource(expiryId,owner,pdf);
+  assert.equal(await api.expireClaimedPrivatePdfSource({analysisId:expiryId,...expiry}),false);
+  assert.equal((await readdir(dir)).includes(expiry.sourceRef+'.source'),true);
+  await db.query("UPDATE analyses SET status='error',completed_at=now(),error_message='Synthetic terminal failure' WHERE id=$1",[expiryId]);
+  assert.deepEqual(await api.getFailedPrivatePdfSource(expiryId),expiry);
+  assert.equal(await api.expireClaimedPrivatePdfSource({analysisId:expiryId,sourceRef:randomUUID()}),false);
+  assert.equal(await api.expireClaimedPrivatePdfSource({analysisId:expiryId,...expiry}),true);
+  const expired=(await db.query('SELECT expiry_claimed_at,removed_at FROM private_pdf_sources WHERE analysis_id=$1',[expiryId])).rows[0];
+  assert.ok(expired.expiry_claimed_at && expired.removed_at);
+  await assert.rejects(api.resolvePrivatePdfSource({id:expiryId,name:'analyze-reference',data:{analysisId:expiryId,...expiry}}),/association is unavailable/);
+  assert.equal(await api.expireClaimedPrivatePdfSource({analysisId:expiryId,...expiry}),true);
+
+});
+
+test('reference expiry module remains inactive without explicit development configuration', async () => {
+  // The main integration test restores environment state. A separate child
+  // verifies default deployment cannot accidentally enable reference mode.
+  const {execFile}=await import('node:child_process');
+  const {promisify}=await import('node:util');
+  const env={...process.env};delete env.LOCAL_PDF_SOURCE_DIR;
+  const script="import('./src/privatePdfQueueSource.js').then(async m=>{if(m.privatePdfSourcesEnabled||await m.expireClaimedPrivatePdfSource({})||await m.getFailedPrivatePdfSource('x'))process.exit(1)})";
+  await promisify(execFile)(process.execPath,['--input-type=module','-e',script],{cwd:new URL('../',import.meta.url),env,timeout:10000});
 });

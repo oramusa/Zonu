@@ -20,7 +20,9 @@ import { createPdfSourceExpirySweep, PDF_QUEUE_RETENTION_OPTIONS, assertPdfSourc
 import { createPdfTombstoneCompactionSweep } from './pdfTombstoneCompaction.js';
 import { createRetentionReaders } from './pdfRetentionAudit.js';
 import { resolvePrivatePdfSource, readPrivatePdfSource, cleanupCommittedPrivatePdfSource,
-  sweepCommittedPrivatePdfSources } from './privatePdfQueueSource.js';
+  sweepCommittedPrivatePdfSources, privatePdfSourcesEnabled, getFailedPrivatePdfSource,
+  expireClaimedPrivatePdfSource, sweepClaimedPrivatePdfSources } from './privatePdfQueueSource.js';
+import { createPrivatePdfFailureExpirySweep } from './privatePdfFailureExpiry.js';
 
 const connection = new IORedis(config.redisUrl, { maxRetriesPerRequest: null });
 const producerConnection = new IORedis(config.redisUrl, {
@@ -35,8 +37,7 @@ const producerConnection = new IORedis(config.redisUrl, {
 // sweep; terminal metadata remains available to repair a missed SQL update.
 // Legacy producers may still carry BullMQ's older lazy-eviction options.
 // This is not a guaranteed wall-clock deletion deadline during outages.
-// Experimental reference jobs use a separate name and retain their source
-// on failure until the retry-safe reference expiry lifecycle is implemented.
+// Experimental reference jobs use a separate retry-safe expiry lifecycle.
 export const analysisQueue = new Queue('appraisal-analysis', {
   connection: producerConnection,
   defaultJobOptions: PDF_QUEUE_RETENTION_OPTIONS,
@@ -104,9 +105,15 @@ const sweep = createPdfFailureSweep({
 const expireSources = createPdfSourceExpirySweep(producerConnection);
 const compactTombstones = createPdfTombstoneCompactionSweep(producerConnection,
   createRetentionReaders(producerConnection, pool).getReportMetadata);
+const expireReferenceSources = privatePdfSourcesEnabled
+  ? createPrivatePdfFailureExpirySweep(producerConnection,{getFailedSource:getFailedPrivatePdfSource,expireClaim:expireClaimedPrivatePdfSource})
+  : null;
 let sweepTimer;
 function reconcileUnfinishedReports() {
+  // Previously authorized SQL claims can be resumed independently of Redis.
+  void sweepClaimedPrivatePdfSources().catch(() => console.error('Claimed private PDF source sweep unavailable.'));
   if (!isPdfQueueReady()) return;
+  if (expireReferenceSources) void expireReferenceSources().catch(() => console.error('Private PDF expiry sweep unavailable.'));
   void sweepCommittedPrivatePdfSources().catch(() => console.error('Private PDF source cleanup sweep unavailable.'));
   void sweep().catch(() => console.error('PDF failure sweep unavailable.'));
   // Independent of PostgreSQL availability and new queue traffic.

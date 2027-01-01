@@ -125,7 +125,7 @@ export async function createPrivatePdfSourceStore(directory) {
     if (!bindingValid(binding)) throw invalid();
     await assertPrivateDirectory();
     try { await lstat(path); }
-    catch (err) { if (err.code === 'ENOENT') return false; throw invalid(); }
+    catch (err) { if (err.code === 'ENOENT') { await syncDirectory(); return false; } throw invalid(); }
     await read(token, binding);
     try { await unlink(path); } catch (err) { if (err.code !== 'ENOENT') throw invalid(); }
     await syncDirectory();

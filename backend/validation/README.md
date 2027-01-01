@@ -205,3 +205,20 @@ retained for future lifecycle reconciliation, not silently deleted.
 Tests in `privatePdfQueueSource.test.js` exercise authoritative binding,
 legacy compatibility, ambiguous submission and committed-result recovery
 using a disposable PGlite database.
+
+### Failed reference source expiry
+
+Run `NODE_ENV=test node validation/realPrivatePdfFailureExpirySmoke.mjs --disposable-local-services`
+on the explicitly dedicated fresh PostgreSQL and Redis test services.
+The synthetic fixture exercises the real BullMQ failure state, a retry
+interleaved between SQL lookup and the Redis claim, active/waiting/locked
+and fresh jobs, a reference mismatch, a filesystem refusal, interruption
+after the Redis claim before SQL authorization, and lost acknowledgement
+after source unlink. Recreating the sweeper resumes durable claim state;
+a subsequent retry of an expired source cannot access the parser input.
+The legacy inline-source sweep remains independent.
+
+For the actual API/worker timer use the persistent restart harness with
+`--private-source --private-source-failure`. It runs a failing local
+parser, ages only its synthetic queue record, and waits for the ordinary
+timer to expire the reference. No production retention setting changes.
