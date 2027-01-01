@@ -561,3 +561,24 @@ context and ambiguous numbering were regression-tested. 156 Python,
 lint/build and the full isolated browser/PDF queue harness. The real
 vendor holdout requirement remains open. No hosted AI or production
 deployment occurred.
+
+### Comparable age review — 2027-01-01
+
+The Fannie Mae 12-month preference now uses a uniquely sourced
+certification effective date with an exact normalized match of complete
+subject-address components from the independent first-page record.
+The submission or signature date does not substitute. Settlement month
+precision is respected: the exact 12-month and same-month boundaries,
+future dates and unresolved status are not classified. Reported older
+sales prompt human review of the rationale, never an automatic violation.
+
+The synthetic end-to-end report has a 2026-12-10 effective date on page
+4, a 2025-10 settled sale on page 2, a 2026-11 settled sale on page 2 and
+an active listing on page 3. Stored review, browser and downloaded PDF
+show the source date, one older and one recent reported sale, and exact
+source pages. Ambiguous, duplicate, unrelated and invalid certification
+date evidence abstains. All 157 Python, 345 backend and 14 frontend
+tests passed (516 total), as did frontend lint/build and the full
+isolated browser/PDF queue harness. Narrative sufficiency, independent
+vendor validation and production verification remain open. No hosted AI
+calls or production deployment occurred.

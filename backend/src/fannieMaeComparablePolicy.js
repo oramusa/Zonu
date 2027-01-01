@@ -60,6 +60,52 @@ function closedCount(numbered) {
     {reportedClosed,reportedNonclosed,unverified,evidence,formatSource:UAD_STATUS});
 }
 
+
+// Effective date is taken only from a uniquely identified certification
+// whose complete subject address matches the independent first-page fields.
+function effectiveDate(raw, context) {
+  const certs=raw.certificationEvidence;
+  if (!Array.isArray(certs) || certs.length!==1) return null;
+  const cert=certs[0], fields=cert.fields||{}, date=fields.effectiveDate;
+  const parts=['propertyAddress','city','state','zipCode'].map(k=>raw.firstPageEvidence[0][k]);
+  const address=fields.subjectAddress;
+  const normalize=v=>String(v).toUpperCase().replace(/,/g,' ').replace(/\s+/g,' ').trim();
+  if (!physical(date)||!physical(address)||date.page!==cert.page||address.page!==cert.page||
+      !parts.every(p=>physical(p)&&p.page===parts[0].page&&p.page!==cert.page)||
+      normalize(address.value)!==normalize(parts.map(p=>p.value).join(' '))) return null;
+  const m=/^(20\d{2})-(\d{2})-(\d{2})$/.exec(String(date.value));
+  const printed=/^(\d{1,2})\/(\d{1,2})\/(20\d{2})$/.exec(String(date.raw));
+  if (!m||!printed||+m[1]!==+printed[3]||+m[2]!==+printed[1]||+m[3]!==+printed[2]) return null;
+  const parsed=new Date(date.value+'T00:00:00Z');
+  if (Number.isNaN(+parsed)||parsed.toISOString().slice(0,10)!==date.value||date.value>context.currentSubmissionDate) return null;
+  return {date,year:+m[1],month:+m[2]};
+}
+function comparableAge(raw,numbered,context) {
+  const effective=effectiveDate(raw,context);
+  if (!effective) return null;
+  let older=0,recent=0,unverified=0,nonclosed=0;
+  const source=[{...cell('Appraisal effective date',effective.date),format:'text'}];
+  for(const comp of numbered){
+    const e=comp.descriptions?.saleDate;
+    const status=saleStatus(e,comp.numberEvidence.page);
+    if(status==='nonclosed'){nonclosed++;continue;}
+    if(status!=='closed'){unverified++;continue;}
+    const m=/^s(\d{2})\/(\d{2});/.exec(e.value.trim());
+    const monthDiff=(effective.year-(2000+(+m[2])))*12+effective.month-(+m[1]);
+    // The century and exact day are not printed; do not infer a prior
+    // century, resolve the 12-month boundary, or assume same-month closure.
+    if(monthDiff>12){older++;source.push({...cell('Reported settlement status (older than 12 months)',e,comp.number),format:'text'});}
+    else if(monthDiff>0&&monthDiff<12){recent++;source.push({...cell('Reported settlement status (within 12 months)',e,comp.number),format:'text'});}
+    else{unverified++;source.push({...cell('Reported settlement status (chronology unverified)',e,comp.number),format:'text'});}
+  }
+  const status=older?'review_required':unverified||!recent?'not_assessed':'observed_recent';
+  const message=older?'At least one reported settled sale is more than 12 calendar months before the matched appraisal effective date. Review the appraiser’s rationale; older sales may be appropriate. Narrative sufficiency has not been assessed.':
+    status==='observed_recent'?'Recognized reported settled sales fall within the recent-sale window at month precision. Narrative, transaction eligibility and overall compliance are not assessed.':
+    'At least one settlement date or its chronology is unverified, or no closed date is available. The exact day is not reported; the boundary month is not classified.';
+  return rule('FN-COMP-AGE','Age of comparable sales','B4-1.3-08',COMPARABLES,status,message,
+    {effectiveDate:effective.date.value,older,recent,unverified,nonclosed,evidence:source,formatSource:UAD_STATUS});
+}
+
 export function evaluateFannieMaeComparablePolicy(parsed,context) {
   if (context.programProfile==='fha' || (context.gse && context.gse!=='fannieMae')) return null;
   const raw=parsed.extractionAudit?.evidence;
@@ -67,7 +113,7 @@ export function evaluateFannieMaeComparablePolicy(parsed,context) {
   if (!local) return null;
   const applicable=context.gse==='fannieMae' && context.reportFormat==='2.6' &&
     typeof context.currentSubmissionDate==='string' && context.currentSubmissionDate>=EFFECTIVE_REFERENCE;
-  const base={version:'fannie-mae-legacy-comparables-2025-06-04-v2',sourceDate:EFFECTIVE_REFERENCE,
+  const base={version:'fannie-mae-legacy-comparables-2025-06-04-v3',sourceDate:EFFECTIVE_REFERENCE,
     applicability:applicable?'selected':'unconfirmed',scoringImpact:'none',advisoryOnly:true,humanReviewRequired:true};
   const unassessed=(reason)=>rule('FN-SCA-RANGE','Indicated sales comparison value range','B4-1.3-09',ADJUSTMENTS,'not_assessed',reason);
   const rules=[
@@ -100,6 +146,7 @@ export function evaluateFannieMaeComparablePolicy(parsed,context) {
     return {...base,rules};
   }
   rules[1]=closedCount(numbered);
+  rules[2]=comparableAge(raw,numbered,context)||rules[2];
   const indicated=raw.indicatedSalesComparisonValue;
   const amount=cents(indicated?.value);
   if (indicated?.status!=='extracted' || amount===null || amount<=0n ||

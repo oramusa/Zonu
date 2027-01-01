@@ -114,3 +114,61 @@ test('status count is independent of indicated value but abstains on unresolved 
   assert.equal(closedRule(f).status,'not_assessed');
   assert.equal(closedRule(withDates(['s10/26;c09/26','s11/26;Unk','Active']),{...context,gse:null}).status,'not_assessed');
 });
+
+function datedFixture(statuses,date='2026-12-10',printed='12/10/2026') {
+  const f=withDates(statuses), raw=f.extractionAudit.evidence;
+  raw.firstPageEvidence=[Object.fromEntries(
+    ['propertyAddress','city','state','zipCode'].map((k,i)=>[k,cell(['1 A ST','OVIEDO','FL','32765'][i],1)]))];
+  raw.certificationEvidence=[{page:4,fields:{
+    subjectAddress:cell('1 A ST, OVIEDO FL 32765',4),
+    effectiveDate:{...cell(date,4),raw:printed}
+  }}];
+  return f;
+}
+const ageRule=(f,ctx=context)=>evaluateFannieMaeComparablePolicy(f,ctx)?.rules.find(r=>r.code==='FN-COMP-AGE');
+test('uses matched appraisal effective date rather than submission or signature date',()=>{
+  const r=ageRule(datedFixture(['s10/25;c09/25','s11/26;Unk','Active']));
+  assert.equal(r.status,'review_required');
+  assert.equal(r.effectiveDate,'2026-12-10');
+  assert.deepEqual([r.older,r.recent,r.unverified,r.nonclosed],[1,1,0,1]);
+  assert.deepEqual(r.evidence.map(e=>[e.compNumber,e.page]),[[undefined,4],[1,2],[2,2]]);
+  assert.match(r.message,/Narrative sufficiency has not been assessed/);
+});
+test('twelve-month boundary, same-month and future dates abstain without exact settlement day',()=>{
+  for(const value of ['s12/25;Unk','s12/26;Unk','s01/27;Unk','s01/99;Unk']){
+    const r=ageRule(datedFixture([value,'s11/26;Unk','Active']));
+    assert.equal(r.status,'not_assessed');
+    assert.equal(r.older,0);
+    assert.equal(r.unverified,1);
+  }
+  const r=ageRule(datedFixture(['s01/26;Unk','s11/26;Unk','Active']));
+  assert.equal(r.status,'observed_recent');
+  assert.equal(r.recent,2);
+});
+test('older sale prompts review even if another status is unknown; no narrative compliance inferred',()=>{
+  const r=ageRule(datedFixture(['s11/25;Unk',null,'Active']));
+  assert.equal(r.status,'review_required');
+  assert.equal(r.older,1);
+  assert.equal(r.unverified,1);
+});
+test('effective-date review abstains on absent, unrelated, ambiguous and impossible certification evidence',()=>{
+  const statuses=['s10/25;Unk','s11/26;Unk','Active'];
+  for(const mutate of [
+    r=>delete r.certificationEvidence,
+    r=>r.certificationEvidence.push(r.certificationEvidence[0]),
+    r=>r.certificationEvidence[0].fields.subjectAddress.value='2 A ST OVIEDO FL 32765',
+    r=>r.firstPageEvidence[0].zipCode.page=2,
+    r=>r.certificationEvidence[0].fields.effectiveDate.page=3,
+    r=>r.certificationEvidence[0].fields.effectiveDate.raw='12/11/2026',
+    r=>r.certificationEvidence[0].fields.effectiveDate.bbox=null,
+  ]){
+    const f=datedFixture(statuses);
+    mutate(f.extractionAudit.evidence);
+    const r=ageRule(f);
+    assert.equal(r.status,'not_assessed');
+    assert.equal(r.effectiveDate,undefined);
+  }
+  for(const [date,printed] of [['2026-02-30','02/30/2026'],['2027-02-01','02/01/2027']]){
+    assert.equal(ageRule(datedFixture(statuses,date,printed)).effectiveDate,undefined);
+  }
+});

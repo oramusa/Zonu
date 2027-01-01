@@ -14,7 +14,7 @@ from cli import benchmark, measured
 from parser import parse, evidence
 
 
-def fixture(path, *, conflict=False, bad_total=False, scan=False, continuation=True, duplicate=False, legacy_value=False, positive=False, bad_net=False, first_gla=None, sale_price="$300,000", comp_gla="1,700 sq. ft.", adjusted_price=None, above_grade_label="Finished area above grade contains:", contiguous=False, indicated_value=None, sale_statuses=None):
+def fixture(path, *, conflict=False, bad_total=False, scan=False, continuation=True, duplicate=False, legacy_value=False, positive=False, bad_net=False, first_gla=None, sale_price="$300,000", comp_gla="1,700 sq. ft.", adjusted_price=None, above_grade_label="Finished area above grade contains:", contiguous=False, indicated_value=None, sale_statuses=None, cert_effective_date=None):
     c = Canvas(str(path), pagesize=(612, 792), invariant=1)
     if first_gla is not None:
         c.setFont("Helvetica", 8)
@@ -30,6 +30,9 @@ def fixture(path, *, conflict=False, bad_total=False, scan=False, continuation=T
             (420, 210, "Square Feet of Gross Living Area Above Grade"),
         ):
             c.drawString(x, y, value)
+        if cert_effective_date:
+            for x, value in ((110,"1 A ST"),(315,"City"),(345,"OVIEDO"),(450,"State"),(475,"FL"),(510,"Zip Code"),(555,"32765")):
+                c.drawString(x,750,value)
         c.showPage()
     if scan:
         c.drawImage(ImageReader(Image.new("RGB", (75, 75), "gray")), 30, 300)
@@ -77,6 +80,13 @@ def fixture(path, *, conflict=False, bad_total=False, scan=False, continuation=T
                     c.drawString(30, 416, "Final Opinion of Market Value: $305,000")
             if i == 0 and continuation:
                 c.showPage()
+    if cert_effective_date:
+        c.showPage()
+        c.setFont("Helvetica", 8)
+        for x,y,value in ((30,740,"APPRAISER"),(340,740,"SUPERVISORY APPRAISER"),
+                          (30,720,"Effective Date of Appraisal"),(150,720,cert_effective_date),
+                          (30,700,"ADDRESS OF PROPERTY APPRAISED"),(190,700,"1 A ST OVIEDO FL 32765")):
+            c.drawString(x,y,value)
     c.save()
 
 
@@ -86,6 +96,19 @@ class ParserTests(unittest.TestCase):
         self.addCleanup(self.dir.cleanup)
         self.pdf = Path(self.dir.name) / "synthetic.pdf"
 
+
+    def test_effective_date_fixture_links_subject_certification(self):
+        fixture(self.pdf, first_gla="1,850", contiguous=True, cert_effective_date="12/10/2026",
+                sale_statuses={1:"s10/25;c09/25",2:"s11/26;Unk",3:"Active"})
+        result = parse(self.pdf)
+        first, = result["firstPageEvidence"]
+        self.assertEqual([first[k]["value"] for k in ("propertyAddress","city","state","zipCode")],
+                         ["1 A ST","OVIEDO","FL","32765"])
+        cert, = result["certificationEvidence"]
+        self.assertEqual(cert["fields"]["subjectAddress"]["value"],"1 A ST OVIEDO FL 32765")
+        self.assertEqual(cert["fields"]["effectiveDate"]["value"],"2026-12-10")
+        self.assertEqual(cert["fields"]["effectiveDate"]["page"],4)
+        self.assertEqual(result["issues"], [])
 
     def test_table_sale_status_description_source(self):
         fixture(self.pdf, first_gla="1,850", contiguous=True,
