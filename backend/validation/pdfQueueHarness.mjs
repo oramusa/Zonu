@@ -56,7 +56,7 @@ try {
   const password = 'Synthetic!Browser42';
   const owner = (await db.query("INSERT INTO users(email,password_hash) VALUES ('pdf-owner@example.test',$1) RETURNING *", [await hashPassword(password)])).rows[0];
   const other = (await db.query("INSERT INTO users(email,password_hash) VALUES ('pdf-other@example.test','unused') RETURNING *")).rows[0];
-  const account = (await db.query('INSERT INTO accounts(owner_id, monthly_uploads_included) VALUES ($1, 5) RETURNING id', [owner.id])).rows[0];
+  const account = (await db.query('INSERT INTO accounts(owner_id, monthly_uploads_included) VALUES ($1, 6) RETURNING id', [owner.id])).rows[0];
   await db.query("INSERT INTO account_members(account_id,user_id,role) VALUES ($1,$2,'owner')", [account.id, owner.id]);
   const app = express();
   app.use('/api', requireTrustedOrigin);
@@ -390,19 +390,62 @@ try {
     console.log('PASS: combined source PDF abstains from cross-page checks, with visible screen and PDF notice');
   }
 
+  // A contiguous, identified Form 1004 PDF tests the official range rule
+  // separately from the internal flags. The final opinion is not substituted.
+  const fanniePath=join(fixtureDir,'fannie-range.pdf');
+  execFileSync(process.env.LOCAL_PDF_PYTHON || 'python3',['-c','from test_parser import fixture; import sys; fixture(sys.argv[1],first_gla="1,850",contiguous=True,indicated_value="299,000")',fanniePath],{cwd:fileURLToPath(new URL('../local_pdf/',import.meta.url)),timeout:30000});
+  const fannieContext={programProfile:'gse',gse:'fannieMae',reportFormat:'2.6',currentSubmissionDate:'2027-01-01',submissionType:'new',sellerExceptions:{fannieMae:'approved'}};
+  const fannieUpload=await upload(fannieContext,owner,await fs.readFile(fanniePath),'fannie-range.pdf');
+  assert.equal(fannieUpload.status,200);
+  const fannieId=(await fannieUpload.json()).id;
+  await processor(jobs[4]);
+  const fannieRow=await (await fetch(base+'/'+fannieId,{headers:headers(owner)})).json();
+  assert.equal(fannieRow.status,'done');
+  assert.equal(fannieRow.result_json.qualityScore,null);
+  const fannieReview=fannieRow.result_json.complianceReview.fannieMaeComparableReview;
+  assert.equal(fannieReview.applicability,'selected');
+  const range=fannieReview.rules.find(r=>r.code==='FN-SCA-RANGE');
+  assert.equal(range.status,'review_required');
+  assert.equal(range.indicatedValue,'299000.00');
+  assert.equal(range.minimum,'295000.00');
+  assert.equal(range.maximum,'295000.00');
+  assert.deepEqual(range.evidence.map(e=>[e.compNumber,e.page]),[[undefined,2],[1,2],[2,2],[3,3]]);
+  assert.equal(fannieReview.scoringImpact,'none');
+  if(browserEnabled){
+    const page=browserPage;
+    await page.goto(config.frontendUrl+'/');
+    await page.waitForFunction(()=>[...document.querySelectorAll('button')].some(el=>el.textContent.trim()==='History'));
+    await page.evaluate(()=>[...document.querySelectorAll('button')].find(el=>el.textContent.trim()==='History').click());
+    await page.waitForFunction(()=>[...document.querySelectorAll('tr.hist-row')].some(el=>el.innerText.includes('fannie-range.pdf')));
+    await page.evaluate(()=>{const row=[...document.querySelectorAll('tr.hist-row')].find(el=>el.innerText.includes('fannie-range.pdf')); [...row.querySelectorAll('button')].find(b=>b.textContent.trim()==='View').click();});
+    const texts=['Fannie Mae Policy Review — Comparable Sales','Indicated sales comparison value range','Review required','Indicated Sales Comparison Approach value: $299,000.00','Verified reported adjusted range: $295,000.00 to $295,000.00','B4-1.3-09 — Fannie Mae Selling Guide'];
+    for(const text of texts) await page.waitForFunction(t=>document.querySelector('[aria-label="Fannie Mae comparable policy review"]')?.innerText.includes(t),{timeout:15000},text);
+    const exported=page.waitForResponse(r=>r.url().endsWith('/api/history/'+fannieId+'/export'),{timeout:60000});
+    await page.evaluate(()=>[...document.querySelectorAll('button')].find(b=>b.textContent.trim()==='Download Report').click());
+    const download=await exported;
+    assert.equal(download.status(),200);
+    const output=join(fixtureDir,'fannie-range-download.pdf');
+    await fs.writeFile(output,Buffer.from(await download.buffer()));
+    const pdfText=execFileSync('pdftotext',['-layout',output,'-'],{encoding:'utf8'}).replace(/\s+/g,' ');
+    for(const text of texts) assert.ok(pdfText.includes(text),'Missing policy print evidence: '+text);
+    assert.match(pdfText,/Comp #3 · Adjusted sale price: \$295,000.00 · Page 3/);
+    assert.match(pdfText,/Not Scored/);
+    console.log('PASS: Fannie Mae indicated-value rule verified in actual upload, saved review, browser and PDF export');
+  }
+
   const historical = await (await fetch(base+'/'+id,{headers:headers(owner)})).json();
   assert.deepEqual(historical.result_json._scoreDetail,result._scoreDetail);
   // A later provider failure must not leave a misleading completed report.
   const failedUpload = await upload({}, owner, Buffer.from('%PDF-1.7\nInvalid PDF'));
   assert.equal(failedUpload.status, 200);
   const failedId = (await failedUpload.json()).id;
-  await assert.rejects(processor(jobs[4]), /Local PDF extraction failed/);
+  await assert.rejects(processor(jobs[5]), /Local PDF extraction failed/);
   const failed = await fetch(base + '/' + failedId, { headers: headers(owner) });
   const failedRow = await failed.json();
   assert.equal(failedRow.status, 'error');
   assert.equal(failedRow.result_json, null);
   assert.equal((await upload(context)).status, 402);
-  assert.equal(jobs.length, 5);
+  assert.equal(jobs.length, 6);
   assert.equal(providerCalls, 0);
   console.log('PDF queue validation passed');
 } finally {

@@ -160,3 +160,30 @@ Code and tests are prepared for a draft review branch/PR. Main is not merged and
 | 3.6 | New/qualifying same-format resubmission | Transition periods above | Not needed for format | Permitted | Full schema/program/property compliance not certified | Both |
 | 2.6 ↔ 3.6 | Same Document File Identifier | Any | Any | Not permitted | No mixed standards under same ID | Both |
 | Unknown/PDF alone | Any | Missing/unconfirmed | Any | Undetermined | Do not infer report standard or submission history from PDF/effective date | Unknown/each |
+
+## Selected legacy Fannie Mae comparable review (2027-01-01)
+
+Official references checked January 1, 2027:
+
+- [B4-1.3-09, Adjustments to Comparable Sales](https://selling-guide.fanniemae.com/sel/b4-1.3-09/adjustments-comparable-sales), June 4, 2025 guide revision. No fixed net/gross adjustment percentage cap; market support is required. The indicated Sales Comparison Approach value must fall within the adjusted price range reported.
+- [B4-1.3-08, Comparable Sales](https://selling-guide.fanniemae.com/sel/b4-1.3-08/comparable-sales), June 4, 2025 guide revision. Generally three closed comparables, with specific exceptions; listings are possible supporting data. Older closed sales may be appropriate with explanation.
+
+The versioned advisory review is distinct from the existing UCDP format
+decision, internal risk thresholds, and extraction consistency. It is
+limited to the current legacy local PDF path with a user-selected Fannie
+Mae/UAD 2.6 context and submission date at or after the reference revision.
+This date gate does not prove historical or investor-specific applicability.
+FHA, Freddie Mac and UAD 3.6 are not evaluated under this legacy rule.
+
+The range check requires a single identified first-page record, a complete
+contiguous comparable series, independently bounded indicated value and
+positive adjusted prices, with exact cents arithmetic and consistent
+comparable source page identity. It abstains on missing or ambiguous
+evidence, unread pages or unresolved extraction issues other than the
+known coordinate-grid coverage notice. The final reconciled appraisal
+value is never substituted. An observed in-range result is not a
+compliance determination; closed-sale eligibility and narrative market
+support remain unverified. A verified out-of-range observation is a
+review request, not loan rejection. The closed-sale minimum and older-sale
+support rules are explicitly not assessed until their transaction-status,
+date, exception and narrative evidence can be validated.

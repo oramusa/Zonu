@@ -44,3 +44,19 @@ test('FHA form and report use EAD case context without GSE Seller-exception cont
     assert.ok(report.includes('FHA EAD policy review')); assert.ok(report.includes('Not announced'));
   } finally { await server.close(); }
 });
+
+test('separate Fannie Mae comparable review shows source and abstention in screen and print', async()=>{
+  const server=await createServer({server:{middlewareMode:true,hmr:false},appType:'custom',optimizeDeps:{noDiscovery:true,include:[]}});
+  try {
+    const {FannieMaeComparableReviewPanel}=await server.ssrLoadModule('/src/PolicyReview.jsx');
+    const review={sourceDate:'2025-06-04',applicability:'selected',rules:[
+      {code:'FN-SCA-RANGE',label:'Indicated sales comparison value range',status:'review_required',message:'Review the reported evidence.',source:'https://selling-guide.fanniemae.com/sel/b4-1.3-09/adjustments-comparable-sales',section:'B4-1.3-09',indicatedValue:'500000.01',minimum:'300000.00',maximum:'500000.00',evidence:[{compNumber:4,field:'Adjusted sale price',value:'500000',page:5,bbox:[1,2,3,4]}]},
+      {code:'FN-CLOSED-COMPS',label:'Minimum closed comparable sales',status:'not_assessed',message:'Closed-sale status not verified.',source:'https://selling-guide.fanniemae.com/sel/b4-1.3-08/comparable-sales',section:'B4-1.3-08'}
+    ]};
+    for(const print of [false,true]){
+      const html=renderToStaticMarkup(React.createElement(FannieMaeComparableReviewPanel,{review,print}));
+      for(const phrase of ['Fannie Mae Policy Review','Review required','Not assessed','$500,000.01','$300,000.00','$500,000.00','Comp #4 · Adjusted sale price: $500,000.00 · Page 5','B4-1.3-09','No compliance certification']) assert.ok(html.includes(phrase),phrase);
+      assert.equal(html.includes('<details open=""'),print);
+    }
+  } finally {await server.close();}
+});

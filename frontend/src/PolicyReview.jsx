@@ -24,12 +24,38 @@ export function PolicyContextForm({ value, onChange }) {
   </details>;
 }
 
+const comparableStatuses = {review_required:'Review required',observed_in_range:'Observed within range',not_assessed:'Not assessed',information:'Policy reference'};
+function reportedMoney(value) {
+  const match=/^(\d+)(?:\.(\d{1,2}))?$/.exec(String(value));
+  return match ? '$'+match[1].replace(/\B(?=(\d{3})+(?!\d))/g,',')+'.'+(match[2]||'').padEnd(2,'0') : 'Unavailable';
+}
+
+export function FannieMaeComparableReviewPanel({review,print=false}) {
+  if (!review) return null;
+  return <section aria-label="Fannie Mae comparable policy review" style={box}>
+    <h3 style={{marginTop:0}}>Fannie Mae Policy Review — Comparable Sales</h3>
+    <p style={{fontSize:12}}>Selling Guide reference: {review.sourceDate}. Selected legacy Form 1004 rules only. {review.applicability==='selected'?'Fannie Mae context supplied by user.':'Applicable Fannie Mae workflow not confirmed.'} Separate from internal risk indicators and data consistency. No compliance certification or loan decision.</p>
+    {(review.rules||[]).map(rule=><div key={rule.code} style={{borderTop:'1px solid #D8DEE7',padding:'10px 0',breakInside:'avoid'}} data-fannie-rule={rule.code}>
+      <strong>{rule.label}</strong> <span style={{fontSize:12,color:rule.status==='review_required'?'#92400e':'#475569'}}>· {comparableStatuses[rule.status]||'Not assessed'}</span>
+      <p style={{margin:'4px 0',fontSize:13}}>{rule.message}</p>
+      {rule.indicatedValue!=null && <div style={{fontSize:13}}>
+        <div>Indicated Sales Comparison Approach value: <strong>{reportedMoney(rule.indicatedValue)}</strong></div>
+        <div>Verified reported adjusted range: <strong>{reportedMoney(rule.minimum)} to {reportedMoney(rule.maximum)}</strong></div>
+      </div>}
+      <a href={rule.source} style={{fontSize:12}}>{rule.section} — Fannie Mae Selling Guide</a>
+      {!!rule.evidence?.length && <details open={print||undefined}><summary style={{fontSize:12,cursor:'pointer'}}>Supporting source fields</summary>
+        <ul style={{fontSize:12}}>{rule.evidence.map((e,i)=><li key={i}>{e.compNumber!=null?'Comp #'+e.compNumber+' · ':''}{e.field}: {reportedMoney(e.value)} · Page {e.page}{Array.isArray(e.bbox)?' · Bounds: '+e.bbox.map(n=>Number(n).toFixed(2)).join(', '):''}</li>)}</ul>
+      </details>}
+    </div>)}
+  </section>;
+}
+
 export function PolicyReviewPanel({ result, print = false }) {
   const review = result.complianceReview;
   if (!review) return null;
   const findings = [...(review.findings || []), ...(review.propertyFindings || []), ...(review.packageFindings || [])];
   const portal = review.portal || 'UCDP';
-  return <section aria-label={`${portal} policy review`} style={box}>
+  return <><section aria-label={`${portal} policy review`} style={box}>
     <h3 style={{ marginTop: 0 }}>{portal} policy review: {review.status}</h3>
     <p>Separate from the AppraisalIQ risk score. Phase: {review.phase}. This review covers format rules and selected source consistency checks; it does not certify investor or loan-program compliance.</p>
     {portal === 'UCDP' && <p><strong>Context source:</strong> Seller exception status and submission history are user-supplied and not independently verified by AppraisalIQ or UCDP. The appraiser or AMC cannot authorize a Seller exception.</p>}
@@ -38,5 +64,5 @@ export function PolicyReviewPanel({ result, print = false }) {
     <ul>{findings.map((finding, index) => <li key={index} style={{ marginBottom: 8 }}>{finding.message}{finding.evidence?.length > 0 && <details open={print || undefined}><summary>Supporting source fields</summary><ul>{finding.evidence.map((e, i) => <li key={i}>{e.source}: {String(e.value ?? 'not established')}</li>)}</ul></details>}</li>)}</ul>
     <p>{result.analysisAudit?.notice}</p>
     <details open={print || undefined}><summary>Analysis provenance</summary><p>Processed: {result.analysisAudit?.processedAt}. Policy: {review.version}. Extraction: {result.analysisAudit?.extraction?.method}. {result.analysisAudit?.extraction?.model || ''}</p><p style={{ overflowWrap: 'anywhere' }}>Scoring source: {result.analysisAudit?.scoringSourceSha256}</p></details>
-  </section>;
+  </section><FannieMaeComparableReviewPanel review={review.fannieMaeComparableReview} print={print} /></>;
 }

@@ -14,7 +14,7 @@ from cli import benchmark, measured
 from parser import parse, evidence
 
 
-def fixture(path, *, conflict=False, bad_total=False, scan=False, continuation=True, duplicate=False, legacy_value=False, positive=False, bad_net=False, first_gla=None, sale_price="$300,000", comp_gla="1,700 sq. ft.", adjusted_price=None, above_grade_label="Finished area above grade contains:"):
+def fixture(path, *, conflict=False, bad_total=False, scan=False, continuation=True, duplicate=False, legacy_value=False, positive=False, bad_net=False, first_gla=None, sale_price="$300,000", comp_gla="1,700 sq. ft.", adjusted_price=None, above_grade_label="Finished area above grade contains:", contiguous=False, indicated_value=None):
     c = Canvas(str(path), pagesize=(612, 792), invariant=1)
     if first_gla is not None:
         c.setFont("Helvetica", 8)
@@ -34,7 +34,7 @@ def fixture(path, *, conflict=False, bad_total=False, scan=False, continuation=T
     if scan:
         c.drawImage(ImageReader(Image.new("RGB", (75, 75), "gray")), 30, 300)
     else:
-        for i, numbers in enumerate([(1, 2), (2 if duplicate else 4,)] if continuation else [(1, 2)]):
+        for i, numbers in enumerate([(1, 2), (2 if duplicate else 3 if contiguous else 4,)] if continuation else [(1, 2)]):
             c.setFont("Helvetica", 9)
             c.drawString(30, 740, "Synthetic Form 1004 / " + ("Additional Comparable Sales" if i else "Sales Comparison"))
             x = [30, 220, 305]
@@ -67,7 +67,7 @@ def fixture(path, *, conflict=False, bad_total=False, scan=False, continuation=T
             c.line(x[0], 700-len(rows)*25, x[-1], 700-len(rows)*25)
             if i == 0:
                 c.drawString(30, 460, f"Above Grade Finished Area: {'1,580' if conflict else '1,850'}")
-                c.drawString(30, 438, "Indicated Value by Sales Comparison Approach: $299,000")
+                c.drawString(30, 438, "Indicated Value by Sales Comparison Approach: $299,000" if indicated_value is None else "Indicated Value by Sales Comparison Approach $"+indicated_value)
                 if legacy_value:
                     c.drawString(30, 416, "the real property that is the subject of this report is")
                     c.drawString(30, 403, "$305,000, as of 12/10/2026, effective date.")

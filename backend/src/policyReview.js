@@ -1,6 +1,7 @@
 import { createHash } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { evaluateSubmissionPolicy, normalizePolicyContext } from './submissionPolicy.js';
+import { evaluateFannieMaeComparablePolicy } from './fannieMaeComparablePolicy.js';
 
 export const REVIEW_NOTICE = 'Decision support only. Human review of source evidence is required; recommendations are not automatic loan approval or rejection decisions.';
 const scoringHash = createHash('sha256').update(readFileSync(new URL('./scoring.js', import.meta.url))).digest('hex');
@@ -39,10 +40,12 @@ export function attachPolicyReview(parsed, input = {}, { ingestionPath = 'legacy
   // XML detection takes precedence over a user-supplied format claim.
   const detectedMetadata = ingestionPath.includes('uad36-zip') ? parsed.reportMetadata : null;
   if (detectedMetadata?.reportFormat) context.reportFormat = detectedMetadata.reportFormat;
+  const fannieMaeComparableReview = evaluateFannieMaeComparablePolicy(parsed,context);
   parsed.complianceReview = {
     ...evaluateSubmissionPolicy(context),
     propertyFindings: context.programProfile === 'fha' ? [] : evaluateHighestAndBestUse(detectedMetadata ? parsed.highestAndBestUse : null, context.reportFormat),
     packageFindings, scoringImpact: 'none',
+    ...(fannieMaeComparableReview ? {fannieMaeComparableReview} : {}),
   };
   parsed.analysisAudit = {
     processedAt: new Date().toISOString(), ingestionPath,

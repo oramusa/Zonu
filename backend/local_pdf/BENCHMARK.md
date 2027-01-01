@@ -521,3 +521,23 @@ threshold GLA checks and abstention on arithmetic-disputed adjustments.
 An actual screenshot was captured from the synthetic app. Independent
 vendor acceptance, live queue verification and production deployment
 remain outside this evidence.
+
+### Fannie Mae legacy comparable policy reference — 2027-01-01
+
+A separately versioned advisory review includes Selling Guide B4-1.3-09
+and B4-1.3-08 references and exact source evidence. The indicated Sales
+Comparison Approach value is checked against the verified adjusted price
+range, not the final reconciled appraisal value; missing or ambiguous
+evidence abstains. The minimum closed comparable count and older-sale
+commentary are explicitly not assessed pending additional validation.
+No fixed net/gross percentage is labeled a policy violation.
+
+155 Python, 337 backend and 14 frontend tests passed (506 total).
+Frontend lint/build and the isolated browser/PDF queue harness passed.
+A synthetic contiguous three-comparable Form 1004 PDF reported a
+$299,000 indicated approach value and $295,000 adjusted prices.
+The stored review, browser, and PDF show the reference, observed range,
+exact pages, review status and unscored result. The first browser attempt
+lacked the local Chrome binary; after installing the pinned browser the
+full harness passed. No hosted AI, production deployment or independent
+vendor acceptance is implied.

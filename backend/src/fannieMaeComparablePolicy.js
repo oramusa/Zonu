@@ -1,0 +1,98 @@
+// Advisory, evidence-bound review of selected legacy Form 1004 requirements.
+// Source version is deliberately pinned; this is not a global compliance score.
+const ADJUSTMENTS = 'https://selling-guide.fanniemae.com/sel/b4-1.3-09/adjustments-comparable-sales';
+const COMPARABLES = 'https://selling-guide.fanniemae.com/sel/b4-1.3-08/comparable-sales';
+const EFFECTIVE_REFERENCE = '2025-06-04';
+
+function physical(cell) {
+  return cell?.status === 'extracted' && cell.value != null &&
+    Number.isInteger(cell.page) && cell.page > 0 && Array.isArray(cell.bbox) &&
+    cell.bbox.length === 4 && cell.bbox.every(Number.isFinite) &&
+    cell.bbox[0] >= 0 && cell.bbox[1] >= 0 && cell.bbox[2] > cell.bbox[0] && cell.bbox[3] > cell.bbox[1];
+}
+function cents(value) {
+  const m = /^(-?)(\d{1,14})(?:\.(\d{1,2}))?$/.exec(String(value));
+  if (!m) return null;
+  const n = BigInt(m[2])*100n + BigInt((m[3]||'').padEnd(2,'0'));
+  return m[1] ? -n : n;
+}
+function money(n) {
+  return (n/100n).toString()+'.'+(n%100n).toString().padStart(2,'0');
+}
+function cell(field,e,compNumber) {
+  return {field,value:e.value,page:e.page,bbox:[...e.bbox],raw:e.raw??null,
+    ...(compNumber==null?{}:{compNumber})};
+}
+function rule(code,label,section,source,status,message,extra={}) {
+  return {code,label,section,source,status,message,...extra};
+}
+export function evaluateFannieMaeComparablePolicy(parsed,context) {
+  if (context.programProfile==='fha' || (context.gse && context.gse!=='fannieMae')) return null;
+  const raw=parsed.extractionAudit?.evidence;
+  const local=parsed.extractionAudit?.method==='local-pdfplumber';
+  if (!local) return null;
+  const applicable=context.gse==='fannieMae' && context.reportFormat==='2.6' &&
+    typeof context.currentSubmissionDate==='string' && context.currentSubmissionDate>=EFFECTIVE_REFERENCE;
+  const base={version:'fannie-mae-legacy-comparables-2025-06-04-v1',sourceDate:EFFECTIVE_REFERENCE,
+    applicability:applicable?'selected':'unconfirmed',scoringImpact:'none',advisoryOnly:true,humanReviewRequired:true};
+  const unassessed=(reason)=>rule('FN-SCA-RANGE','Indicated sales comparison value range','B4-1.3-09',ADJUSTMENTS,'not_assessed',reason);
+  const rules=[
+    rule('FN-ADJUSTMENTS','Net and gross adjustments','B4-1.3-09',ADJUSTMENTS,'information',
+      'Fannie Mae sets no fixed net or gross adjustment percentage limit. Review market support; internal threshold flags are not policy violations.'),
+    rule('FN-CLOSED-COMPS','Minimum closed comparable sales','B4-1.3-08',COMPARABLES,'not_assessed',
+      'Generally at least three closed comparables are required, subject to applicable exceptions. Closed-sale status and exceptions have not been verified. Listings do not count toward the minimum.'),
+    rule('FN-COMP-AGE','Age of comparable sales','B4-1.3-08',COMPARABLES,'not_assessed',
+      'Recent closed sales are preferred; older sales may be appropriate with explanation. Verified transaction dates and supporting commentary are required.'),
+  ];
+  if (!applicable) {
+    rules.push(unassessed('Confirm Fannie Mae, legacy UAD 2.6, and the applicable submission date before applying this policy reference.'));
+    return {...base,rules};
+  }
+  const comps=raw?.comparables;
+  const issues=raw?.issues;
+  // Missing grids, ambiguous identity, duplicate numbering, arithmetic errors
+  // and other unresolved extraction issues prevent declaring a complete range.
+  if (!Array.isArray(raw?.firstPageEvidence) || raw.firstPageEvidence.length!==1 ||
+      !Array.isArray(comps) || comps.length<3 || !Array.isArray(issues) ||
+      issues.some(i=>i?.code!=='partial_coordinate_grid') ||
+      !Array.isArray(raw.ignoredPages) || raw.ignoredPages.length) {
+    rules.push(unassessed('Complete report identity and comparable price evidence have not been established.'));
+    return {...base,rules};
+  }
+  const numbered=[...comps].sort((a,b)=>a.number-b.number);
+  if (!numbered.every((c,i)=>c.number===i+1 && physical(c.numberEvidence) &&
+      c.numberEvidence.value===c.number)) {
+    rules.push(unassessed('Comparable numbering or source identity is incomplete or ambiguous.'));
+    return {...base,rules};
+  }
+  const indicated=raw.indicatedSalesComparisonValue;
+  const amount=cents(indicated?.value);
+  if (indicated?.status!=='extracted' || amount===null || amount<=0n ||
+      !Array.isArray(indicated.evidence) || !indicated.evidence.length ||
+      !indicated.evidence.every(e=>physical(e)&&cents(e.value)===amount&&
+        numbered.some(c=>c.numberEvidence.page===e.page))) {
+    rules.push(unassessed('The indicated Sales Comparison Approach value is not independently verified. The final appraised value is not a substitute.'));
+    return {...base,rules};
+  }
+  const prices=[];
+  for (const comp of numbered) {
+    const fields=comp.fields||{};
+    const sale=cents(fields.salePrice?.value),net=cents(fields.netAdjustment?.value),adjusted=cents(fields.adjustedValue?.value);
+    if (!['salePrice','netAdjustment','adjustedValue'].every(k=>physical(fields[k])&&fields[k].page===comp.numberEvidence.page) ||
+        sale===null || sale<=0n || net===null || adjusted===null || adjusted<=0n || sale+net!==adjusted) {
+      rules.push(unassessed('At least one reported comparable adjusted value lacks reliable same-page arithmetic evidence.'));
+      return {...base,rules};
+    }
+    prices.push({adjusted,evidence:cell('Adjusted sale price',fields.adjustedValue,comp.number)});
+  }
+  const lo=prices.reduce((a,b)=>a.adjusted<b.adjusted?a:b);
+  const hi=prices.reduce((a,b)=>a.adjusted>b.adjusted?a:b);
+  const outside=amount<lo.adjusted || amount>hi.adjusted;
+  rules.push(rule('FN-SCA-RANGE','Indicated sales comparison value range','B4-1.3-09',ADJUSTMENTS,
+    outside?'review_required':'observed_in_range',
+    outside?'The indicated value is outside the range of the verified reported adjusted comparable prices. Review the original report and applicable policy.':
+      'The indicated value is within the observed range of verified reported adjusted comparable prices. Closed-sale eligibility and overall compliance are not established.',
+    {indicatedValue:money(amount),minimum:money(lo.adjusted),maximum:money(hi.adjusted),
+      evidence:[...indicated.evidence.map(e=>cell('Indicated sales comparison value',e)),...prices.map(p=>p.evidence)]}));
+  return {...base,rules};
+}
