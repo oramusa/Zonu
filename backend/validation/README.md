@@ -122,3 +122,18 @@ non-destructive behavior, then artificially ages synthetic failed jobs
 and observes real BullMQ lazy eviction when another failure occurs.
 An expired unresolved SQL row deliberately demonstrates an open recovery
 gap. It is not a 24-hour elapsed-time or production retention test.
+
+### Independent failed PDF source expiry (new queue policy)
+
+In fresh dedicated disposable services run
+`node validation/realPdfSourceExpirySmoke.mjs --disposable-local-services`.
+This tests the atomic source tombstone, actual failure/retry behavior and
+conditional SQL recovery without a production Redis connection or source
+document. The prior `realPdfRetentionSmoke.mjs` intentionally retains the
+old native eviction policy as a reproducible baseline.
+
+For actual API/worker timer integration, append `--source-expiry` to
+`realQueueSmoke.mjs --disposable-local-services`. The test artificially
+ages the failed synthetic report, resets only its SQL terminal update,
+and waits for the regular worker timer to strip the source and repair
+the report. The existing 24-hour threshold is not shortened in code.

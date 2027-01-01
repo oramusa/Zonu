@@ -30,6 +30,7 @@ function dispatch() {
 }
 mock.module('ioredis',{defaultExport:class Redis{status='ready';}});
 mock.module('bullmq',{namedExports:{
+  UnrecoverableError: class UnrecoverableError extends Error {},
   Queue:class Queue{on(){};async add(name,data){queued.push({name,data,enqueued:performance.now()});setImmediate(dispatch);return {id:data.analysisId};}},
   Worker:class Worker{constructor(name,fn,options){processor=fn;workerConcurrency=options.concurrency;}on(){}}
 }});

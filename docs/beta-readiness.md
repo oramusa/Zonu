@@ -270,3 +270,47 @@ deadline; persistent snapshots/backups and production privacy notices
 also need review. All 375 backend, 162 Python and 15 frontend tests passed (552 total);
 frontend lint and build passed. No customer data or live infrastructure
 was touched.
+
+## Development checkpoint — 2027-01-01 (independent failed PDF source expiry)
+
+The native failed-job expiry path is replaced for **new jobs** with an
+independent bounded source-expiry sweep. The original retention threshold
+remains 24 hours after terminal failure; the successful-job policy remains
+immediate removal. A worker timer examines at most 25 aged failed IDs per
+pass without reading PDF data. A Redis atomic script rechecks terminal
+membership, server-side time, matching completion timestamp, job type and
+absence of an active lock, then replaces the entire request data with only
+the analysis UUID and an expired-source marker. Terminal state is retained
+so the existing SQL reconciliation can still record an unscored error
+after a prolonged database outage. A manual retry of an expired source
+fails immediately without reopening a saved report or parsing the source.
+New failures no longer trigger native age deletion of those terminal
+records. No billing, allowance, retry limit or retention threshold changed.
+
+A dedicated real Redis/PostgreSQL fixture artificially aged terminal
+synthetic jobs and disconnected its SQL client before expiry. The sweep
+removed source bytes and request context from only the two eligible jobs,
+preserved fresh, waiting, active, locked and unrelated jobs, and was
+idempotent. A subsequent failure and a manual retry did not erase the
+terminal evidence or execute the processor for the expired report. After
+reconnecting SQL, actual conditional reconciliation repaired the expired
+processing row without altering the saved result or classifying a missing
+job as failed. These are artificial timestamps, not elapsed 24-hour tests.
+
+This is a bounded best-effort worker sweep, not a hard wall-clock deadline
+during worker/Redis outages or a very large backlog. Superseded metadata
+tombstones are retained to preserve recovery evidence; their bounded,
+race-safe compaction remains a separate operations task. Numeric legacy
+IDs are skipped rather than risk destroying their unresolved mapping.
+Old producer versions can still submit jobs with the old lazy policy;
+coordinate the rollout and separately inventory historical jobs before
+production activation. Redis snapshots, backups and production privacy
+notices remain unverified; no live data was removed.
+
+The real API/worker timer integration also passed: without new failure
+traffic after the test's artificial aging, the normal timer stripped the
+source, retained the failed state, repaired the History error and did not
+consume another upload allowance. The concurrent PDF, Redis acknowledgement
+stall, cross-account isolation and single/bulk UAD checks all passed.
+All 378 backend, 162 Python and 15 frontend tests passed (555 total);
+frontend lint and build passed.

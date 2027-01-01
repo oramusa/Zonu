@@ -16,6 +16,7 @@ let processor, providerCalls = 0, enqueueFailure = null;
 const redisClients = [];
 mock.module('ioredis', { defaultExport: class Redis { status = 'ready'; constructor(url, options) { this.options = options; redisClients.push(this); } } });
 mock.module('bullmq', { namedExports: {
+  UnrecoverableError: class UnrecoverableError extends Error {},
   Queue: class Queue {
     on() {}
     constructor(name, options) { this.options = options; }

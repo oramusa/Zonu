@@ -171,6 +171,28 @@ try {
   // Verify that the worker removed temporary parser files even for failures.
   assert.equal((await readdir(dir)).filter(name=>name.startsWith('local-appraisal-')).length,0);
   console.log('PASS: real PostgreSQL + Redis + BullMQ, two concurrent uploads, owner isolation, successful-job removal and three failed attempts; zero hosted AI.');
+  if(process.argv.includes('--source-expiry')) {
+    // Artificially advance only the failed fixture's terminal timestamps.
+    // Verify the live worker timer, not a manually invoked expiry helper.
+    const before=(await db.query('SELECT monthly_uploads_used,credits_balance_cents FROM accounts WHERE id=$1',[account.id])).rows[0];
+    const old=Date.now()-24*60*60*1000-5000;
+    const failedKey='bull:appraisal-analysis:failed';
+    const jobKey='bull:appraisal-analysis:'+failedId;
+    await redis.zadd(failedKey,old,failedId);
+    await redis.hset(jobKey,'finishedOn',old);
+    await db.query("UPDATE analyses SET status='processing',error_message=NULL,completed_at=NULL WHERE id=$1",[failedId]);
+    await eventually(()=>redis.hget(jobKey,'pdfSourceExpired'),v=>v==='1',45000);
+    const retained=JSON.parse(await redis.hget(jobKey,'data'));
+    assert.deepEqual(retained,{analysisId:failedId,sourceExpired:true});
+    assert.ok(await redis.zscore(failedKey,failedId));
+    const repaired=await eventually(()=>get(failedId),r=>r.status==='error',45000);
+    assert.equal(repaired.result_json,null);
+    assert.equal(repaired.quality_score,null);
+    assert.equal((await get(ids[0])).status,'done');
+    const after=(await db.query('SELECT monthly_uploads_used,credits_balance_cents FROM accounts WHERE id=$1',[account.id])).rows[0];
+    assert.deepEqual(after,before);
+    console.log('PASS: actual worker timer stripped aged PDF source without new failure traffic, preserved reconciliation evidence and restored History error without extra allowance consumption.');
+  }
   if(process.argv.includes('--worker-crash') || process.argv.includes('--repeated-crash')) {
     await stopApi();
     // Pause a real parser invocation after it consumes its synthetic input.
