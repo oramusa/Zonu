@@ -304,3 +304,33 @@ a second independent ACI report or holdout. No original sample,
 manifest, identifiers, or extracted property data is committed. The
 independent gate remains blocked pending further authorized vendor
 originals; checkbox groups remain separately subject to validation.
+
+### ACI rounded checkbox controls — 2027-01-01
+
+On the same hash-pinned ACI demonstration PDF, manually annotated
+47 distinct first-page improvement values (including unchecked boxes)
+and their original printed box bounds on physical page 3 before
+running the parser. The preceding revision missed all 47 values and
+source locations. ACI draws these boxes as unfilled, closed rounded
+outlines rather than native PDF rectangle objects. The improvement
+extractors now opt into a conservative four-side/four-corner shape
+test; only the verified outline is ignored when inspecting the
+interior. Unknown glyphs, additional interior curves and multiple
+selections still cause abstention. Header/label capitalization and
+narrow parking label offsets are also handled.
+
+Full PDF benchmark: 47/47 exact values, pages, bounding boxes and
+combined checks (baseline 0/47); zero hosted AI calls. These are
+development results, not independent holdout results. A separate
+first-page consistency run yielded 21 matches and one IMP-007
+warning: neither full nor partial basement was selected, despite a
+positive reported basement area. This is a document-internal
+inconsistency, not an appraisal-compliance finding. The warning
+retains the original checkbox and reported-area evidence on page 3.
+
+Four synthetic tests cover closed/open outlines, marked and unmarked
+controls, unsupported marks and multiple selections. Full local
+regression: 139 Python, 328 backend Node, 10 frontend tests passed
+(477 total); frontend lint/build passed. No source PDF, manifest,
+customer data, deployment, or main-branch changes. Independent
+ACI/TOTAL acceptance remains blocked on further authorized reports.

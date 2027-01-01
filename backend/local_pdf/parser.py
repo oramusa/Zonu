@@ -1103,7 +1103,7 @@ def first_page_site_descriptions(page, page_no, fields):
 
 
 def first_page_improvement_checkboxes(page, page_no):
-    anchors = page.search("General Description", regex=False) or []
+    anchors = page.search("General Description", regex=False, case=False) or []
     if len(anchors) != 1:
         return {}
 
@@ -1139,7 +1139,7 @@ def first_page_improvement_checkboxes(page, page_no):
                 ) or []
                 if top + 5 <= m["top"] <= top + 55
                 and 25 <= m["x0"] < 170
-                and m["x1"] <= 175
+                and m["x1"] <= 178
             ]
 
             if key == "unitType" and label == "One":
@@ -1167,7 +1167,7 @@ def first_page_improvement_checkboxes(page, page_no):
             m = labels[0]
 
             rects = [
-                r for r in checkbox_rectangles(page)
+                r for r in checkbox_rectangles(page, include_rounded=True)
                 if not r.get("fill")
                 and 5 <= r["width"] <= 12
                 and 5 <= r["height"] <= 12
@@ -1224,7 +1224,7 @@ def first_page_improvement_checkboxes(page, page_no):
 
 def first_page_foundation_checkboxes(page, page_no):
     anchors = page.search(
-        "General Description", regex=False
+        "General Description", regex=False, case=False
     ) or []
 
     if len(anchors) != 1:
@@ -1256,7 +1256,7 @@ def first_page_foundation_checkboxes(page, page_no):
 
 def first_page_attic_hvac_checkboxes(page, page_no):
     anchors = page.search(
-        "General Description", regex=False
+        "General Description", regex=False, case=False
     ) or []
 
     if len(anchors) != 1:
@@ -1289,7 +1289,7 @@ def first_page_attic_hvac_checkboxes(page, page_no):
 
 def first_page_parking_amenity_checkboxes(page, page_no):
     anchors = page.search(
-        "General Description", regex=False
+        "General Description", regex=False, case=False
     ) or []
 
     if len(anchors) != 1:
@@ -1299,12 +1299,12 @@ def first_page_parking_amenity_checkboxes(page, page_no):
 
     specs = (
         ("parkingNone", "None", (520, 560, 67, 78)),
-        ("parkingDriveway", "Driveway", (475, 515, 78, 90)),
-        ("parkingGarage", "Garage", (475, 515, 101, 116)),
-        ("parkingCarport", "Carport", (475, 520, 112, 128)),
-        ("garageAttached", "Att.", (475, 500, 124, 141)),
+        ("parkingDriveway", "Driveway", (470, 515, 78, 90)),
+        ("parkingGarage", "Garage", (470, 515, 101, 116)),
+        ("parkingCarport", "Carport", (470, 520, 112, 128)),
+        ("garageAttached", "Att.", (470, 500, 124, 141)),
         ("garageDetached", "Det.", (515, 540, 124, 141)),
-        ("garageBuiltIn", "Built-in", (560, 595, 124, 141)),
+        ("garageBuiltIn", "Built-in", (555, 595, 124, 141)),
         ("amenityFireplace", "Fireplace(s)", (320, 375, 101, 116)),
         ("amenityWoodstove", "Woodstove(s)", (395, 455, 90, 103)),
         ("amenityFence", "Fence", (395, 430, 101, 116)),
@@ -1354,7 +1354,7 @@ def first_page_parking_amenity_checkboxes(page, page_no):
 
 def first_page_appliance_checkboxes(page, page_no):
     anchors = page.search(
-        "General Description", regex=False
+        "General Description", regex=False, case=False
     ) or []
 
     if len(anchors) != 1:
@@ -1405,15 +1405,61 @@ def first_page_appliance_checkboxes(page, page_no):
 
 
 
-def checkbox_rectangles(page):
+def rounded_checkbox_border(obj):
+    """Recognize a closed, unfilled rounded-square outline, not a mark.
+
+    ACI uses four straight sides joined by cubic corner curves. Require
+    every side on its corresponding bound and all corner controls confined
+    to that corner. Other curve shapes remain unsupported.
+    """
+    if (not obj.get("stroke") or obj.get("fill")
+            or not 5 <= obj["width"] <= 12
+            or not 5 <= obj["height"] <= 12
+            or abs(obj["width"] - obj["height"]) > .65):
+        return False
+    path = obj.get("path") or []
+    if tuple(cmd[0] for cmd in path) != ("m", "c", "l", "c", "l", "c", "l", "c", "h"):
+        return False
+    x0, y0, x1, y1 = (obj[k] for k in ("x0", "top", "x1", "bottom"))
+    margin = min(obj["width"], obj["height"]) * .25
+    tol = .12
+    def on(value, bound):
+        return abs(value - bound) <= tol
+    def corner(point, x, y):
+        return abs(point[0] - x) <= margin and abs(point[1] - y) <= margin
+    corners = ((x1, y0), (x0, y0), (x0, y1), (x1, y1))
+    if any(len(path[i]) != (4 if i % 2 else 2) for i in range(8)):
+        return False
+    # The closing segment supplies the fourth side.
+    for i, (x, y) in enumerate(corners):
+        start, curve = path[2*i][-1], path[2*i+1][1:]
+        if not all(corner(pt, x, y) for pt in (start, *curve)):
+            return False
+        end = curve[-1]
+        if i % 2 == 0:
+            if not on(start[0], x) or not on(end[1], y):
+                return False
+        elif not on(start[1], y) or not on(end[0], x):
+            return False
+        next_start = path[2*((i+1)%4)][-1]
+        if i % 2 == 0:
+            if not on(next_start[1], y) or abs(next_start[0] - end[0]) < obj["width"] * .5:
+                return False
+        elif not on(next_start[0], x) or abs(next_start[1] - end[1]) < obj["height"] * .5:
+            return False
+    return True
+
+
+def checkbox_rectangles(page, include_rounded=False):
     """Return native or verified four-line checkbox borders."""
     native = [r for r in page.rects if not r.get("fill")
               and 5 <= r["width"] <= 12 and 5 <= r["height"] <= 12]
+    rounded = [r for r in page.curves if rounded_checkbox_border(r)] if include_rounded else []
     if native:
-        return native
+        return native + rounded
     cached = getattr(page, "_verified_checkbox_rectangles", None)
     if cached is not None:
-        return cached
+        return cached + rounded
     horizontal, vertical = set(), set()
     for line in page.lines:
         if not line.get("stroke") or line.get("fill"):
@@ -1441,7 +1487,7 @@ def checkbox_rectangles(page):
             boxes[(x0,top,x1,bottom)] = dict(x0=x0,top=top,x1=x1,bottom=bottom,width=width,height=height,fill=False,stroke=True,object_type="line_checkbox")
     result = list(boxes.values())
     page._verified_checkbox_rectangles = result
-    return result
+    return result + rounded
 
 
 def detect_checkbox_mark(page, r):
@@ -1522,6 +1568,9 @@ def detect_checkbox_mark(page, r):
         unknown.append("unsupported_rectangle")
 
     for obj in page.curves:
+        # Ignore only the exact, verified border; other curves remain unknown.
+        if obj is r and rounded_checkbox_border(obj):
+            continue
         if overlaps_interior(obj):
             unknown.append("unsupported_curve")
 
@@ -1564,7 +1613,7 @@ def extract_independent_checkboxes(
 
         labels = [
             m for m in page.search(
-                label, regex=False
+                label, regex=False, case=False
             ) or []
             if top + ymin <= m["top"] <= top + ymax
             and xmin <= m["x0"] <= xmax
@@ -1579,7 +1628,7 @@ def extract_independent_checkboxes(
         m = labels[0]
 
         rects = [
-            r for r in checkbox_rectangles(page)
+            r for r in checkbox_rectangles(page, include_rounded=True)
             if not r.get("fill")
             and 5 <= r["width"] <= 12
             and 5 <= r["height"] <= 12
