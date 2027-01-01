@@ -179,3 +179,48 @@ test('continuation finding cannot borrow another comparable source or invalid bo
   assert.equal(result.flags.some(f=>f.comp===4 && f.fieldKey==='grossLivingArea'),false);
   assert.ok(result.flags.some(f=>f.comp===1 && f.fieldKey==='grossLivingArea'));
 });
+
+test('financial checks reject a cent-level adjusted price mismatch or foreign page source',()=>{
+  for (const mutate of [
+    input=>{input.salesComparison.comps[0].adjustedValue='82000.01'; input.extractionAudit.evidence.comparables[0].fields.adjustedValue.value='82000.01';},
+    input=>{input.extractionAudit.evidence.comparables[0].fields.netAdjustment.page=5;},
+    input=>{input.extractionAudit.evidence.comparables[0].numberEvidence={page:5};},
+  ]){
+    const input=fixture();
+    mutate(input);
+    const r=evaluateLocalComparableFields(input);
+    assert.ok(r.compScores[0].unevaluatedFields.includes('netAdjustmentPct'));
+    assert.ok(r.compScores[0].unevaluatedFields.includes('grossAdjustmentPct'));
+    assert.equal(flag(r,'netAdjustmentPct'),undefined);
+    assert.equal(flag(r,'grossLivingArea').severity,'yellow');
+  }
+});
+
+test('financial percentages use exact cents and reject impossible gross smaller than net',()=>{
+  const input=fixture();
+  const comp=input.salesComparison.comps[0], source=input.extractionAudit.evidence.comparables[0];
+  Object.assign(comp,{salePrice:'100000.25',netAdjustment:'-18000.10',adjustedValue:'82000.15',grossAdjustmentPct:'18.0'});
+  for(const k of ['salePrice','netAdjustment','adjustedValue']) source.fields[k].value=comp[k];
+  source.grossAdjustmentPercent.value=comp.grossAdjustmentPct;
+  assert.equal(flag(evaluateLocalComparableFields(input),'netAdjustmentPct').severity,'red');
+  comp.grossAdjustmentPct=source.grossAdjustmentPercent.value='17.9';
+  assert.ok(evaluateLocalComparableFields(input).compScores[0].unevaluatedFields.includes('netAdjustmentPct'));
+  assert.ok(evaluateLocalComparableFields(input).compScores[0].unevaluatedFields.includes('grossAdjustmentPct'));
+  source.grossAdjustmentPercent.page=5;
+  const foreignGross=evaluateLocalComparableFields(input);
+  assert.ok(foreignGross.compScores[0].evaluatedFields.includes('netAdjustmentPct'));
+  assert.ok(foreignGross.compScores[0].unevaluatedFields.includes('grossAdjustmentPct'));
+});
+
+test('partial grid does not tolerate a dollar mismatch or round a tie downward',()=>{
+  const input=partialFixture(), comp=input.salesComparison.comps[0], source=input.extractionAudit.evidence.comparables[0];
+  source.adjustments[0].value='-18001';
+  assert.ok(evaluateLocalComparableFields(input).compScores[0].unevaluatedFields.includes('netAdjustmentPct'));
+  source.adjustments[0].value='-18050';
+  comp.netAdjustment=source.fields.netAdjustment.value='-18050';
+  comp.adjustedValue=source.fields.adjustedValue.value='81950';
+  comp.grossAdjustmentPct=source.grossAdjustmentPercent.value='18.0';
+  assert.ok(evaluateLocalComparableFields(input).compScores[0].unevaluatedFields.includes('netAdjustmentPct'));
+  comp.grossAdjustmentPct=source.grossAdjustmentPercent.value='18.1';
+  assert.ok(evaluateLocalComparableFields(input).compScores[0].evaluatedFields.includes('netAdjustmentPct'));
+});

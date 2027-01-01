@@ -14,7 +14,7 @@ from cli import benchmark, measured
 from parser import parse, evidence
 
 
-def fixture(path, *, conflict=False, bad_total=False, scan=False, continuation=True, duplicate=False, legacy_value=False, positive=False, bad_net=False, first_gla=None):
+def fixture(path, *, conflict=False, bad_total=False, scan=False, continuation=True, duplicate=False, legacy_value=False, positive=False, bad_net=False, first_gla=None, sale_price="$300,000", comp_gla="1,700 sq. ft."):
     c = Canvas(str(path), pagesize=(612, 792), invariant=1)
     if first_gla is not None:
         c.setFont("Helvetica", 8)
@@ -42,9 +42,9 @@ def fixture(path, *, conflict=False, bad_total=False, scan=False, continuation=T
                 x.append(x[-1]+130)
             rows = [
                 ("Feature", "Subject", [f"Comparable Sale #{n}" for n in numbers], False),
-                ("Sale Price", "", ["$300,000"] * len(numbers), False),
+                ("Sale Price", "", [sale_price] * len(numbers), False),
                 ("Value Adjustments", "Description", [("Description", "$ Adjustment")] * len(numbers), True),
-                ("Gross Living Area", "1,850", [("1,700 sq. ft.", "+$5,000" if positive else "($4,000)" if bad_net else "($5,000)")] * len(numbers), True),
+                ("Gross Living Area", "1,850", [(comp_gla, "+$5,000" if positive else "($4,000)" if bad_net else "($5,000)")] * len(numbers), True),
                 ("Site", "4,000", [("4,500", "0" if n == 1 else "") for n in numbers], True),
                 ("Net Adjustment (Total)", "", [("", "$+5,000" if positive else "-$5,000")] * len(numbers), True),
                 ("Adjusted Sale Price of Comparables", "", ["$294,000" if bad_total else "$305,000" if positive else "$295,000"] * len(numbers), False),
@@ -1799,6 +1799,44 @@ class ParserTests(unittest.TestCase):
         self.assertIsNone(result["score"])
         self.assertEqual({i["comparable"] for i in result["issues"] if i["code"] == "net_adjustment_discrepancy"}, {1, 2, 4})
         self.assertIsNone(result["comparables"][1]["adjustments"][1]["value"])
+
+    def test_nonpositive_comparable_source_is_preserved_and_flagged(self):
+        for opts, field in ((dict(sale_price="$0"), "salePrice"),
+                            (dict(comp_gla="0 sq. ft."), "grossLivingArea")):
+            with self.subTest(field=field):
+                fixture(self.pdf, **opts)
+                result = parse(self.pdf)
+                self.assertEqual(result["status"], "review_required")
+                self.assertIsNone(result["score"])
+                self.assertEqual(result["providerCalls"], 0)
+                for comp in result["comparables"]:
+                    cell = comp["fields"][field]
+                    self.assertIsNone(cell["value"])
+                    self.assertEqual(cell["status"], "ambiguous")
+                    self.assertIn("0", cell["raw"])
+                    self.assertIsNotNone(cell["bbox"])
+                    self.assertIn(("nonpositive_comparable_value", field, comp["number"]),
+                                  {(i["code"], i.get("field"), i.get("comparable")) for i in result["issues"]})
+
+    def test_zero_price_or_area_never_divides_by_zero(self):
+        fixture(self.pdf, continuation=False)
+        def ev(raw, **kw):
+            return evidence(raw, 1, [30, 30, 60, 40], **kw)
+        for sale, area in (("0", "1500"), ("300000", "0"), ("0", "0")):
+            with self.subTest(sale=sale, area=area):
+                # Simulate an extracted zero supplied by a future parser path;
+                # the final validator is defensive even if that path regresses.
+                comp = dict(number=1, fields=dict(salePrice=ev(sale, signed=True),
+                    grossLivingArea=ev(area, signed=True), pricePerSqFt=ev("0", signed=True),
+                    netAdjustment=ev("0", signed=True), adjustedValue=ev(sale, signed=True)),
+                    adjustments=[ev("0", signed=True)], grossAdjustmentPercent=ev("0", signed=True))
+                g = dict(subject=ev("1850"), comps=[comp])
+                with patch("parser.grid", return_value=g):
+                    result = parse(self.pdf)
+                self.assertEqual(result["status"], "review_required")
+                self.assertIn("invalid_price_per_sqft_inputs", {i["code"] for i in result["issues"]})
+                self.assertEqual(comp["fields"]["netAdjustment"]["value"], "0")
+                self.assertIsNone(result["score"])
 
     def test_benchmark_rejects_scored_result(self):
         fixture(self.pdf)

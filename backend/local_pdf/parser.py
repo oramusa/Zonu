@@ -2052,7 +2052,12 @@ def parse(path):
         if any(fields[k]["status"] != "extracted" for k in ("salePrice", "grossLivingArea", "pricePerSqFt")):
             issue("unverified_price_per_sqft", **where)
             return
-        calculated = (Decimal(fields["salePrice"]["value"]) / Decimal(fields["grossLivingArea"]["value"])).quantize(
+        sale = Decimal(fields["salePrice"]["value"])
+        area = Decimal(fields["grossLivingArea"]["value"])
+        if sale <= 0 or area <= 0:
+            issue("invalid_price_per_sqft_inputs", **where)
+            return
+        calculated = (sale / area).quantize(
             Decimal("0.01"), rounding=ROUND_HALF_UP)
         if calculated != Decimal(p["value"]):
             issue("price_per_sqft_discrepancy", calculated=str(calculated), printed=p["value"], **where)
@@ -2066,6 +2071,15 @@ def parse(path):
         seen.add(number)
         fields = comp["fields"]
         check_ppsf(fields, comparable=number)
+        for key in ("salePrice", "grossLivingArea", "adjustedValue"):
+            cell = fields[key]
+            # Unsigned fields normally reject zero/negative amounts. Recognize
+            # the exact printed value for a specific diagnostic without
+            # promoting ambiguous evidence to an extracted value.
+            status, reported = numeric(cell.get("raw", ""), area=key == "grossLivingArea", signed=True)
+            if ((cell["value"] is not None and Decimal(cell["value"]) <= 0) or
+                    (status == "extracted" and Decimal(reported) <= 0)):
+                issue("nonpositive_comparable_value", field=key, comparable=number)
         for k, e in fields.items():
             if e["status"] != "extracted":
                 issue(e["status"] + "_value", field=k, comparable=number)
@@ -2085,10 +2099,12 @@ def parse(path):
             if sum(Decimal(e["value"]) for e in comp["adjustments"] if e["value"] is not None) != Decimal(reported_net):
                 issue("net_adjustment_discrepancy", comparable=number)
         gross = comp.get("grossAdjustmentPercent")
-        if gross and fields["salePrice"]["value"] is not None and comp["adjustments"] and all(
+        if (gross and gross.get("status") == "extracted" and gross.get("value") is not None and
+                fields["salePrice"]["value"] is not None and
+                Decimal(fields["salePrice"]["value"]) > 0 and comp["adjustments"] and all(
                 (e["status"] == "extracted" and e["value"] is not None) or
                 (e["status"] == "missing" and not e["raw"].strip() and e["bbox"] is not None)
-                for e in comp["adjustments"]):
+                for e in comp["adjustments"])):
             # Verified blank cells contribute nothing without changing their evidence.
             total = sum(abs(Decimal(e["value"])) for e in comp["adjustments"] if e["value"] is not None)
             printed = Decimal(gross["value"])

@@ -36,6 +36,20 @@ export function evaluateLocalComparableFields(result, overrides = {}) {
   const numeric = v => v != null && /^\d+(?:\.\d+)?$/.test(String(v)) && Number.isFinite(Number(v));
   const positive = v => numeric(v) && Number(v) > 0;
   const signed = v => v != null && /^-?\d+(?:\.\d+)?$/.test(String(v)) && Number.isFinite(Number(v));
+  // Exact cent arithmetic avoids floating-point tolerances silently accepting
+  // a wrong adjusted price. Parser money fields have at most two decimals.
+  function cents(v) {
+    const m = /^(-?)(\d{1,14})(?:\.(\d{1,2}))?$/.exec(String(v));
+    if (!m) return null;
+    const n = BigInt(m[2]) * 100n + BigInt((m[3] || '').padEnd(2,'0'));
+    return m[1] ? -n : n;
+  }
+  function grossTenths(v) {
+    const m = /^(\d{1,14})(?:\.(\d)0*)?$/.exec(String(v));
+    return m ? BigInt(m[1]) * 10n + BigInt(m[2] || '0') : null;
+  }
+  const abs = n => n < 0n ? -n : n;
+  const roundedTenths = (amount, sale) => (amount * 2000n + sale) / (sale * 2n);
   const rating = (v, prefix) => new RegExp('^' + prefix + '[1-6]$').test(String(v));
   function normalize(v) {
     const out = {};
@@ -107,31 +121,50 @@ export function evaluateLocalComparableFields(result, overrides = {}) {
         !positive(comp.salePrice) || !numeric(comp.grossAdjustmentPct)) return false;
     const labels = rows.map(r=>String(r.label).toLowerCase()).join('|');
     if (!['financing','date of sale','location','leasehold','site','view','design','quality','actual age','condition','above grade','room count','gross living area','basement','rooms below grade','functional utility','heating','energy efficient','garage','porch'].every(k=>labels.includes(k))) return false;
-    let sum=0, gross=0, prev=null;
+    const sale = cents(comp.salePrice), netCents = cents(comp.netAdjustment);
+    const printed = grossTenths(comp.grossAdjustmentPct);
+    if (sale === null || sale <= 0n || netCents === null || printed === null ||
+        source.grossAdjustmentPercent.page !== net.page) return false;
+    let sum=0n, gross=0n, prev=null;
     for (const r of rows) {
       const b=r.bbox;
       if (r.page!==net.page || !Array.isArray(b) || b.length!==4 || !b.every(Number.isFinite) ||
           b[2]<=b[0] || b[3]<=b[1] || (prev && (Math.abs(b[0]-prev[0])>0.5 ||
           Math.abs(b[2]-prev[2])>0.5 || Math.abs(b[1]-prev[3])>0.5))) return false;
       if (r.status==='extracted' && signed(r.value) && matches(r,r.value)) {
-        sum+=Number(r.value); gross+=Math.abs(Number(r.value));
+        const amount = cents(r.value);
+        if (amount === null) return false;
+        sum += amount; gross += abs(amount);
       } else if (!(r.status==='missing' && r.value===null && r.raw==='')) return false;
       prev=b;
     }
     return Math.abs(prev[3]-net.bbox[1])<=8 && Math.abs(prev[2]-net.bbox[2])<=3 &&
-      Math.abs(sum-Number(comp.netAdjustment))<=5 &&
-      Math.abs(gross/Number(comp.salePrice)*100-Number(comp.grossAdjustmentPct))<=0.05000001;
+      sum === netCents && roundedTenths(gross,sale) === printed;
   }
   for (const comp of result.salesComparison?.comps || []) {
     const sources = (raw?.comparables || []).filter(e => e.number === comp.compNumber);
     const unique = sources.length === 1 && (result.salesComparison?.comps || []).filter(e=>e.compNumber === comp.compNumber).length === 1;
     const source = unique ? sources[0] : null;
     const c = normalize(verifiedValues(comp,source));
-    if (unique && (financialReady || reconciledPartialGrid(source,comp)) && ['salePrice','netAdjustment','adjustedValue'].every(k=>matches(source.fields?.[k],comp[k])) && positive(comp.salePrice) && signed(comp.netAdjustment) &&
-        positive(comp.adjustedValue) &&
-        Math.abs(Number(comp.salePrice) + Number(comp.netAdjustment) - Number(comp.adjustedValue)) <= 5) {
-      c.netAdjustmentPct = String(Number(comp.netAdjustment) / Number(comp.salePrice) * 100);
-      if (matches(source.grossAdjustmentPercent,comp.grossAdjustmentPct) && numeric(comp.grossAdjustmentPct)) c.grossAdjustmentPct = String(comp.grossAdjustmentPct);
+    const sale = cents(comp.salePrice), net = cents(comp.netAdjustment), adjusted = cents(comp.adjustedValue);
+    const financialKeys = ['salePrice','netAdjustment','adjustedValue'];
+    const sourcePage = source?.fields?.salePrice?.page;
+    const samePage = unique && financialKeys.every(k=>matches(source.fields?.[k],comp[k]) &&
+      source.fields[k].page === sourcePage) &&
+      (source.numberEvidence == null || source.numberEvidence.page === sourcePage) &&
+      (comp.page == null || comp.page === sourcePage);
+    if (samePage && (financialReady || reconciledPartialGrid(source,comp)) &&
+        sale !== null && sale > 0n && net !== null && adjusted !== null &&
+        adjusted > 0n && sale + net === adjusted) {
+      const gross = grossTenths(comp.grossAdjustmentPct);
+      const grossVerified = gross !== null && matches(source.grossAdjustmentPercent,comp.grossAdjustmentPct) &&
+        source.grossAdjustmentPercent.page === sourcePage;
+      // The gross total cannot be smaller than absolute net, even after
+      // rounding the printed percentage to the nearest tenth.
+      if (!grossVerified || gross >= roundedTenths(abs(net),sale)) {
+        c.netAdjustmentPct = String(Number(net) / Number(sale) * 100);
+        if (grossVerified) c.grossAdjustmentPct = String(comp.grossAdjustmentPct);
+      }
     }
     const checked = selected.filter(f => c[f.key] != null &&
       (f.key === 'netAdjustmentPct' || f.key === 'grossAdjustmentPct' || sv[f.key] != null));
