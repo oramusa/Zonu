@@ -20,7 +20,7 @@ import path from 'path';
 import unzipper from 'unzipper';
 import { fileURLToPath } from 'url';
 import { findZipsRecursive, isValidZipPath, MAX_UAD_SUBZIPS } from '../src/routes/bulk.js';
-import { ingestUadZip } from '../src/uadIngestion.js';
+import { ingestUadZipFile } from '../src/uadIngestion.js';
 import { computeScore } from '../src/scoring.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -71,8 +71,7 @@ describe('end-to-end: each real sub-ZIP maps and scores independently', () => {
       for (const name of ['SF1', 'Coop1', 'MH1', 'Condo1']) {
         const subExtractDir = fs.mkdtempSync(path.join(os.tmpdir(), 'uad_'));
         try {
-          const buffer = fs.readFileSync(byName[name]);
-          const result = await ingestUadZip(buffer, subExtractDir);
+          const result = await ingestUadZipFile(byName[name], subExtractDir);
           assert.ok(result.normalized, `${name} should map successfully`);
           const sd = computeScore(result.normalized);
           assert.ok(!sd.flags.some((f) => f.fieldKey === 'insufficientData'), `${name} should not hit the insufficientData guard`);
@@ -88,8 +87,7 @@ describe('end-to-end: each real sub-ZIP maps and scores independently', () => {
       // locked in as a known-broken case.
       const condoExtractDir = fs.mkdtempSync(path.join(os.tmpdir(), 'uad_'));
       try {
-        const buffer = fs.readFileSync(byName.Condo1);
-        const result = await ingestUadZip(buffer, condoExtractDir);
+        const result = await ingestUadZipFile(byName.Condo1, condoExtractDir);
         assert.ok(result.normalized);
         assert.equal(result.normalized.salesComparison.comps.length, 4, 'Condo1 should now map its real 4 comps');
       } finally {

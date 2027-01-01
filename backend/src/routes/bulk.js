@@ -17,7 +17,7 @@ import { privateZipStorage, privateZipUploadBoundary, privateZipWorkspace, clean
 import { isValidPdfBuffer, isValidZipBuffer } from '../pdfValidation.js';
 import { aiLimiter } from '../middleware/rateLimit.js';
 import { extractZipFile } from '../zipExtract.js';
-import { ingestUadZip } from '../uadIngestion.js';
+import { ingestUadZipFile } from '../uadIngestion.js';
 import { attachPolicyReview } from '../policyReview.js';
 import { publicUadUploadError } from '../uadUploadErrors.js';
 import { asyncHandler } from '../middleware/asyncHandler.js';
@@ -112,7 +112,7 @@ export function isValidZipPath(p) {
 }
 
 // Processes N UAD 3.6 sub-ZIPs found inside one outer bulk ZIP. Each
-// sub-ZIP runs the exact same ingestUadZip -> computeScore ->
+// sub-ZIP runs the exact same ingestUadZipFile -> computeScore ->
 // buildBiasAnalysis -> saveResult sequence routes/uad.js uses for a single
 // UAD upload — no BullMQ, same reasoning: this is fast, synchronous,
 // in-process work with no external API call, unlike the PDF/AI bulk path.
@@ -145,8 +145,7 @@ async function processOneUadSubZip(userId, accountId, zipPath, fileName, workspa
     if (fs.statSync(zipPath).size > config.maxUadZipSizeMb * 1024 ** 2) {
       return { fileName, status: 'error', error: 'Nested UAD ZIP exceeds the local file size limit.' };
     }
-    const buffer = fs.readFileSync(zipPath);
-    const result = await ingestUadZip(buffer, extractDir);
+    const result = await ingestUadZipFile(zipPath, extractDir);
 
     if (!result.normalized) {
       return { fileName, status: 'error', error: result.warnings.join(' ') || 'Could not map this ZIP to a scoreable appraisal.' };

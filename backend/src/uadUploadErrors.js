@@ -3,6 +3,7 @@
 const resourceMessages = new Set([
   'ZIP has too many entries',
   'ZIP exceeds extraction size limit',
+  'UAD ZIP exceeds the local file size limit',
   'UAD XML exceeds the local parsing size limit',
 ]);
 const unsafeMessages = new Set([

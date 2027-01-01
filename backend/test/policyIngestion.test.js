@@ -5,7 +5,7 @@ import path from 'node:path';
 import os from 'node:os';
 import { execFileSync } from 'node:child_process';
 import { extractZipBuffer } from '../src/zipExtract.js';
-import { ingestUadZip } from '../src/uadIngestion.js';
+import { ingestUadZip, ingestUadZipFile } from '../src/uadIngestion.js';
 import { parseUadXml, detectUadReportMetadata } from '../src/uadMapping.js';
 
 const xml = fs.readFileSync(new URL('fixtures/uad36/SF1_Appraisal_v1.4.xml', import.meta.url), 'utf8');
@@ -59,4 +59,42 @@ test('malformed XML and duplicate PDF warning do not expose source paths or XML 
   assert.equal(result.normalized,null);
   assert.ok(result.warnings.some(w=>w.includes('Could not map the XML')));
   assert.ok(result.warnings.every(w=>!w.includes(dir) && !w.includes('SYNTHETIC_PRIVATE_MARKER')));
+}));
+
+test('file-backed ingestion preserves buffer results, including ambiguous XML and case-sensitive image findings', async () => withDirectory(async dir => {
+  for (const [index, entries] of [
+    {'nested/report.xml':xml,'nested/report.pdf':'%PDF-1.7','nested/Images/photo.jpg':'image','nested/images/photo.webp':'image'},
+    {'one.xml':xml,'nested/two.xml':xml,'Images/photo.jpg':'image'},
+    {'report.xml':'<MESSAGE><PRIVATE_MARKER></MESSAGE>'}
+  ].entries()) {
+    const bytes=zip(entries);
+    const source=path.join(dir,index+'.zip');
+    fs.writeFileSync(source,bytes,{mode:0o600});
+    const fromBuffer=await ingestUadZip(bytes,path.join(dir,'buffer-'+index));
+    const fromFile=await ingestUadZipFile(source,path.join(dir,'file-'+index));
+    const relative=result=>({
+      ...result, extractDir:undefined,
+      xmlPath:result.xmlPath && path.relative(result.extractDir,result.xmlPath),
+      pdfPath:result.pdfPath && path.relative(result.extractDir,result.pdfPath),
+      imagePaths:result.imagePaths.map(p=>path.relative(result.extractDir,p)).sort(),
+    });
+    assert.deepEqual(relative(fromFile),relative(fromBuffer));
+  }
+}));
+
+test('file-backed ingestion retains unsafe-path rejection and refuses non-regular or oversized sources', async () => withDirectory(async dir => {
+  const source=path.join(dir,'unsafe.zip');
+  const dest=path.join(dir,'extracted');
+  fs.writeFileSync(source,zip({'safe.txt':'safe','../escape.txt':'unsafe'}));
+  await assert.rejects(ingestUadZipFile(source,dest),/Unsafe ZIP/);
+  assert.deepEqual(fs.readdirSync(dest),[]);
+  const link=path.join(dir,'link.zip');
+  fs.symlinkSync(source,link);
+  await assert.rejects(ingestUadZipFile(link,dest),/Invalid UAD ZIP source/);
+  await assert.rejects(ingestUadZipFile(dir,dest),/Invalid UAD ZIP source/);
+  const oversized=path.join(dir,'oversized.zip');
+  fs.closeSync(fs.openSync(oversized,'wx',0o600));
+  fs.truncateSync(oversized,100*1024**2+1);
+  await assert.rejects(ingestUadZipFile(oversized,dest),{status:413,message:'UAD ZIP exceeds the local file size limit'});
+  assert.deepEqual(fs.readdirSync(dest),[]);
 }));

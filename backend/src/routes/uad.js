@@ -32,7 +32,7 @@ import { config } from '../config.js';
 import { requireAuth } from '../auth.js';
 import { privateZipStorage, privateZipUploadBoundary, privateZipWorkspace, cleanupPrivateZipUpload } from '../middleware/privateZipUpload.js';
 import { isValidZipBuffer } from '../pdfValidation.js';
-import { ingestUadZip } from '../uadIngestion.js';
+import { ingestUadZipFile } from '../uadIngestion.js';
 import { computeScore, buildBiasAnalysis } from '../scoring.js';
 import { createAnalysisRow, markProcessing, saveResult, markError, getAccountForUser, checkAndConsumeUpload, InsufficientUploadCapacityError } from '../db.js';
 import { asyncHandler } from '../middleware/asyncHandler.js';
@@ -109,8 +109,7 @@ uadRouter.post('/uad', requireUadAccount, uploadSingle, asyncHandler(async (req,
 
     // Request-private extraction directory; never reuse a timestamp path.
     extractDir = fs.mkdtempSync(path.join(privateZipWorkspace(req), 'uad_'));
-    const buffer = fs.readFileSync(req.file.path);
-    const result = await ingestUadZip(buffer, extractDir);
+    const result = await ingestUadZipFile(req.file.path, extractDir);
 
     if (!result.normalized) {
       // Mirrors analyze.js's validate-before-creating-a-row pattern (e.g.

@@ -23,7 +23,7 @@
 import fs from 'fs';
 import unzipper from 'unzipper';
 import path from 'path';
-import { extractZipBuffer } from './zipExtract.js';
+import { extractOpenedZip } from './zipExtract.js';
 import { config } from './config.js';
 import { parseUadXml, mapUadToInternalSchema, detectUadReportMetadata } from './uadMapping.js';
 
@@ -80,26 +80,33 @@ function walkExtractedFiles(dir) {
  *   warnings: string[],
  * }>}
  *
- * NOTE on memory: this takes a Buffer (matching the shape of a memory-storage
- * multer upload) rather than streaming directly from a file path on disk. For
- * a 60-100MB ZIP that's a real memory cost — routes/bulk.js's equivalent
- * avoids this by streaming from `req.file.path` (disk storage) straight into
- * unzipper. If/when this route sees real production volume, switching this
- * function to accept a file path instead of a Buffer (and having the route
- * pass `req.file.path` directly) would match that more memory-efficient
- * pattern. Left as a buffer for now since this is scaffolding, not yet
- * wired into any high-volume path.
+ * The buffer adapter remains available for fixtures and callers that already
+ * hold a ZIP in memory. HTTP uploads use the file adapter below.
  */
 export async function ingestUadZip(buffer, extractDir) {
+  return ingestOpenedUadZip(await unzipper.Open.buffer(buffer), buffer.length, extractDir);
+}
+
+/**
+ * Process a staged archive without reading the compressed ZIP into memory.
+ * The caller must own the private source and destination for the entire
+ * operation. The XML alone is read into memory under its existing size cap.
+ */
+export async function ingestUadZipFile(zipPath, extractDir) {
+  const stat = await fs.promises.lstat(zipPath);
+  if (!stat.isFile()) throw new Error('Invalid UAD ZIP source');
+  if (stat.size > config.maxUadZipSizeMb * 1024 ** 2) {
+    throw Object.assign(new Error('UAD ZIP exceeds the local file size limit'), { status: 413 });
+  }
+  return ingestOpenedUadZip(await unzipper.Open.file(zipPath), stat.size, extractDir);
+}
+
+async function ingestOpenedUadZip(archive, archiveBytes, extractDir) {
   const warnings = [];
   const packageFindings = [];
 
-  // extractZipBuffer, not unzipper.Extract directly — see zipExtract.js for
-  // the silent >16-file truncation bug found and fixed there. A real UAD
-  // delivery ZIP's images folder commonly has 20-40+ photos, so this bug
-  // was live here too, not just in routes/bulk.js.
-  // Inspect original archive names, not filesystem-normalized directory casing.
-  const archive = await unzipper.Open.buffer(buffer);
+  // Inspect original archive names, not filesystem-normalized casing.
+  // Reuse this opened directory for bounded per-entry extraction.
   const misplacedImage = archive.files.some(entry => {
     if (entry.type !== 'File') return false;
     const parts = entry.path.replaceAll('\\', '/').split('/').filter(Boolean);
@@ -107,7 +114,7 @@ export async function ingestUadZip(buffer, extractDir) {
     const filename = parts.pop() || '';
     return IMAGE_EXTENSIONS.has(path.extname(filename).toLowerCase()) && !parts.includes('Images');
   });
-  await extractZipBuffer(buffer, extractDir, {
+  await extractOpenedZip(archive, extractDir, {
     maxEntries: 2000,
     maxFileBytes: config.maxUadEntrySizeMb * 1024 ** 2,
     maxTotalBytes: config.maxUadExpandedSizeMb * 1024 ** 2,
@@ -116,7 +123,7 @@ export async function ingestUadZip(buffer, extractDir) {
   const { xmlPaths, pdfPaths, imagePaths } = walkExtractedFiles(extractDir);
 
   const review = (code, message) => packageFindings.push({ code, message, category: 'delivery-package', severity: 'review' });
-  if (buffer.length > 60 * 1024 * 1024) review('UCDP_SIZE_REVIEW', 'This ZIP exceeds the 60 MB UCDP delivery limit under the app’s binary-megabyte convention. Local analysis acceptance is not UCDP acceptance.');
+  if (archiveBytes > 60 * 1024 * 1024) review('UCDP_SIZE_REVIEW', 'This ZIP exceeds the 60 MB UCDP delivery limit under the app’s binary-megabyte convention. Local analysis acceptance is not UCDP acceptance.');
   if (xmlPaths.length !== 1) review('XML_COUNT', 'A UAD 3.6 delivery must contain exactly one XML data file; confirm package contents.');
   if (pdfPaths.length !== 1) review('PDF_COUNT', 'Confirm the human-readable URAR PDF in this delivery package.');
   if (misplacedImage) review('IMAGE_FOLDER', 'UCDP requires associated images in a case-sensitive Images folder.');

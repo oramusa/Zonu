@@ -54,7 +54,7 @@ function safeDestination(root, name) {
   return dest;
 }
 
-async function extractDirectory(directory, extractDir, options = {}) {
+export async function extractOpenedZip(directory, extractDir, options = {}) {
   const limits = { ...ZIP_LIMITS, ...options };
   const root = path.resolve(extractDir);
   fs.mkdirSync(root, { recursive: true, mode: 0o700 });
@@ -106,12 +106,11 @@ async function extractDirectory(directory, extractDir, options = {}) {
 // For ZIPs already on disk (routes/bulk.js's disk-storage multer uploads).
 export async function extractZipFile(zipPath, extractDir, options) {
   const directory = await unzipper.Open.file(zipPath);
-  await extractDirectory(directory, extractDir, options);
+  await extractOpenedZip(directory, extractDir, options);
 }
 
-// For ZIPs already in memory (uadIngestion.js takes a Buffer — see that
-// file's own note on why, and the memory-cost tradeoff that implies).
+// For ZIPs already in memory, such as regression fixtures.
 export async function extractZipBuffer(buffer, extractDir, options) {
   const directory = await unzipper.Open.buffer(buffer);
-  await extractDirectory(directory, extractDir, options);
+  await extractOpenedZip(directory, extractDir, options);
 }

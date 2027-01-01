@@ -352,3 +352,16 @@ The count of logical bytes per sampled name can double-count hard
 links; it is not total storage use. This is a non-atomic, unordered
 sample, not proof of file content, correct binding, secure erasure,
 or authority to remove unassociated files or empty barriers.
+
+### UAD ZIP memory smoke (synthetic, offline)
+
+Run `NODE_ENV=test node validation/uadFileMemorySmoke.mjs --synthetic-only`
+from the backend directory. This creates a disposable 64 MiB stored ZIP
+with four synthetic image payloads and the existing sample XML, processes
+it in fresh buffer/file-backed child processes, and removes the temporary
+archive and extracted files. It checks mapping, image count and the same
+delivery-package review codes. Peak RSS and elapsed time are observations,
+not CI thresholds or production capacity guarantees. The HTTP routes now
+use the file-backed adapter; XML parsing remains bounded by its existing
+separate limit. Concurrent request-wide disk and memory budgeting is still
+a separate release-readiness concern.
