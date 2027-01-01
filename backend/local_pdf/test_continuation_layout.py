@@ -96,6 +96,27 @@ class ContinuationLayoutTests(unittest.TestCase):
                          ["20000","-10000"])
         self.assertEqual(grid["comps"][1]["numberEvidence"]["page"],7)
 
+    def test_precise_values_exclude_neighboring_labels_and_other_totals(self):
+        with pdfplumber.open(fixture()) as pdf:
+            page = pdf.pages[0]
+            grid = coordinate_grid(page.extract_text_lines(), page.extract_words(), 7,
+                                   page.horizontal_edges, page.vertical_edges, page.chars)
+            for comp, values in zip(grid["comps"], (
+                ("1,100", "+20,000", "420,000", "5.0"),
+                ("1,300", "-10,000", "440,000", "2.2"),
+            )):
+                cells = [comp["fields"][k] for k in ("grossLivingArea", "netAdjustment", "adjustedValue")]
+                cells.append(comp["grossAdjustmentPercent"])
+                for cell, value in zip(cells, values):
+                    hits = page.search(value, regex=False)
+                    if cell is cells[-1]:
+                        hits = [hit for hit in hits if hit["top"] > 455]
+                    self.assertEqual(len(hits), 1)
+                    for actual, expected in zip(cell["bbox"], [hits[0][k] for k in ("x0","top","x1","bottom")]):
+                        # PDF text engine rounding can differ by a fraction of a point.
+                        self.assertAlmostEqual(actual, expected, delta=1.0)
+                self.assertLess(cells[-1]["bbox"][2], cells[-2]["bbox"][0])
+
     def test_nonempty_slot_is_not_dropped(self):
         self.assertIsNone(self.extract(extra_text="Listed property"))
 

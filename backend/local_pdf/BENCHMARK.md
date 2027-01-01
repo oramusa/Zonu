@@ -193,3 +193,41 @@ Verification: 128 Python, 328 backend Node and 10 frontend tests passed
 had four exact field/provenance measurements and zero hosted AI calls.
 Normal benchmark mode exited 0; the same synthetic manifest exited 3
 with the independent gate blocked. No real vendor sample was evaluated.
+
+### Public TOTAL development sample — 2027-01-01
+
+A second public, publisher-hosted redacted TOTAL report (25 pages; footer
+identifies a la mode TOTAL) was evaluated offline:
+https://homeappraisalsinc.com/wp-content/uploads/2014/09/Star-Island-Dr-Redacted.pdf
+SHA-256: c5968532ac47a1d0ea089f74dd20a5a75254fa51a514604e3d1f56e6f4aa2757.
+
+Before running extraction, 38 expected values were independently read
+from the PDF: subject GLA, final opinion of value, order of seven
+comparables (including two continuation pages), and five numeric fields
+per comparable. The 35 comparable field source locations were annotated
+at word level using physical pages 3, 8 and 9. No PDF, manifest or
+property identifiers/values are committed.
+
+Baseline: 38/38 values correct, 35/35 comparable field pages correct,
+but only 7/35 value bounding boxes within two points. Some coordinate
+field boxes included units, sign labels or adjacent financial values.
+Adjusted price and gross adjustment percent sometimes shared one box.
+The parser now binds numeric capture groups to physical PDF words,
+keeping separate sign evidence where direction is inferred. The
+benchmark now measures matching-value evidence within the consensus
+source list instead of requiring a nonexistent top-level page/bbox;
+it cannot borrow bounds from a different page. An additional annotation
+of the subject GLA and reconciliation line source was included in the
+second run, bringing source location coverage to 37/37 eligible fields.
+
+After changes: 38/38 exact overall/critical/combined values, 37/37 exact
+source pages and boxes, zero unflagged critical errors, seven comparable
+identities, no fabricated blank slots, zero hosted AI calls, unscored.
+The selected 38 fields of this one public development report do not
+establish broader accuracy. Independent gate remains blocked; no
+authorized ACI/TOTAL holdout has been evaluated. Public ACI demonstration
+PDF links found in the Pennsylvania assessor training materials did not
+return PDF bytes during this pass, so no ACI extraction claim is made.
+
+Regression verification: 131 Python, 328 backend Node, 10 frontend
+tests passed (469 total); frontend lint and build passed.

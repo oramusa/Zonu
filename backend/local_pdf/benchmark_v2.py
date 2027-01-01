@@ -159,6 +159,23 @@ def collect_evidence(result):
 
 
 
+def source_matches_for_spec(key, cell, spec):
+    """Resolve an annotation against a real source of the same consensus value.
+
+    Consensus fields retain a list of sources rather than a top-level
+    page/bbox. Never combine a page from one source with bounds from another.
+    """
+    if key not in ("subjectGla", "appraisedValue", "indicatedSalesComparisonValue"):
+        return [cell]
+    if "evidence" not in cell:
+        return [cell]  # Single source representation used in older results.
+    if cell.get("status") != "extracted" or cell.get("value") != spec["value"]:
+        return []
+    return [source for source in cell.get("evidence", [])
+            if isinstance(source, dict) and source.get("status") == "extracted"
+            and source.get("value") == spec["value"]]
+
+
 def pdf_fingerprint(path):
     """Detect identical PDF content without exposing it."""
     digest = hashlib.sha256()
@@ -582,6 +599,7 @@ def run_benchmark_v2(
 
             combined_ok = comparison == "exact"
             provenance_ok = True
+            sources = source_matches_for_spec(key, cell, spec)
 
             if key != "comparableOrder":
                 group["provenanceCoverage"]["eligible"] += 1
@@ -593,9 +611,10 @@ def run_benchmark_v2(
                     group["provenanceCoverage"]["bbox"] += 1
 
             if "page" in spec:
-                page_ok = (
-                    valid_page(cell.get("page"))
-                    and cell["page"] == spec["page"]
+                page_ok = any(
+                    valid_page(source.get("page"))
+                    and source["page"] == spec["page"]
+                    for source in sources
                 )
 
                 group["page"][
@@ -609,12 +628,10 @@ def run_benchmark_v2(
                     group["provenanceErrors"]["page"] += 1
 
             if "bbox" in spec:
-                bbox_ok = (
-                    cell.get("page") == spec["page"]
-                    and bbox_matches(
-                        cell.get("bbox"),
-                        spec["bbox"],
-                    )
+                bbox_ok = any(
+                    source.get("page") == spec["page"]
+                    and bbox_matches(source.get("bbox"), spec["bbox"])
+                    for source in sources
                 )
 
                 group["bbox"][

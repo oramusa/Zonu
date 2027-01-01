@@ -16,6 +16,7 @@ from benchmark_v2 import (
     validate_manifest,
     run_benchmark_v2,
     percentage,
+    source_matches_for_spec,
 )
 
 from cli import (
@@ -103,6 +104,42 @@ class BenchmarkV2Tests(unittest.TestCase):
             validate_manifest(
                 {"version": 3, "reports": []}
             )
+
+    def test_consensus_provenance_selects_only_matching_source_value(self):
+        src1 = {"value": "1850", "status": "extracted", "page": 1, "bbox": [10,20,30,40]}
+        src2 = {"value": "1850", "status": "extracted", "page": 2, "bbox": [50,60,70,80]}
+        wrong = {"value": "1950", "status": "extracted", "page": 3, "bbox": [10,20,30,40]}
+        cell = {"status": "extracted", "value": "1850", "evidence": [src1, src2, wrong]}
+        spec = {"value": "1850", "page": 2, "bbox": [50,60,70,80]}
+        self.assertEqual(source_matches_for_spec("subjectGla", cell, spec), [src1, src2])
+        self.assertEqual(source_matches_for_spec("subjectGla", dict(cell, status="contradictory"), spec), [])
+
+    def test_consensus_provenance_integrated_no_cross_source_borrowing(self):
+        sources = [
+            {"value":"1850","status":"extracted","page":1,"bbox":[10,20,30,40]},
+            {"value":"1850","status":"extracted","page":2,"bbox":[50,60,70,80]},
+        ]
+        result = {"subjectGla":{"value":"1850","status":"extracted","evidence":sources},
+                  "appraisedValue":{"value":"1850","status":"extracted","evidence":sources},
+                  "comparables":[],"issues":[],"score":None,"providerCalls":0}
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp)
+            (path/"sample.pdf").write_bytes(b"%PDF-synthetic-consensus")
+            manifest = path/"manifest.json"
+            manifest.write_text(json.dumps({"version":2,"reports":[{
+                "id":"synthetic","vendor":"SYNTHETIC","pdf":"sample.pdf","split":"development",
+                "expected":{
+                    "subjectGla":{"state":"extracted","value":"1850","page":2,"bbox":[50,60,70,80]},
+                    "appraisedValue":{"state":"extracted","value":"1850","page":1,"bbox":[50,60,70,80]},
+                }
+            }]}))
+            group = run_benchmark_v2(manifest, lambda _:result, measured, benchmark_outcome,
+                                     benchmark_issue_matches)["vendors"]["SYNTHETIC"]["development"]
+        self.assertEqual(group["page"]["exact"], 2)
+        self.assertEqual(group["bbox"]["exact"], 1)
+        self.assertEqual(group["bbox"]["different"], 1)
+        self.assertEqual(group["combined"]["exact"], 1)
+        self.assertEqual(group["unflaggedCriticalErrors"], 1)
 
     def test_end_to_end_provenance(self):
         cell = dict(

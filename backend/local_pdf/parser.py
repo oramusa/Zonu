@@ -58,6 +58,28 @@ def evidence(raw, page, bbox, **options):
                 bbox=[round(v, 3) for v in bbox] if bbox else None)
 
 
+def matched_word_bbox(tokens, match, group=1):
+    """Locate the matched value tokens, not the surrounding row/labels.
+
+    A joined PDF word may include a sign, currency symbol or unit; keep
+    that whole physical word rather than guessing character coordinates.
+    """
+    if match is None:
+        return None
+    start, end = match.span(group)
+    offset = 0
+    selected = []
+    for word in tokens:
+        length = len(word["text"])
+        if offset < end and offset + length > start:
+            selected.append(word)
+        offset += length + 1
+    if not selected:
+        return None
+    return [min(w["x0"] for w in selected), min(w["top"] for w in selected),
+            max(w["x1"] for w in selected), max(w["bottom"] for w in selected)]
+
+
 def grid(table, page_words, page_no):
     rows = [sorted((c for c in row.cells if c), key=lambda c: c[0]) for row in table.rows]
     if not rows:
@@ -336,7 +358,7 @@ def coordinate_grid(lines, ws, page_no, edges=(), vertical_edges=(), chars=()):
         if i:
             right = signs[i-1]["x0"]
         selected = [w for w in gw if left <= (w["x0"]+w["x1"])/2 < right]
-        raw = clean(" ".join(w["text"] for w in selected))
+        raw = " ".join(w["text"] for w in selected)
         match = re.fullmatch(rf"({NUMBER})\s*sq\.?\s*ft\.?", raw, re.I)
         if not match or not selected:
             if i > 0 and numbers[0] > 1 and amounts[i] is None and re.fullmatch(r"sq\.?\s*ft\.?", raw, re.I):
@@ -344,8 +366,7 @@ def coordinate_grid(lines, ws, page_no, edges=(), vertical_edges=(), chars=()):
                                   bbox=[left,gla["top"],right,gla["bottom"]]))
                 continue
             return None
-        box = [min(w["x0"] for w in selected), min(w["top"] for w in selected),
-               max(w["x1"] for w in selected), max(w["bottom"] for w in selected)]
+        box = matched_word_bbox(selected, match)
         areas.append(dict(evidence(match[1], page_no, box, area=True), raw=raw))
     def unknown():
         return dict(raw="", value=None, status="ambiguous", page=page_no, bbox=None)
@@ -373,7 +394,8 @@ def coordinate_grid(lines, ws, page_no, edges=(), vertical_edges=(), chars=()):
         vm = re.search(rf"\$\s*({NUMBER})$", vt)
         pm = re.fullmatch(r"Net Adj\.\s*([+-]?\s*[\d. ]+)\s*%", pt, re.I)
         ne = evidence("", page_no, nb, signed=True)
-        ve = evidence(vm[1] if vm else "", page_no, vb)
+        ve = evidence(vm[1] if vm else "", page_no,
+                      matched_word_bbox(vw, vm) if vm else vb)
         if nm:
             ne = dict(raw=nt, value=None, status="ambiguous", page=page_no, bbox=nb)
             if pm:
@@ -385,7 +407,8 @@ def coordinate_grid(lines, ws, page_no, edges=(), vertical_edges=(), chars=()):
                         if nm[1].startswith(("-", "+")):
                             signed = Decimal(nm[1].replace(",", ""))
                         ne = dict(raw=nt, value=format(signed, "f"), status="extracted",
-                                  page=page_no, bbox=nb, signEvidence=dict(raw=pt, page=page_no, bbox=pb))
+                                  page=page_no, bbox=matched_word_bbox(nw, nm),
+                                  signEvidence=dict(raw=pt, page=page_no, bbox=pb))
                 except ArithmeticError:
                     pass
         # Checkbox glyph precedes its associated sign in this layout.
@@ -397,13 +420,14 @@ def coordinate_grid(lines, ws, page_no, edges=(), vertical_edges=(), chars=()):
                 ne["percentageSignedValue"] = ne["value"]
                 ne.update(value=None, status="contradictory")
         if nm and nm[1].startswith(("-", "+")):
-            ne = evidence(nm[1], page_no, nb, signed=True)
+            ne = evidence(nm[1], page_no, matched_word_bbox(nw, nm), signed=True)
         gm = re.fullmatch(r"Gross Adj\.\s*([\d. ]+)\s*%\s*\$(?:\s*"+NUMBER+r")?", vt, re.I)
         gross = None
         if gm:
             try:
                 p = Decimal(gm[1].replace(" ", ""))
-                gross = dict(raw=gm[1], value=format(p, "f"), status="extracted", page=page_no, bbox=vb)
+                gross = dict(raw=gm[1], value=format(p, "f"), status="extracted", page=page_no,
+                             bbox=matched_word_bbox(vw, gm))
             except ArithmeticError:
                 pass
         return ne, ve, gross
