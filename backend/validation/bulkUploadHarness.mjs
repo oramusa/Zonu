@@ -186,6 +186,9 @@ with zipfile.ZipFile(os.path.join(root,'large-total.zip'),'w',compression=zipfil
   assert.equal(rows[0].rows[0].user_id,alice.id);
   assert.equal(rows[1].rows[0].user_id,bob.id);
   assert.notDeepEqual(rows[0].rows[0].result_json.salesComparison,rows[1].rows[0].result_json.salesComparison);
+  // Route acknowledgement now follows cleanup, so the next request
+  // can immediately use the released capacity.
+  assert.deepEqual(await fs.readdir(root),[inputs.split('/').at(-1)]);
   // A failed save in one nested item cannot leak internal details, fabricate
   // an analysis, abort the other item, or remove its source prematurely.
   failSave=true;

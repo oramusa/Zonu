@@ -365,3 +365,25 @@ not CI thresholds or production capacity guarantees. The HTTP routes now
 use the file-backed adapter; XML parsing remains bounded by its existing
 separate limit. Concurrent request-wide disk and memory budgeting is still
 a separate release-readiness concern.
+
+### Concurrent UAD capacity smoke (synthetic, offline)
+
+Run `NODE_ENV=test node validation/uadConcurrentCapacitySmoke.mjs --synthetic-only`.
+The local HTTP test uses private workspaces and a disposable PGlite database.
+Two 64 MiB single ZIPs and one bulk archive containing two 32 MiB ZIPs
+reach persistence together; a fifth parser work unit is refused before
+multipart storage or allowance consumption. After cleanup the rejected
+request can be retried successfully. Sampled RSS includes the HTTP client
+and database in the same process, and sampled disk usage is logical file
+size under the active private workspaces. These are observations only.
+
+Single and bulk uploads share four process-local work units. Single requests
+reserve one unit, bulk requests reserve two and process at most two nested
+archives simultaneously. Saturation returns HTTP 503 with Retry-After
+before accepting files. Reservations are held through cleanup, including on
+multipart errors. This bounds active work, not all storage occupancy: at
+the current individual archive and expansion caps the theoretical live ZIP
+file bound for two simultaneous bulk requests is 3,584 MiB (excluding
+filesystem overhead, failed cleanup residue, PDF sources, and unrelated
+files). Production disk capacity, crash residue and multi-process admission
+are separate gates; do not treat the local limit as a deployment guarantee.

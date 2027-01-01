@@ -6,7 +6,7 @@ import path from 'node:path';
 import http from 'node:http';
 import express from 'express';
 import multer from 'multer';
-import { privateZipStorage,privateZipUploadBoundary,privateZipWorkspace,cleanupPrivateZipUpload } from '../src/middleware/privateZipUpload.js';
+import { privateZipStorage,privateZipUploadBoundary,privateZipWorkspace,cleanupPrivateZipUpload,ZIP_WORK_CAPACITY,BULK_ZIP_WORK_UNITS } from '../src/middleware/privateZipUpload.js';
 
 let root,base,server,hold,release;
 const previousTmp=process.env.TMPDIR;
@@ -20,7 +20,8 @@ before(async()=>{
   root=await fs.mkdtemp(path.join(os.tmpdir(),'private-zip-http-'));
   process.env.TMPDIR=root;
   const app=express();
-  app.post('/zip',privateZipUploadBoundary(multer({storage:privateZipStorage,limits:{fileSize:64,files:1}}).single('file'),0.000061),async(req,res,next)=>{
+  const multipart=()=>multer({storage:privateZipStorage,limits:{fileSize:64,files:1}}).single('file');
+  const handler=async(req,res,next)=>{
     try{
       const dir=privateZipWorkspace(req);
       if(!req.file)return res.status(400).json({error:'No file uploaded.'});
@@ -31,7 +32,9 @@ before(async()=>{
       res.json({contents:await fs.readFile(req.file.path,'utf8')});
     }catch(error){next(error);}
     finally{await cleanupPrivateZipUpload(req);}
-  });
+  };
+  app.post('/zip',privateZipUploadBoundary(multipart(),0.000061),handler);
+  app.post('/bulk',privateZipUploadBoundary(multipart(),0.000061,BULK_ZIP_WORK_UNITS),handler);
   app.use((error,req,res,next)=>res.status(500).json({error:'Upload failed.'}));
   server=await new Promise(resolve=>{const s=app.listen(0,'127.0.0.1',()=>resolve(s));});
   base='http://127.0.0.1:'+server.address().port+'/zip';
@@ -42,9 +45,9 @@ after(async()=>{
   if(previousTmp===undefined)delete process.env.TMPDIR;else process.env.TMPDIR=previousTmp;
   await fs.rm(root,{recursive:true,force:true});
 });
-async function upload(contents,field='file'){
+async function upload(contents,field='file',url=base){
   const form=new FormData();if(contents!==null)form.append(field,new Blob([contents]),'client-name.zip');
-  const response=await fetch(base,{method:'POST',body:form});
+  const response=await fetch(url,{method:'POST',body:form});
   return {status:response.status,body:await response.json()};
 }
 test('simultaneous uploads have isolated private roots and opaque mode-0600 archive names',async()=>{
@@ -90,4 +93,39 @@ test('a client disconnect during disk streaming cannot leave a request workspace
   }finally{request.destroy();}
   await clean();
   assert.equal((await upload('after-abort')).status,200);await clean();
+});
+
+test('single and bulk requests share a bounded admission budget, rejecting before workspace creation',async()=>{
+  assert.equal(ZIP_WORK_CAPACITY,4);
+  assert.equal(BULK_ZIP_WORK_UNITS,2);
+  hold=new Promise(resolve=>{release=resolve;});
+  const bulkUrl=base.replace(/zip$/,'bulk');
+  const active=[upload('bulk','file',bulkUrl),upload('single-a'),upload('single-b')];
+  try {
+    await eventually(async()=>{
+      const entries=await dirs();
+      return entries.length===3&&(await Promise.all(entries.map(async entry=>(await fs.readdir(path.join(root,entry))).length===1))).every(Boolean);
+    });
+    // An over-capacity request with invalid multipart would usually be
+    // rejected as 400. Instead we fail before storage or multipart parsing.
+    const response=await fetch(base,{method:'POST',body:'not multipart'});
+    assert.equal(response.status,503);
+    assert.equal(response.headers.get('retry-after'),'15');
+    assert.match((await response.json()).error,/No upload allowance was consumed/);
+    assert.equal((await upload('another-bulk','file',bulkUrl)).status,503);
+    assert.equal((await dirs()).length,3);
+  } finally {release();hold=null;}
+  assert.ok((await Promise.all(active)).every(result=>result.status===200));
+  await clean();
+  // Full budget is restored after completion, not just one unit.
+  hold=new Promise(resolve=>{release=resolve;});
+  const both=[upload('bulk-a','file',bulkUrl),upload('bulk-b','file',bulkUrl)];
+  try{
+    await eventually(async()=>(await dirs()).length===2);
+    assert.equal((await upload('rejected-single')).status,503);
+  }finally{release();hold=null;}
+  assert.ok((await Promise.all(both)).every(result=>result.status===200));
+  await clean();
+  assert.equal((await upload('after-capacity')).status,200);
+  await clean();
 });

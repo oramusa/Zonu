@@ -13,7 +13,7 @@ import fs from 'fs';
 import path from 'path';
 import { requireAuth } from '../auth.js';
 import { config } from '../config.js';
-import { privateZipStorage, privateZipUploadBoundary, privateZipWorkspace, cleanupPrivateZipUpload } from '../middleware/privateZipUpload.js';
+import { privateZipStorage, privateZipUploadBoundary, privateZipWorkspace, cleanupPrivateZipUpload, BULK_ZIP_WORK_UNITS } from '../middleware/privateZipUpload.js';
 import { isValidPdfBuffer, isValidZipBuffer } from '../pdfValidation.js';
 import { aiLimiter } from '../middleware/rateLimit.js';
 import { extractZipFile } from '../zipExtract.js';
@@ -88,6 +88,7 @@ const upload = multer({
 const uploadFields = privateZipUploadBoundary(
   upload.fields([{ name: 'file', maxCount: 1 }, { name: 'files', maxCount: 1 }]),
   config.maxBulkZipSizeMb,
+  BULK_ZIP_WORK_UNITS,
 );
 
 export const bulkRouter = Router();
@@ -119,7 +120,7 @@ export function isValidZipPath(p) {
 // Capped-concurrency worker pool (not fully sequential, not fully parallel)
 // mirrors the frontend's runConcurrentBatch — avoids a burst of N
 // simultaneous ZIP extractions on the backend if a large batch is uploaded.
-const UAD_SUBZIP_CONCURRENCY = 4;
+const UAD_SUBZIP_CONCURRENCY = BULK_ZIP_WORK_UNITS;
 
 async function removeTemporaryPath(filePath, recursive = false) {
   try {
@@ -187,7 +188,7 @@ async function processOneUadSubZip(userId, accountId, zipPath, fileName, workspa
 
 // UAD bundles complete in the request. Historical async job rows remain
 // readable through GET /bulk, but new requests never submit hosted batches.
-async function submitUadSubZips(userId, accountId, res, zipEntries, workspace) {
+async function submitUadSubZips(userId, accountId, zipEntries, workspace) {
   const results = new Array(zipEntries.length);
   let nextIndex = 0;
   async function worker() {
@@ -200,7 +201,7 @@ async function submitUadSubZips(userId, accountId, res, zipEntries, workspace) {
   for (let w = 0; w < Math.min(UAD_SUBZIP_CONCURRENCY, zipEntries.length); w++) workers.push(worker());
   await Promise.all(workers);
 
-  res.json({ mode: 'uad-subzips', results });
+  return { mode: 'uad-subzips', results };
 }
 
 // Rate-limit the authenticated local upload path too. Retain the existing
@@ -233,19 +234,26 @@ bulkRouter.post('/bulk', requireAuth, blockIndividualPlanBulk, aiLimiter, upload
   const zipFile = req.files && req.files.file && req.files.file[0];
   const rawFiles = (req.files && req.files.files) || [];
 
+  // Finish workspace cleanup and release capacity before acknowledging the
+  // response. A client immediately uploading another file must not race
+  // the previous request's asynchronous cleanup.
+  const respond = async (status, body) => {
+    await cleanupPrivateZipUpload(req);
+    return res.status(status).json(body);
+  };
   let extractDir = null;
   try {
     if (!zipFile && rawFiles.length === 0) {
-      return res.status(400).json({ error: 'No file uploaded.' });
+      return await respond(400, { error: 'No file uploaded.' });
     }
     if (!await canProcessBulk(req.user.id, req.uploadAccountId)) {
-      return res.status(403).json({error:ACCOUNT_CHANGED});
+      return await respond(403, {error:ACCOUNT_CHANGED});
     }
     if (rawFiles.length) {
-      return res.status(503).json({ error: 'Local bulk PDF extraction is not yet available. Use Single Upload or Batch Mode. Hosted AI is disabled. No upload allowance was consumed.' });
+      return await respond(503, { error: 'Local bulk PDF extraction is not yet available. Use Single Upload or Batch Mode. Hosted AI is disabled. No upload allowance was consumed.' });
     }
     if (zipFile && !isValidZipPath(zipFile.path)) {
-      return res.status(400).json({error:'File does not appear to be a valid ZIP.'});
+      return await respond(400, {error:'File does not appear to be a valid ZIP.'});
     }
     // Never share an extraction directory between requests. A timestamp alone
     // can collide when two users upload in the same millisecond.
@@ -273,33 +281,33 @@ bulkRouter.post('/bulk', requireAuth, blockIndividualPlanBulk, aiLimiter, upload
       const validZipPaths = allZipPaths.filter(isValidZipPath);
 
       if (validPdfPaths.length > 0 && validZipPaths.length > 0) {
-        return res.status(400).json({
+        return await respond(400, {
           error: 'This ZIP contains both PDF files and nested UAD 3.6 ZIP files. Upload only UAD 3.6 ZIP exports here. For individual PDFs, use Single Upload or Batch Mode.',
         });
       }
 
       if (validZipPaths.length > 0) {
         if (validZipPaths.length > MAX_UAD_SUBZIPS) {
-          return res.status(400).json({
+          return await respond(400, {
             error: `This ZIP contains ${validZipPaths.length} UAD 3.6 sub-ZIPs, which exceeds the limit of ${MAX_UAD_SUBZIPS} per upload. Please split this into smaller batches.`,
           });
         }
         const zipEntries = validZipPaths.map((fullPath) => ({ fullPath, fileName: path.relative(extractDir, fullPath) }));
         if (!await canProcessBulk(userId, req.uploadAccountId)) {
-          return res.status(403).json({error:ACCOUNT_CHANGED});
+          return await respond(403, {error:ACCOUNT_CHANGED});
         }
-        await submitUadSubZips(userId, req.uploadAccountId, res, zipEntries, privateZipWorkspace(req));
-        return;
+        const result = await submitUadSubZips(userId, req.uploadAccountId, zipEntries, privateZipWorkspace(req));
+        return await respond(200, result);
       }
 
-      if (!validPdfPaths.length) return res.status(400).json({ error: 'No valid UAD 3.6 sub-ZIPs or PDF files found.' });
+      if (!validPdfPaths.length) return await respond(400, { error: 'No valid UAD 3.6 sub-ZIPs or PDF files found.' });
     }
 
-    return res.status(503).json({ error: 'Local bulk PDF extraction is not yet available. Use Single Upload or Batch Mode. Hosted AI is disabled. No upload allowance was consumed.' });
+    return await respond(503, { error: 'Local bulk PDF extraction is not yet available. Use Single Upload or Batch Mode. Hosted AI is disabled. No upload allowance was consumed.' });
   } catch (err) {
     const failure = publicUadUploadError(err);
     if (failure.status === 500) console.error('Bulk UAD upload processing failed');
-    return res.status(failure.status).json({error:failure.message});
+    return await respond(failure.status, {error:failure.message});
   } finally {
     await cleanupPrivateZipUpload(req);
   }
