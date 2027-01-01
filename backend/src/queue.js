@@ -16,6 +16,7 @@ import { extractLocalPdf } from './localPdf.js';
 import { attachPolicyReview } from './policyReview.js';
 import { beginPdfProcessing, saveResult, markPdfTerminalError, listUnfinishedPdfCandidates } from './db.js';
 import { createPdfFailureSweep, reconcileTerminalPdfJob } from './pdfFailureReconciliation.js';
+import { FAILED_PDF_RETENTION_SECONDS } from './pdfRetentionAudit.js';
 
 const connection = new IORedis(config.redisUrl, { maxRetriesPerRequest: null });
 const producerConnection = new IORedis(config.redisUrl, {
@@ -60,18 +61,17 @@ const producerConnection = new IORedis(config.redisUrl, {
 //   - removeOnFail: age 24 hours (NOT instant). Failed jobs are rarer, and
 //     their debugging value is real (job.data includes the error context
 //     alongside the PDF that failed to extract — e.g. was it a genuinely
-//     corrupt PDF, a scan-quality issue, an unusual layout). A bounded
-//     24-hour window preserves that visibility without indefinite
-//     retention. Note this IS a narrower, disclosed exception to "processed
-//     and discarded" — the landing page claim as worded doesn't distinguish
+//     corrupt PDF, a scan-quality issue, an unusual layout). A nominal
+//     24-hour age threshold preserves that visibility, but eviction is
+//     lazy and does not guarantee deletion by that deadline. Note this IS
+//     a narrower, disclosed exception to "processed and discarded" — the landing page claim as worded doesn't distinguish
 //     success from failure, so if that distinction matters for the claim's
 //     accuracy, that's a wording question for the landing page, not
 //     something this code change resolves on its own.
 //   - Neither option stores/affects anything in Postgres — result_json,
-//     quality_score, etc. are written by saveResult()/markError() in the
-//     worker below regardless of Redis job retention. Removing the job from
-//     Redis only removes the BullMQ job record (including its base64Pdf
-//     payload); the actual saved analysis result is untouched either way.
+//     quality_score, etc. are written by the worker below. Removing the Redis job record does not
+//     delete saved SQL results, but expiration can erase failure evidence
+//     before SQL reconciliation after a prolonged outage.
 //   - If 24 hours doesn't match the intended data-retention posture for
 //     failed jobs, that's the one number to change — reconsider before
 //     relying on this as the final word for a compliance-sensitive claim.
@@ -79,7 +79,7 @@ export const analysisQueue = new Queue('appraisal-analysis', {
   connection: producerConnection,
   defaultJobOptions: {
     removeOnComplete: true,                   // instant — see reasoning above
-    removeOnFail: { age: 24 * 60 * 60 },      // 24 hours
+    removeOnFail: { age: FAILED_PDF_RETENTION_SECONDS },      // 24 hours
   },
 });
 

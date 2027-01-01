@@ -104,3 +104,21 @@ the terminal database update by resetting only that test row to processing,
 and verifies the periodic reconciliation repairs it. This test may take
 several minutes because the real default lock and stall-check intervals are
 unchanged. Do not run either hard-kill mode against non-disposable services.
+
+### Failed PDF retention audit and isolated expiry observation
+
+The historical `src/scripts/purgeStaleQueueJobs.js` entry point is now a
+read-only diagnostic, even without arguments. It accepts `--dry-run` only
+and requires explicit database and Redis URLs. Use read-only service
+credentials. It samples at most 25 oldest completed and failed entries
+per state, returns aggregate counts only and never retrieves job payloads.
+A terminal candidate is advisory; it must not be used as a delete list.
+
+With fresh dedicated local PostgreSQL and Redis services described above,
+run `node validation/realPdfRetentionSmoke.mjs --disposable-local-services`.
+This harness rejects a non-empty test database or Redis logical DB; it
+does not use service URLs from the environment. It verifies the audit's
+non-destructive behavior, then artificially ages synthetic failed jobs
+and observes real BullMQ lazy eviction when another failure occurs.
+An expired unresolved SQL row deliberately demonstrates an open recovery
+gap. It is not a 24-hour elapsed-time or production retention test.

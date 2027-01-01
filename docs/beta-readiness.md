@@ -235,3 +235,38 @@ The browser confirms the terminal error is shown without a score or report
 actions. The test services were stopped. Real persistent-storage failover,
 failed-job age-based deletion and independent ACI/TOTAL accuracy are still
 open beta gates.
+
+## Development checkpoint — 2027-01-01 (failed-source retention audit)
+
+The legacy maintenance command deleted every completed and failed Redis job
+regardless of age or the associated PostgreSQL status. Its assertion that
+the SQL terminal state was always committed first was disproved by the
+repeated-worker-termination test. The command is now strictly read-only,
+requires explicit service URLs, rejects destructive flags and reports
+aggregate counts from at most 25 oldest entries per terminal state. It does
+not retrieve queue payloads, file names, report JSON, or print identifiers.
+An expired job with missing/nonterminal/inconsistent SQL evidence or a
+legacy non-UUID ID is not classified as a terminal candidate. These counts
+are advisory, not authorization to remove a job; no production purge is
+implemented or executed. The queue's existing 24-hour failed-job threshold
+and immediate successful-job removal are unchanged.
+
+The real isolated Redis/PostgreSQL test artificially aged two synthetic
+failed jobs beyond the 24-hour threshold. The audit distinguished the
+terminal SQL record from an unresolved processing row, preserved all six
+test jobs (including fresh, active, waiting and completed), and rejected
+the destructive flag. With no subsequent failure, the aged job remained
+present. When another job failed, BullMQ removed both expired job hashes
+(including the intentionally unresolved job), preserved the fresh and
+active jobs, and left PostgreSQL's saved result intact. This demonstrates
+lazy eviction and a long-outage reconciliation gap, not a guaranteed
+24-hour deletion deadline or a measurement of elapsed real time.
+
+The remaining retention gate is to reliably reconcile terminal failures
+when Redis expires them during a prolonged SQL outage, and to design and
+test a bounded, race-safe expiration mechanism that does not rely on new
+queue traffic. Until then, do not claim a guaranteed 24-hour deletion
+deadline; persistent snapshots/backups and production privacy notices
+also need review. All 375 backend, 162 Python and 15 frontend tests passed (552 total);
+frontend lint and build passed. No customer data or live infrastructure
+was touched.

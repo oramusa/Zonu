@@ -1,68 +1,41 @@
-// backend/src/scripts/purgeStaleQueueJobs.js
-//
-// One-time cleanup (2026-07-29) for the Redis/BullMQ job-retention data-
-// exposure fix — see queue.js's defaultJobOptions comment for the full
-// story. Before that fix, every completed/failed 'appraisal-analysis' job
-// was kept in Redis forever, full base64-encoded original PDF included
-// (job.data.base64Pdf). The code fix only prevents this going forward —
-// jobs that already completed/failed before the fix was deployed are
-// unaffected by it and keep sitting in Redis with their PDF payload intact
-// until something explicitly removes them. This script is that something.
-//
-// Safe to run: every job this touches is already terminal (completed or
-// failed) — the real analysis result (or error) was already written to
-// Postgres by the worker (saveResult()/markError() in queue.js) before the
-// job reached either state, so removing the Redis job record here does not
-// affect anything a user can see in the app. This only removes the BullMQ
-// job record itself (including its base64Pdf payload) from Redis.
-//
-// Usage:
-//   node src/scripts/purgeStaleQueueJobs.js           # deletes completed + failed jobs
-//   node src/scripts/purgeStaleQueueJobs.js --dry-run  # reports counts/sizes only, deletes nothing
-
-import { Queue } from 'bullmq';
+// The historical destructive purge has been retired. This entry point now
+// reports aggregate, bounded metadata only, even with no arguments.
+// Usage: node src/scripts/purgeStaleQueueJobs.js [--dry-run]
+// Explicit service URLs are required. Use a read-only database/Redis account.
+import 'dotenv/config';
 import IORedis from 'ioredis';
-import { config } from '../config.js';
+import pg from 'pg';
+import { auditPdfRetention, createRetentionReaders } from '../pdfRetentionAudit.js';
 
 async function run() {
-  const dryRun = process.argv.includes('--dry-run');
-  const connection = new IORedis(config.redisUrl, { maxRetriesPerRequest: null });
-  const queue = new Queue('appraisal-analysis', { connection });
-
-  let totalRemoved = 0;
-  let totalBytesFreed = 0;
-
-  for (const state of ['completed', 'failed']) {
-    const jobs = await queue.getJobs([state], 0, -1);
-    console.log(`Found ${jobs.length} ${state} job(s).`);
-
-    for (const job of jobs) {
-      const hasPdf = job.data && typeof job.data.base64Pdf === 'string';
-      const size = hasPdf ? job.data.base64Pdf.length : 0;
-      totalBytesFreed += size;
-
-      if (dryRun) {
-        console.log(`  [dry-run] would remove job ${job.id} (state=${state}, analysisId=${job.data && job.data.analysisId}, base64Pdf bytes=${size})`);
-        continue;
-      }
-
-      await job.remove();
-      totalRemoved++;
-      console.log(`  removed job ${job.id} (state=${state}, analysisId=${job.data && job.data.analysisId}, base64Pdf bytes=${size})`);
-    }
+  if (process.argv.slice(2).some(arg => arg !== '--dry-run')) {
+    throw new Error('Only read-only audit mode is supported.');
   }
-
-  console.log(
-    dryRun
-      ? `\nDry run complete. ${totalBytesFreed} base64Pdf bytes would be freed.`
-      : `\nDone. Removed ${totalRemoved} job(s), freed ${totalBytesFreed} base64Pdf bytes from Redis.`
-  );
-
-  await queue.close();
-  await connection.quit();
+  if (!process.env.REDIS_URL || !process.env.DATABASE_URL) {
+    throw new Error('Explicit REDIS_URL and DATABASE_URL are required.');
+  }
+  const redis = new IORedis(process.env.REDIS_URL, {
+    lazyConnect: true, maxRetriesPerRequest: 1, connectTimeout: 5000,
+    commandTimeout: 5000, retryStrategy: () => null,
+  });
+  redis.on('error', () => {});
+  const db = new pg.Client({ connectionString: process.env.DATABASE_URL,
+    connectionTimeoutMillis: 5000, statement_timeout: 5000 });
+  try {
+    await redis.connect();
+    await db.connect();
+    await db.query('BEGIN READ ONLY');
+    const report = await auditPdfRetention(createRetentionReaders(redis, db));
+    await db.query('COMMIT');
+    console.log(JSON.stringify({ mode: 'read-only', ...report }, null, 2));
+  } finally {
+    redis.disconnect();
+    await db.end();
+  }
 }
 
-run().catch((err) => {
-  console.error(err);
-  process.exit(1);
+run().catch(() => {
+  // Connection errors and database diagnostics may contain sensitive details.
+  console.error('Retention audit failed. No jobs were deleted. Only read-only mode with explicit service URLs is supported.');
+  process.exitCode = 1;
 });
