@@ -9,7 +9,7 @@ import {tmpdir} from 'node:os';
 import {join,isAbsolute} from 'node:path';
 import {setTimeout as sleep} from 'node:timers/promises';
 import pg from 'pg';
-import {reserveUploadDev,settleUploadDev} from '../src/uploadReservationDev.js';
+import {reserveUploadDev,settleUploadDev,createReservedUploadWriterDev} from '../src/uploadReservationDev.js';
 import {pool as unusedPool} from '../src/db.js';
 import {uadBytes,usableUad,unusableUad} from './uploadSettlementFixture.js';
 
@@ -77,11 +77,20 @@ try{
   // Race all old result writers against the legitimate capture. They must
   // fail regardless of whether they observe the pending or terminal state.
   const writes=Promise.allSettled(legacyWrites.map(sql=>pool.query(sql,[credit.analysis_id])));
-  const captures=await Promise.all(Array.from({length:8},()=>settle(credit,'usable')));
+  const writer=createReservedUploadWriterDev(pool,'uad36-zip');
+  const wrongWriter=createReservedUploadWriterDev(pool,'legacy-pdf');
+  const identity={analysisId:credit.analysis_id,userId};
+  assert.deepEqual(await writer.observe(identity),{state:'reserved',status:'pending',outcome:null,reason:null,version:null});
+  await assert.rejects(wrongWriter.complete({...identity,result:usableUad()}),/reservation not found/);
+  // Build the deterministic parser output before timing concurrent database
+  // operations; eight synchronous XML parses must not block pool callbacks.
+  const parsedResult=usableUad();
+  const captures=await Promise.all(Array.from({length:8},()=>writer.complete({...identity,result:parsedResult})));
   assert.ok((await writes).every(r=>r.status==='rejected'&&
     /Reserved upload|Settled upload result/.test(r.reason.message)));
   assert.equal(captures.filter(r=>!r.replayed).length,1);
   assert.ok(captures.every(r=>r.state==='captured'));
+  assert.equal((await writer.observe(identity)).status,'done');
   assert.equal((await settle(credit,'terminal_failure')).state,'captured');
   const releases=await Promise.all(Array.from({length:8},()=>settle(included,'terminal_failure')));
   assert.equal(releases.filter(r=>!r.replayed).length,1);

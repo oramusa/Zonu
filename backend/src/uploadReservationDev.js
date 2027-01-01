@@ -106,13 +106,28 @@ export async function reserveUploadDev(pool,input,{intentKey}={}) {
 // specify usable/unusable or the ingestion path: the locked reservation
 // and server-owned parser result determine that inside the transaction.
 // Only a confirmed terminal reconciler may call terminal_failure.
-export async function settleUploadDev(pool,{analysisId,accountId,userId,event,result=null,errorMessage=null,...unexpected}) {
+export async function settleUploadDev(pool,input) {
+  return settleUpload(pool,input,null);
+}
+
+async function settleUpload(pool,{analysisId,accountId,userId,event,result=null,errorMessage=null,...unexpected},expectedPath) {
   if(Object.keys(unexpected).length||!['completed','terminal_failure'].includes(event)
       || (event==='completed'&&(!result?.resultJson||typeof result.resultJson!=='object'||Array.isArray(result.resultJson)))
       || (event==='terminal_failure'&&result!==null))throw new Error('Invalid upload settlement.');
   return transaction(pool,async db=>{
+    // The path-bound worker adapter resolves the original account from the
+    // reservation, not current membership, request fields or a queue payload.
+    // Recheck all identity fields after acquiring the account lock.
+    if(expectedPath!==null){
+      const {rows:[binding]}=await db.query(
+        'SELECT account_id FROM upload_reservations WHERE analysis_id=$1 AND user_id=$2 AND ingestion_path=$3',
+        [analysisId,userId,expectedPath]);
+      if(!binding)throw new Error('Upload reservation not found.');
+      accountId=binding.account_id;
+    }
     const {rows:[account]}=await db.query('SELECT * FROM accounts WHERE id=$1 FOR UPDATE',[accountId]);
-    const {rows:[r]}=await db.query('SELECT * FROM upload_reservations WHERE analysis_id=$1 AND account_id=$2 AND user_id=$3 FOR UPDATE',[analysisId,accountId,userId]);
+    const {rows:[r]}=await db.query(`SELECT * FROM upload_reservations WHERE analysis_id=$1 AND account_id=$2 AND user_id=$3
+      AND ($4::text IS NULL OR ingestion_path=$4) FOR UPDATE`,[analysisId,accountId,userId,expectedPath]);
     if(!account||!r)throw new Error('Upload reservation not found.');
     if(r.state!=='reserved')return {state:r.state,outcome:r.settlement_outcome,reason:r.settlement_reason,version:r.classifier_version,replayed:true};
     const {rows:[analysis]}=await db.query('SELECT status,result_json FROM analyses WHERE id=$1 AND user_id=$2 FOR UPDATE',[analysisId,userId]);
@@ -147,5 +162,45 @@ export async function settleUploadDev(pool,{analysisId,accountId,userId,event,re
         error_message=NULL,completed_at=now() WHERE id=$1`,[analysisId,result.resultJson,result.qualityScore??null,result.recommendation??null,result.biasRiskLevel??'none']);
     }
     return {state,outcome,reason,version,replayed:false};
+  });
+}
+
+
+// Development-only boundary for trusted parser/worker result writers. The
+// factory binds the ingestion route; the caller supplies the analysis ID and
+// owner from its authenticated submission or validated private source record.
+// Never mount this as a client endpoint or accept request-body result JSON.
+// No fallback to legacy saveResult/markError when a reservation is missing.
+export function createReservedUploadWriterDev(pool,ingestionPath){
+  if(!['legacy-pdf','uad36-zip'].includes(ingestionPath))throw new Error('Invalid reserved upload writer path.');
+  const validateIdentity=(analysisId,userId)=>{
+    if(typeof analysisId!=='string'||!UUID.test(analysisId)||typeof userId!=='string'||!UUID.test(userId))
+      throw new Error('Invalid reserved upload identity.');
+  };
+  return Object.freeze({
+    async complete({analysisId,userId,result,...unexpected}){
+      validateIdentity(analysisId,userId);
+      if(Object.keys(unexpected).length)throw new Error('Invalid reserved upload completion.');
+      return settleUpload(pool,{analysisId,userId,event:'completed',result},ingestionPath);
+    },
+    // A lost queue acknowledgement, missing job, timeout or a retryable
+    // failure is not proof that processing stopped. Read the durable state
+    // without writing a terminal error or releasing the held capacity.
+    // A separate terminal reconciler must establish irreversible failure
+    // before using the trusted settlement function.
+    async observe({analysisId,userId,...unexpected}){
+      validateIdentity(analysisId,userId);
+      if(Object.keys(unexpected).length)throw new Error('Invalid reserved upload observation.');
+      const db=await pool.connect();
+      try {
+        const {rows:[r]}=await db.query(`SELECT r.state,r.settlement_outcome,r.settlement_reason,r.classifier_version,a.status
+          FROM upload_reservations r LEFT JOIN analyses a ON a.id=r.analysis_id AND a.user_id=r.user_id
+          WHERE r.analysis_id=$1 AND r.user_id=$2 AND r.ingestion_path=$3`,[analysisId,userId,ingestionPath]);
+        if(!r)throw new Error('Upload reservation not found.');
+        if(!r.status&&r.state==='reserved')throw new Error('Reserved report missing; reconcile before retrying.');
+        return {state:r.state,status:r.status??'deleted',outcome:r.settlement_outcome,reason:r.settlement_reason,
+          version:r.classifier_version};
+      } finally {db.release();}
+    }
   });
 }

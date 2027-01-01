@@ -8,7 +8,7 @@ import {execFileSync} from 'node:child_process';
 import {extractLocalPdf} from '../src/localPdf.js';
 import {randomUUID,randomBytes} from 'node:crypto';
 import {PGlite} from '@electric-sql/pglite';
-import {reserveUploadDev,settleUploadDev} from '../src/uploadReservationDev.js';
+import {reserveUploadDev,settleUploadDev,createReservedUploadWriterDev} from '../src/uploadReservationDev.js';
 import {pool as unusedPgPool} from '../src/db.js';
 import {uadBytes,usableUad,unusableUad} from '../validation/uploadSettlementFixture.js';
 
@@ -180,7 +180,7 @@ fixture(d/'scan.pdf',scan=True)
       assert.equal(r.source,'credits');
       const parsed=await extractLocalPdf(bytes.toString('base64'));
       const result={resultJson:parsed,qualityScore:parsed.qualityScore,recommendation:parsed.recommendation};
-      const settled=await settleUploadDev(pool,{analysisId:r.analysis_id,accountId,userId:owner,event:'completed',result});
+      const settled=await createReservedUploadWriterDev(pool,'legacy-pdf').complete({analysisId:r.analysis_id,userId:owner,result});
       if(name==='scan'){
         assert.equal(settled.state,'released');assert.equal(settled.reason,'ocr_required');
         assert.deepEqual(await balances(),[0,600]);
@@ -227,4 +227,46 @@ test('development guard blocks legacy result, error and delete paths; confirmed 
   const legacy=(await db.query("INSERT INTO analyses(user_id,file_name) VALUES($1,'legacy.pdf') RETURNING id",[owner])).rows[0].id;
   await db.query("UPDATE analyses SET status='done',result_json='{}',completed_at=now() WHERE id=$1",[legacy]);
   await db.query('DELETE FROM analyses WHERE id=$1',[legacy]);
+});
+
+test('path-bound result writer resolves original account, leaves uncertainty pending, and never falls back to legacy writes',async()=>{
+  const uad=createReservedUploadWriterDev(pool,'uad36-zip'),pdf=createReservedUploadWriterDev(pool,'legacy-pdf');
+  assert.throws(()=>createReservedUploadWriterDev(pool,'arbitrary'),/Invalid reserved upload writer/);
+  await db.query("UPDATE accounts SET monthly_uploads_included=0,monthly_uploads_used=0,credits_balance_cents=600 WHERE id=$1",[accountId]);
+  const incomplete=await reserve();
+  const free=await uad.complete({analysisId:incomplete.analysis_id,userId:owner,result:unusable});
+  assert.equal(free.state,'released');assert.equal(free.reason,'unverified_transaction_amount');
+  assert.deepEqual(await balances(),[0,600]);
+  const r=await reserve(),id=r.analysis_id;
+  const identity={analysisId:id,userId:owner};
+  const pending={state:'reserved',status:'pending',outcome:null,reason:null,version:null};
+  assert.deepEqual(await uad.observe(identity),pending);
+  assert.deepEqual(await uad.observe(identity),pending);
+  assert.deepEqual(await balances(),[0,600]);
+  await assert.rejects(pdf.complete({...identity,result:usable}),/reservation not found/);
+  await assert.rejects(uad.complete({...identity,userId:other,result:usable}),/reservation not found/);
+  await assert.rejects(uad.complete({...identity,accountId,result:usable}),/Invalid reserved upload completion/);
+  await assert.rejects(uad.complete({...identity,outcome:'usable',result:usable}),/Invalid reserved upload completion/);
+  await assert.rejects(uad.observe({...identity,reason:'no job'}),/Invalid reserved upload observation/);
+  await assert.rejects(uad.complete({...identity,result:null}),/Invalid upload settlement/);
+  const legacy=(await db.query("INSERT INTO analyses(user_id,file_name) VALUES($1,'legacy.zip') RETURNING id",[owner])).rows[0].id;
+  await assert.rejects(uad.complete({analysisId:legacy,userId:owner,result:usable}),/reservation not found/);
+  assert.equal((await db.query('SELECT status FROM analyses WHERE id=$1',[legacy])).rows[0].status,'pending');
+  assert.deepEqual(await uad.observe(identity),pending);
+  // Membership may be revoked after an accepted upload; completion must
+  // settle its original reservation rather than discover a new account.
+  await db.query('DELETE FROM account_members WHERE account_id=$1 AND user_id=$2',[accountId,owner]);
+  try{
+    const first=await uad.complete({...identity,result:usable});
+    assert.equal(first.state,'captured');
+    assert.deepEqual(await balances(),[0,0]);
+    assert.deepEqual(await uad.complete({...identity,result:unusable}),{...first,replayed:true});
+    assert.deepEqual(await uad.observe(identity),{state:'captured',status:'done',outcome:first.outcome,reason:first.reason,version:first.version});
+    await db.query('DELETE FROM analyses WHERE id=$1',[id]);
+    assert.equal((await uad.observe(identity)).status,'deleted');
+    assert.deepEqual(await uad.complete({...identity,result:usable}),{...first,replayed:true});
+    assert.deepEqual(await balances(),[0,0]);
+  }finally{
+    await db.query("INSERT INTO account_members(account_id,user_id,role) VALUES($1,$2,'owner')",[accountId,owner]);
+  }
 });
