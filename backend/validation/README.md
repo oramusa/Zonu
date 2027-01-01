@@ -149,3 +149,20 @@ The actual worker timer smoke (`--source-expiry`) now verifies eventual
 compaction after the History error is repaired. The previous direct
 source-expiry fixture remains a separate test of the recoverable
 tombstone phase alone.
+
+### Durable local storage restart and copy retention
+
+The independent harness starts and stops only fresh child processes at
+dynamic loopback ports with its own temporary data directories. Pass
+absolute paths to the PostgreSQL binary directory/share directory and
+Redis executable as `APPRAISAL_TEST_PG_BIN`, `APPRAISAL_TEST_PG_SHARE`
+and `APPRAISAL_TEST_REDIS_SERVER` (and any required local library path);
+it does not accept existing service URLs.
+
+Run `node validation/realPersistentRestartSmoke.mjs --disposable-local-services`.
+Append `--active-crash` to additionally kill an active local parser,
+API/worker, Redis and PostgreSQL and wait for BullMQ's real stall
+recovery. It uses PostgreSQL durable WAL settings and Redis plain AOF
+with appendfsync=always. The synthetic AOF observation and rewrite
+are confined to the temporary fixture. These results do not establish
+managed failover, production retention or secure erasure.

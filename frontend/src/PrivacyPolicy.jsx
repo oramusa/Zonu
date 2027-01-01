@@ -121,9 +121,9 @@ export default function PrivacyPolicy() {
           </Section>
 
           <Section title="5. Data Retention">
-            <p style={p}>We retain account information for as long as your account remains active and for a reasonable period thereafter to comply with legal, accounting, or reporting obligations. We retain uploaded appraisal documents and analysis results for as long as reasonably necessary to provide the Service, including maintaining your analysis history, unless you request deletion as described in Section 7.</p>
+            <p style={p}>We retain account information for as long as your account remains active and for a reasonable period thereafter to comply with legal, accounting, or reporting obligations. Analysis results are retained to support your analysis history. In the current PDF processing design, successful jobs remove the source from the active queue, and terminal failed-job sources become eligible for expiry after 24 hours. Infrastructure persistence, backups, service interruptions, and historical jobs may affect actual removal timing; removal from the active queue is not secure erasure of all copies. Deletion requests are described in Section 7.</p>
             <PlaceholderNote>
-              [PLACEHOLDER: Confirm a specific retention period with counsel, particularly for borrower PII contained within appraisal documents, and whether any regulatory record-retention requirement applies to your institutional customers' use of the Service.]
+              [PLACEHOLDER: Confirm actual production source, queue persistence, snapshot and backup retention, deletion verification and account/report retention with counsel, particularly for borrower PII and any applicable customer record-retention requirements.]
             </PlaceholderNote>
           </Section>
 

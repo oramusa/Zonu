@@ -358,3 +358,61 @@ consumption. Concurrent PDF uploads, Redis acknowledgement interruption,
 owner isolation, single/nested UAD processing and temporary file cleanup
 also passed. All 381 backend, 162 Python and 15 frontend tests passed
 (558 total); frontend lint and build passed.
+
+## Development checkpoint — 2027-01-01 (durable storage restart and privacy boundary)
+
+A new opt-in harness creates fresh PostgreSQL and Redis data directories,
+uses dynamically allocated loopback ports, verifies the child service
+identity, and does not accept an existing service URL. The actual API
+and local Python worker operate on synthetic PDFs only, with no provider
+credentials. PostgreSQL 17.12 ran with fsync, synchronous commit and full
+page writes enabled; Redis 8.0.2 ran with append-only persistence and
+appendfsync=always. The test uses a plain AOF (no RDB preamble) specifically
+to inspect synthetic source retention.
+
+An acknowledged pending upload and completed analysis survived an actual
+Redis SIGKILL and PostgreSQL immediate shutdown while the API was stopped.
+Both services restarted from their original disposable data directories;
+the paused queue and pending SQL row persisted. After the API resumed,
+the same report completed in about 2 seconds from storage restart to
+completion, with no duplicate allowance use, zero hosted AI calls and
+owner isolation. The saved analysis was unchanged.
+
+A second run additionally interrupted an active local parser after it
+consumed the PDF through stdin, killed the API/worker process group and
+abruptly stopped both durable services. A fresh API recovered the same
+active report in 62 seconds, with no second allowance consumption,
+unchanged credit balance, owner isolation, zero hosted AI calls and no
+residual parser source files. These are local process/storage restarts,
+not managed Redis/PostgreSQL failover, a replica promotion, filesystem
+loss or provider disaster recovery.
+
+**Privacy release gate:** logical queue deletion does not remove source
+bytes already written to persistence logs. The exact synthetic PDF
+base64 remained in the disposable plain AOF after successful job hashes
+were removed. A test-only AOF rewrite removed the exact bytes from the
+current plain AOF files while saved SQL analyses persisted. This does
+not prove secure erasure of old disk blocks, snapshots, backup copies,
+compressed production AOFs or third-party infrastructure. No live
+rewrite or setting change was performed.
+
+The development landing page now distinguishes active-queue removal from
+persistent/backup copies, and the draft privacy notice reflects the
+24-hour failed-source threshold as eligibility rather than an absolute
+deletion guarantee. The policy remains marked draft and subject to
+attorney review. Other legacy provider disclosures in the draft require
+review against the final enabled routes and configurations before launch.
+
+Before accepting identifiable customer reports, verify actual Redis
+persistence, snapshot and backup settings plus retention and restore
+behavior, and settle a source-storage design that keeps raw PDF bytes
+out of long-lived durable queue history (for example private temporary
+object storage with an opaque queue reference and verified deletion).
+Do not simply disable persistence: this test shows why durable pending
+work matters. Do not assume that rewriting AOF alone satisfies deletion
+or backup obligations. Managed staging, real ACI/TOTAL vendor accuracy
+and a privacy-reviewed beta remain open.
+
+All 381 backend, 162 Python and 16 frontend tests passed (559 total),
+including the source-retention copy regression; frontend lint and build
+passed.

@@ -1,0 +1,231 @@
+// Isolated durable service restart. Creates fresh temporary data directories
+// and starts/terminates only its own child processes. No service URL accepted.
+import assert from 'node:assert/strict';
+import { randomUUID } from 'node:crypto';
+import { createServer } from 'node:net';
+import { spawn, execFileSync } from 'node:child_process';
+import { mkdtemp, mkdir, readFile, readdir, rm, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join, isAbsolute } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { setTimeout as sleep } from 'node:timers/promises';
+import pg from 'pg';
+import IORedis from 'ioredis';
+import { Queue } from 'bullmq';
+import jwt from 'jsonwebtoken';
+
+assert.ok(process.argv.includes('--disposable-local-services'));
+assert.ok(process.argv.slice(2).every(arg=>['--disposable-local-services','--active-crash'].includes(arg)));
+const pgBin=process.env.APPRAISAL_TEST_PG_BIN;
+const pgShare=process.env.APPRAISAL_TEST_PG_SHARE;
+const redisBin=process.env.APPRAISAL_TEST_REDIS_SERVER;
+for(const path of [pgBin,pgShare,redisBin]) assert.ok(path&&isAbsolute(path),'Explicit absolute disposable service binary/share paths required.');
+const dir=await mkdtemp(join(tmpdir(),'appraisal-persistent-smoke-'));
+const pgData=join(dir,'pgdata'), redisData=join(dir,'redis');
+const secret=randomUUID()+randomUUID();
+const role='appraisal_restart';
+const children=new Set();
+let postgres,redisProcess,apiProcess,db,redis,queue;
+const env={PATH:process.env.PATH,HOME:dir,TMPDIR:dir,LD_LIBRARY_PATH:process.env.LD_LIBRARY_PATH||'',LANG:'C'};
+async function freePort(){
+  return new Promise((resolve,reject)=>{
+    const s=createServer();s.once('error',reject);
+    s.listen(0,'127.0.0.1',()=>{const port=s.address().port;s.close(()=>resolve(port));});
+  });
+}
+const pgPort=await freePort(),redisPort=await freePort(),apiPort=await freePort();
+assert.equal(new Set([pgPort,redisPort,apiPort]).size,3);
+const DATABASE_URL='postgresql://'+role+'@127.0.0.1:'+pgPort+'/postgres';
+const REDIS_URL='redis://127.0.0.1:'+redisPort+'/15';
+const api='http://127.0.0.1:'+apiPort;
+function childProcess(file,args,options={}){
+  const child=spawn(file,args,{cwd:dir,env,stdio:'ignore',detached:true,...options});
+  children.add(child);
+  child.on('error',()=>{});
+  return child;
+}
+function running(child){return child&&child.pid&&child.exitCode===null&&child.signalCode===null;}
+async function eventually(action,predicate,ms=30000){
+  const until=Date.now()+ms;
+  for(;;){
+    const value=await action();
+    if(predicate(value))return value;
+    if(Date.now()>=until)throw new Error('Timed out waiting for disposable service state.');
+    await sleep(200);
+  }
+}
+async function stop(child,signal='SIGTERM',group=false){
+  if(!running(child))return;
+  // Only handles we spawned in this fixture may be signalled.
+  assert.ok(children.has(child));
+  process.kill(group?-child.pid:child.pid,signal);
+  await eventually(()=>!running(child),Boolean,15000);
+}
+async function closeClients(){
+  await queue?.close();queue=null;
+  redis?.disconnect();redis=null;
+  await db?.end().catch(()=>{});db=null;
+}
+async function startServices(fresh=false){
+  postgres=childProcess(join(pgBin,'postgres'),['-D',pgData,'-h','127.0.0.1','-p',String(pgPort),
+    '-c','unix_socket_directories=','-c','fsync=on','-c','synchronous_commit=on','-c','full_page_writes=on',
+    '-c','shared_buffers=32MB','-c','max_connections=20']);
+  redisProcess=childProcess(redisBin,['--bind','127.0.0.1','--port',String(redisPort),'--dir',redisData,
+    '--appendonly','yes','--appendfsync','always','--aof-use-rdb-preamble','no','--save','']);
+  db=await eventually(async()=>{
+    assert.ok(running(postgres),'Disposable PostgreSQL exited.');
+    const c=new pg.Client({connectionString:DATABASE_URL,connectionTimeoutMillis:500});
+    c.on('error',()=>{});
+    try{await c.connect();return c;}catch{await c.end().catch(()=>{});return null;}
+  },Boolean);
+  assert.equal((await db.query('SHOW data_directory')).rows[0].data_directory,pgData);
+  for(const setting of ['fsync','synchronous_commit','full_page_writes'])
+    assert.equal((await db.query('SHOW '+setting)).rows[0][setting],'on');
+  redis=await eventually(async()=>{
+    assert.ok(running(redisProcess),'Disposable Redis exited.');
+    const r=new IORedis(REDIS_URL,{lazyConnect:true,maxRetriesPerRequest:1,connectTimeout:500,retryStrategy:()=>null});
+    r.on('error',()=>{});
+    try{await r.connect();return r;}catch{r.disconnect();return null;}
+  },Boolean);
+  assert.match(await redis.info('server'),new RegExp('process_id:'+redisProcess.pid+'\\r?\\n'));
+  assert.deepEqual(await redis.config('GET','appendonly'),['appendonly','yes']);
+  assert.deepEqual(await redis.config('GET','appendfsync'),['appendfsync','always']);
+  if(fresh) {
+    assert.equal(await redis.dbsize(),0);
+    assert.equal((await db.query("SELECT table_name FROM information_schema.tables WHERE table_schema='public'")).rowCount,0);
+  }
+  queue=new Queue('appraisal-analysis',{connection:redis});
+  await queue.waitUntilReady();
+}
+async function startApi(python=process.env.LOCAL_PDF_PYTHON||'python3'){
+  apiProcess=childProcess(process.execPath,[fileURLToPath(new URL('../src/server.js',import.meta.url))],{env:{
+    PATH:process.env.PATH,HOME:dir,TMPDIR:dir,NODE_ENV:'test',DATABASE_URL,REDIS_URL,PORT:String(apiPort),
+    JWT_SECRET:secret,FRONTEND_URL:api,QUEUE_CONCURRENCY:'2',LOCAL_PDF_PYTHON:python,
+    PYTHONDONTWRITEBYTECODE:'1',
+  }});
+  await eventually(async()=>{
+    assert.ok(running(apiProcess),'Disposable API exited.');
+    try{return(await fetch(api+'/health',{signal:AbortSignal.timeout(1000)})).ok;}catch{return false;}
+  },Boolean);
+}
+const headers=user=>({Authorization:'Bearer '+jwt.sign({sub:user.id,email:user.email,role:user.role,authVersion:user.auth_version,jti:randomUUID()},secret,{expiresIn:'10m'})});
+let pdf;
+async function upload(owner,name){
+  const form=new FormData();form.append('file',new Blob([pdf],{type:'application/pdf'}),name);
+  const res=await fetch(api+'/api/analyze',{method:'POST',headers:headers(owner),body:form,signal:AbortSignal.timeout(15000)});
+  assert.equal(res.status,200);return(await res.json()).id;
+}
+async function get(owner,id){
+  const res=await fetch(api+'/api/analyze/'+id,{headers:headers(owner),signal:AbortSignal.timeout(5000)});
+  assert.equal(res.status,200);return res.json();
+}
+async function aofContains(needle){
+  // Test uses plain AOF (no compressed RDB preamble) so an exact synthetic
+  // base64 search is meaningful; never inspect a real persistence volume.
+  const aof=join(redisData,'appendonlydir');
+  for(const name of await readdir(aof)){
+    if(name.endsWith('.aof') && (await readFile(join(aof,name))).includes(needle))return true;
+  }
+  return false;
+}
+try{
+  await mkdir(redisData);
+  execFileSync(join(pgBin,'initdb'),['-D',pgData,'-L',pgShare,'-U',role,'-A','trust','--no-locale'],{cwd:dir,env,stdio:'ignore',timeout:45000});
+  await startServices(true);
+  await db.query(await readFile(new URL('../db/schema.sql',import.meta.url),'utf8'));
+  const owner=(await db.query("INSERT INTO users(email,password_hash) VALUES('restart-owner@example.test','unused') RETURNING *")).rows[0];
+  const other=(await db.query("INSERT INTO users(email,password_hash) VALUES('restart-other@example.test','unused') RETURNING *")).rows[0];
+  const account=(await db.query('INSERT INTO accounts(owner_id,monthly_uploads_included) VALUES($1,6) RETURNING id',[owner.id])).rows[0];
+  await db.query("INSERT INTO account_members(account_id,user_id,role) VALUES($1,$2,'owner')",[account.id,owner.id]);
+  const allowance=async()=> (await db.query('SELECT monthly_uploads_used,credits_balance_cents FROM accounts WHERE id=$1',[account.id])).rows[0];
+  const file=join(dir,'synthetic.pdf');
+  execFileSync(process.env.LOCAL_PDF_PYTHON||'python3',['-c','from test_parser import fixture; import sys; fixture(sys.argv[1])',file],{
+    cwd:fileURLToPath(new URL('../local_pdf/',import.meta.url)),env:{PATH:process.env.PATH,PYTHONDONTWRITEBYTECODE:'1'},timeout:30000,
+  });
+  pdf=await readFile(file);
+  const source=Buffer.from(pdf.toString('base64'));
+  await startApi();
+  const completed=await upload(owner,'completed-before-restart.pdf');
+  const saved=await eventually(()=>get(owner,completed),r=>r.status==='done',60000);
+  assert.equal(saved.result_json.extractionAudit.providerCalls,0);
+  await eventually(()=>queue.getJobState(completed),v=>v==='unknown');
+  await queue.pause();
+  const pending=await upload(owner,'waiting-before-restart.pdf');
+  await eventually(()=>queue.getJobState(pending),v=>v==='waiting');
+  assert.equal((await get(owner,pending)).status,'pending');
+  const charged=await allowance();
+  assert.equal(Number(charged.monthly_uploads_used),2);
+  assert.equal(await aofContains(source),true);
+  // Stop application to isolate storage recovery, then stop test databases
+  // abruptly (Redis SIGKILL, PostgreSQL immediate shutdown/SIGQUIT).
+  await stop(apiProcess,'SIGTERM',true);
+  await closeClients();
+  await stop(redisProcess,'SIGKILL');
+  await stop(postgres,'SIGQUIT');
+  const start=performance.now();
+  await startServices();
+  assert.equal(await queue.isPaused(),true);
+  assert.equal(await queue.getJobState(pending),'waiting');
+  assert.equal(await queue.getJobState(completed),'unknown');
+  assert.deepEqual(await allowance(),charged);
+  await startApi();
+  assert.deepEqual((await get(owner,completed)).result_json,saved.result_json);
+  assert.equal((await get(owner,pending)).status,'pending');
+  await queue.resume();
+  const recovered=await eventually(()=>get(owner,pending),r=>r.status==='done',60000);
+  assert.equal(recovered.result_json.extractionAudit.providerCalls,0);
+  assert.equal(recovered.result_json.salesComparison.appraisedValue,'305000');
+  assert.deepEqual(await allowance(),charged);
+  assert.equal((await fetch(api+'/api/analyze/'+pending,{headers:headers(other)})).status,403);
+  await eventually(()=>queue.getJobState(pending),v=>v==='unknown');
+  console.log('PASS: durable Redis AOF and PostgreSQL WAL recovered an acknowledged pending upload and completed SQL result after abrupt storage restart in '+Math.round((performance.now()-start)/1000)+' seconds; no duplicate allowance, zero hosted AI, owner isolation.');
+  if(process.argv.includes('--active-crash')){
+    // Interrupt a real Python process after it has read the synthetic PDF
+    // from stdin; crash the worker and both owned durable services.
+    await stop(apiProcess,'SIGTERM',true);
+    const wrapper=join(dir,'pause-parser.sh'), marker=join(dir,'parser-started');
+    await writeFile(wrapper,'#!/bin/sh\ncat >/dev/null\nprintf "%s\\n" "$2" > "$(dirname "$0")/parser-started"\nexec sleep 120\n',{mode:0o700});
+    await startApi(wrapper);
+    const interrupted=await upload(owner,'active-before-restart.pdf');
+    await eventually(async()=>{try{return(await readFile(marker,'utf8')).trim();}catch{return null;}},v=>v==='--stdin');
+    assert.equal((await get(owner,interrupted)).status,'processing');
+    assert.equal(await queue.getJobState(interrupted),'active');
+    const activeCharged=await allowance();
+    assert.equal(Number(activeCharged.monthly_uploads_used),3);
+    await stop(apiProcess,'SIGKILL',true);
+    await closeClients();
+    await stop(redisProcess,'SIGKILL');
+    await stop(postgres,'SIGQUIT');
+    const activeStart=performance.now();
+    await startServices();
+    assert.equal(await queue.getJobState(interrupted),'active');
+    assert.deepEqual(await allowance(),activeCharged);
+    await startApi();
+    const activeRecovered=await eventually(()=>get(owner,interrupted),r=>r.status==='done',120000);
+    assert.equal(activeRecovered.result_json.extractionAudit.providerCalls,0);
+    assert.equal(activeRecovered.result_json.salesComparison.appraisedValue,'305000');
+    assert.deepEqual(await allowance(),activeCharged);
+    await eventually(()=>queue.getJobState(interrupted),v=>v==='unknown');
+    assert.deepEqual((await get(owner,completed)).result_json,saved.result_json);
+    assert.equal((await fetch(api+'/api/analyze/'+interrupted,{headers:headers(other)})).status,403);
+    assert.equal((await readdir(dir)).filter(name=>name.startsWith('local-appraisal-')).length,0);
+    console.log('PASS: active parser, worker, Redis and PostgreSQL interruption recovered the same report in '+Math.round((performance.now()-activeStart)/1000)+' seconds with no second allowance, zero hosted AI, owner isolation and no parser source file.');
+  }
+  // Logical deletion does not erase AOF history. Demonstrate on synthetic
+  // data only; rewrite the disposable test AOF, not live storage.
+  assert.equal(await aofContains(source),true);
+  console.log('OBSERVED: exact synthetic PDF remained in append-only history after successful job hashes were logically removed.');
+  await redis.bgrewriteaof();
+  await eventually(async()=>{const info=await redis.info('persistence');return /aof_rewrite_in_progress:0/.test(info)&&/aof_last_bgrewrite_status:ok/.test(info);},Boolean,30000);
+  await eventually(()=>aofContains(source),v=>v===false,30000);
+  assert.deepEqual((await get(owner,completed)).result_json,saved.result_json);
+  assert.equal((await get(owner,pending)).status,'done');
+  console.log('PASS: disposable AOF rewrite removed exact synthetic source from current plain AOF files; saved SQL reports remained intact. This is not secure erasure or backup verification.');
+}finally{
+  await stop(apiProcess,'SIGTERM',true).catch(()=>{});
+  await closeClients().catch(()=>{});
+  await stop(redisProcess,'SIGTERM').catch(()=>{});
+  await stop(postgres,'SIGTERM').catch(()=>{});
+  for(const child of children)if(running(child)){try{process.kill(-child.pid,'SIGKILL');}catch{}}
+  await rm(dir,{recursive:true,force:true});
+}
