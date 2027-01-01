@@ -67,7 +67,19 @@ try{
   assert.equal((await pool.query('SELECT state FROM upload_reservations WHERE analysis_id=$1',[credit.analysis_id])).rows[0].state,'reserved');
   // Concurrent duplicate settlements must create exactly one debit and never
   // turn an already captured report into a released failed one.
+  const legacyWrites=[
+    "UPDATE analyses SET status='done',result_json='{}',completed_at=now() WHERE id=$1",
+    "UPDATE analyses SET status='error',error_message='Unconfirmed enqueue',completed_at=now() WHERE id=$1",
+    "UPDATE analyses SET status='error',error_message='Legacy terminal failure',completed_at=now() WHERE id=$1"
+  ];
+  for(const sql of [...legacyWrites,"DELETE FROM analyses WHERE id=$1"])
+    await assert.rejects(pool.query(sql,[credit.analysis_id]),/Reserved upload|Pending upload reservation/);
+  // Race all old result writers against the legitimate capture. They must
+  // fail regardless of whether they observe the pending or terminal state.
+  const writes=Promise.allSettled(legacyWrites.map(sql=>pool.query(sql,[credit.analysis_id])));
   const captures=await Promise.all(Array.from({length:8},()=>settle(credit,'usable')));
+  assert.ok((await writes).every(r=>r.status==='rejected'&&
+    /Reserved upload|Settled upload result/.test(r.reason.message)));
   assert.equal(captures.filter(r=>!r.replayed).length,1);
   assert.ok(captures.every(r=>r.state==='captured'));
   assert.equal((await settle(credit,'terminal_failure')).state,'captured');
@@ -96,7 +108,9 @@ try{
   assert.equal(uncharged.state,'released');assert.equal(uncharged.reason,'unverified_transaction_amount');
   assert.equal((await pool.query('SELECT settlement_reason FROM upload_reservations WHERE analysis_id=$1',[incomplete.analysis_id])).rows[0].settlement_reason,uncharged.reason);
   assert.deepEqual(await balances(),[0,0]);
-  console.log('PASS: real PostgreSQL, 8 duplicate submissions, 8 conflicting intents, 8 capacity contenders, 8 captures, 8 releases, one paid debit, atomic rollback, replay status and cycle rollover.');
+  assert.equal((await pool.query('SELECT status FROM analyses WHERE id=$1',[credit.analysis_id])).rows[0].status,'done');
+  await assert.rejects(pool.query("UPDATE analyses SET result_json='{}' WHERE id=$1",[incomplete.analysis_id]),/Settled upload result is immutable/);
+  console.log('PASS: real PostgreSQL, legacy writers fenced and raced against settlement, 8 duplicate submissions, 8 conflicting intents, 8 capacity contenders, 8 captures, 8 releases, one paid debit, atomic rollback, replay status and cycle rollover.');
 }finally{
   await pool?.end();
   await unusedPool.end();

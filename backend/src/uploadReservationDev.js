@@ -133,6 +133,12 @@ export async function settleUploadDev(pool,{analysisId,accountId,userId,event,re
       await db.query(`INSERT INTO credit_transactions(account_id,amount_cents,reason,balance_after_cents)
         VALUES($1,-$2::bigint,'Completed appraisal analysis',$3)`,[accountId,r.amount_cents,balance.credits_balance_cents]);
     }
+    // Publish the locked ledger decision before the terminal report update.
+    // The development guard rejects any legacy terminal writer without it.
+    // Both writes and any debit still commit or roll back together.
+    const state=capture?'captured':'released';
+    await db.query(`UPDATE upload_reservations SET state=$2,settled_at=now(),settlement_outcome=$3,settlement_reason=$4,classifier_version=$5
+      WHERE analysis_id=$1`,[analysisId,state,outcome,reason,version]);
     if(outcome==='terminal_failure'){
       await db.query(`UPDATE analyses SET status='error',error_message=$2,completed_at=now()
         WHERE id=$1`,[analysisId,errorMessage||'Analysis could not be completed.']);
@@ -140,9 +146,6 @@ export async function settleUploadDev(pool,{analysisId,accountId,userId,event,re
       await db.query(`UPDATE analyses SET status='done',result_json=$2,quality_score=$3,recommendation=$4,bias_risk_level=$5,
         error_message=NULL,completed_at=now() WHERE id=$1`,[analysisId,result.resultJson,result.qualityScore??null,result.recommendation??null,result.biasRiskLevel??'none']);
     }
-    const state=capture?'captured':'released';
-    await db.query(`UPDATE upload_reservations SET state=$2,settled_at=now(),settlement_outcome=$3,settlement_reason=$4,classifier_version=$5
-      WHERE analysis_id=$1`,[analysisId,state,outcome,reason,version]);
     return {state,outcome,reason,version,replayed:false};
   });
 }

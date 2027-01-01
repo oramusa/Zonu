@@ -194,3 +194,37 @@ fixture(d/'scan.pdf',scan=True)
     }
   }finally{rmSync(dir,{recursive:true,force:true});}
 });
+
+test('development guard blocks legacy result, error and delete paths; confirmed settlement remains atomic',async()=>{
+  await db.query("UPDATE accounts SET monthly_uploads_included=0,monthly_uploads_used=0,credits_balance_cents=600 WHERE id=$1",[accountId]);
+  const a=await reserve();
+  const id=a.analysis_id;
+  for(const sql of [
+    "UPDATE analyses SET status='done',result_json='{}',completed_at=now() WHERE id=$1",
+    "UPDATE analyses SET status='error',error_message='Queue acknowledgement uncertain',completed_at=now() WHERE id=$1",
+    "UPDATE analyses SET status='error',error_message='Legacy terminal failure',completed_at=now() WHERE id=$1",
+    "UPDATE analyses SET result_json='{}' WHERE id=$1",
+    "DELETE FROM analyses WHERE id=$1",
+    "UPDATE analyses SET user_id=NULL WHERE id=$1"
+  ])await assert.rejects(db.query(sql,[id]),/Reserved upload|Pending upload reservation|Reserved analysis identity/);
+  await db.query("UPDATE analyses SET status='processing' WHERE id=$1",[id]);
+  assert.deepEqual(await balances(),[0,600]);
+  assert.equal((await db.query('SELECT state FROM upload_reservations WHERE analysis_id=$1',[id])).rows[0].state,'reserved');
+  await settle(a,'usable',usable);
+  assert.deepEqual(await balances(),[0,0]);
+  for(const sql of [
+    "UPDATE analyses SET status='error',error_message='Late failure' WHERE id=$1",
+    "UPDATE analyses SET status='processing',completed_at=NULL WHERE id=$1",
+    "UPDATE analyses SET result_json='{}' WHERE id=$1",
+    "UPDATE analyses SET quality_score=42 WHERE id=$1"
+  ])await assert.rejects(db.query(sql,[id]),/Settled upload result is immutable/);
+  await db.query('UPDATE analyses SET favorite=true,shared=true WHERE id=$1',[id]);
+  const row=(await db.query('SELECT status,favorite,shared FROM analyses WHERE id=$1',[id])).rows[0];
+  assert.deepEqual(row,{status:'done',favorite:true,shared:true});
+  await db.query('DELETE FROM analyses WHERE id=$1',[id]);
+  await assert.rejects(db.query("INSERT INTO analyses(id,user_id,file_name) VALUES($1,$2,'reuse.zip')",[id,owner]),/Reserved analysis identity cannot be reused/);
+  // Non-reservation reports still follow the pre-existing path.
+  const legacy=(await db.query("INSERT INTO analyses(user_id,file_name) VALUES($1,'legacy.pdf') RETURNING id",[owner])).rows[0].id;
+  await db.query("UPDATE analyses SET status='done',result_json='{}',completed_at=now() WHERE id=$1",[legacy]);
+  await db.query('DELETE FROM analyses WHERE id=$1',[legacy]);
+});

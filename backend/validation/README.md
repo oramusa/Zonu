@@ -407,12 +407,19 @@ the customer; settlement updates the result and balance in one transaction.
 A repeated request ID or settlement replays the original ledger state.
 Cross-cycle included reservations never consume the new cycle's allowance.
 An ambiguous queue acknowledgement, missing job or retryable exception is
-not terminal proof and must not release a hold.
+not terminal proof and must not release a hold. The development-only
+database trigger fences old result/error/delete writers for reservation-backed
+reports, including raw SQL repair scripts. Pending legacy terminal writes
+are rejected, completed results cannot be rewritten by late jobs, and
+settled reports may still be deleted without erasing the ledger. The trusted
+settlement updates the ledger first, then the report, inside one transaction
+with the account debit. An integration adapter must route proven terminal
+events to settlement and handle uncertain acknowledgements without attempting
+a legacy error write. Existing reports without a reservation are unchanged.
 
 Activation blockers:
-- Bind a server-validated idempotency token to the original upload intent and
-  owner (including content and context) without keeping report bytes in the
-  ledger; expose a clear retry/status flow.
+- Integrate the server-validated request-bound HMAC and stable request ID
+  into authenticated endpoints; expose a clear retry/status flow.
 - Migrate every active capacity consumer and all result/failure writers;
   existing route calls still debit at submission. Keep bulk/team product
   entitlements unchanged unless explicitly approved.
