@@ -1,10 +1,13 @@
 // Isolated synthetic fixture using a dedicated, empty local PostgreSQL.
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
-import { mkdtemp, readFile, writeFile, lstat, chmod, rm, open, link } from 'node:fs/promises';
+import { execFileSync } from 'node:child_process';
+import { fileURLToPath } from 'node:url';
+import { mkdtemp, readFile, writeFile, lstat, chmod, rm, open, link, readdir } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import pg from 'pg';
+import { auditPrivatePdfFilesystem } from './privatePdfFilesystemAudit.mjs';
 import { createPrivatePdfSourceStore } from '../src/privatePdfSourceStore.js';
 assert.deepEqual(process.argv.slice(2),['--disposable-local-services']);
 assert.equal(process.env.NODE_ENV,'test');
@@ -86,6 +89,26 @@ try {
   await db.query("INSERT INTO analyses(id,user_id,file_name) VALUES($1,$2,'normal.pdf')",[normalId,ownerId]);
   const normal=await api.stagePrivatePdfSource(normalId,ownerId,bytes);
   assert.equal(await api.readPrivatePdfSource(await api.resolvePrivatePdfSource({id:normalId,name:'analyze-reference',data:{analysisId:normalId,...normal}})),bytes.toString('base64'));
+  // Real lifecycle residues are classified by stat and ledger state only.
+  // Simulate one foreign source and one nonempty temporary residue.
+  const orphan=join(dir,randomUUID()+'.source');
+  const residue=path(partial)+'.fence-'+randomUUID();
+  await writeFile(orphan,bytes,{mode:0o600});
+  await writeFile(residue,bytes,{mode:0o600});
+  const beforeNames=(await readdir(dir)).sort();
+  const beforeLedger=(await db.query('SELECT * FROM private_pdf_sources ORDER BY analysis_id')).rows;
+  const audit=await auditPrivatePdfFilesystem(db,dir);
+  assert.equal(audit.sampled,19);
+  assert.deepEqual(audit.association,{unassociated:1,readyRetained:3,notReady:0,abandonmentClaim:0,expiryClaim:0,removed:15});
+  assert.equal(audit.abandonedEmptyBarrier,14);
+  assert.equal(audit.removedNonempty,1);
+  const cli=execFileSync(process.execPath,[fileURLToPath(new URL('./auditPrivatePdfLifecycle.mjs',import.meta.url)),'--disposable-local-services','--filesystem'],{encoding:'utf8',timeout:10000});
+  assert.deepEqual(JSON.parse(cli),audit);
+  assert.deepEqual((await readdir(dir)).sort(),beforeNames);
+  assert.deepEqual((await db.query('SELECT * FROM private_pdf_sources ORDER BY analysis_id')).rows,beforeLedger);
+  assert.deepEqual(await readFile(orphan),bytes);
+  assert.deepEqual(await readFile(residue),bytes);
+  console.log('PASS: real count-only filesystem lifecycle audit',JSON.stringify(audit));
   console.log('PASS: aged incomplete reservations fenced; live transaction, fresh reservation and ready uncertain source preserved; filesystem refusal recovered; late writer fenced; normal producer verified.');
 } finally {
   await lateWriter?.close();

@@ -733,3 +733,29 @@ ready sources. No production changes or paid AI.
 
 All 398 backend, 162 Python and 16 frontend regression tests passed
 (576 total); frontend lint and build passed.
+
+## Development checkpoint — 2027-01-01 (filesystem residue audit)
+
+The isolated-development private lifecycle command now supports a
+filesystem-only observation. It samples 25 directory entries plus a
+lookahead from the canonical private directory, rejects unsafe
+permissions/types, and correlates recognized names to bounded ledger
+metadata without opening files, returning paths/identifiers, contacting
+Redis or changing source/History records. It distinguishes empty
+abandonment markers, associated and unassociated names, partial or
+temporary files and nonempty residue for a removed ledger record.
+Unknown names are counted without inspecting their contents. Counts
+are a non-atomic sample, not a full disk census or proof of erasure.
+
+The actual PostgreSQL and filesystem abandonment fixture and standalone
+command both reported 19 synthetic names: fourteen empty abandonment
+barriers, three retained ready files, one unassociated file and one
+nonempty temporary residue on a removed record. Ledger rows, directory
+names and both synthetic residue files were unchanged. The previous
+real submission acknowledgement fixture also passed. Production
+storage and backup lifecycles, uncertain-source retention, capacity,
+and independent ACI/TOTAL benchmark remain open. No production changes
+or paid AI.
+
+All 400 backend, 162 Python and 16 frontend regression tests passed
+(578 total); frontend lint and build passed.

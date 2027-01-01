@@ -330,3 +330,25 @@ No negative result authorizes a resubmission, expiry or deletion.
 The existing real submission fixture also verifies this read-only
 classification of synthetic matching, missing, mismatched and orphaned
 queue records and unchanged SQL ledger contents.
+
+### Private PDF filesystem residue audit (development only)
+
+For the dedicated synthetic fixture directory, set
+`LOCAL_PDF_SOURCE_DIR` to that canonical, service-owned mode-0700
+directory and run
+`NODE_ENV=test node validation/auditPrivatePdfLifecycle.mjs --disposable-local-services --filesystem`.
+The filesystem mode opens **no Redis connection** and never opens a
+source file. It reads at most 25 directory entries plus one lookahead,
+uses non-following file metadata, and joins at most 25 recognized
+opaque references to their ledger metadata in one bounded SQL query.
+It reports aggregate counts for published, partial, and temporary
+fence names, unknown/unsafe/vanished entries, unassociated names,
+ledger states, intentional-looking empty abandonment barriers, and
+nonempty residue on a removed ledger record. Unknown names and
+unsafe object types/permissions are not interpreted as source files.
+Directory identity and permissions are rechecked; use only a trusted
+private parent directory in a disposable development environment.
+The count of logical bytes per sampled name can double-count hard
+links; it is not total storage use. This is a non-atomic, unordered
+sample, not proof of file content, correct binding, secure erasure,
+or authority to remove unassociated files or empty barriers.
