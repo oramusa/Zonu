@@ -426,3 +426,29 @@ Activation blockers:
   retention, existing balances, migration/rollback, reports and client UI.
   Verify actual integration and failure/restart paths before beta. No live
   migration or real balance mutation is authorized by this prototype.
+
+#### Development-only usability classification
+`uploadResultUsability.js` defines a conservative, versioned no-charge default.
+For the preliminary legacy local PDF review it requires one physically
+identified subject first page, grounded GLA/value consensus, at least three
+contiguously identified comparable rows with sale amount, net adjustment,
+adjusted amount and GLA, and no unresolved extraction warnings (supported
+arithmetic discrepancies and partial coordinate grids are not by themselves
+disqualifying). Three rows is a product coverage floor, not a declaration
+of three closed sales or investor compliance. Missing source or unsupported
+extraction is free; unscored but sufficiently grounded output may be useful.
+For UAD XML, require one subject and valuation service, reported comparable
+ordinals matching displayed identities, known transaction status and
+unambiguous current amount (list amount for active/pending). Existing
+schema/package findings and risk scores do not determine eligibility.
+The official SF1 and MH2 examples meet this preliminary floor; Condo1,
+Coop1 and 2to4unit currently abstain because the legacy mapper's current
+sale history selection has multiple candidates. MH1 abstains because its
+property order disagrees with explicit comparable ordinals. These are
+billing-activation blockers, not claims that the official appraisals are
+invalid, and must be resolved with actual XML source evidence.
+Synthetic PDF regression includes a one-cent actual arithmetic difference,
+OCR-needed page, incomplete grid, and contradictory source. The result
+classifier remains disconnected from live charging; do not activate it
+without route and worker integration, complete validation and user-facing
+notices.

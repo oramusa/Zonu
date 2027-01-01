@@ -209,13 +209,17 @@ function attr(x, attrName) {
 // while SF1/Coop1/MH1 (each with exactly one SERVICE) worked fine,
 // masking this for a long time. Fixed by treating SERVICE as always a list
 // and selecting the entry that actually has VALUATION, not just the first.
-function getService(parsed) {
+function getServices(parsed) {
   const message = parsed.MESSAGE || {};
   const documentSet = message.DOCUMENT_SETS?.DOCUMENT_SET;
   const document = documentSet?.DOCUMENTS?.DOCUMENT;
   const dealSet = document?.DEAL_SETS?.DEAL_SET;
   const deal = dealSet?.DEALS?.DEAL;
-  const services = arr(deal?.SERVICES?.SERVICE);
+  return arr(deal?.SERVICES?.SERVICE);
+}
+
+function getService(parsed) {
+  const services = getServices(parsed);
   return services.find((s) => s.VALUATION) || services[0] || {};
 }
 
@@ -939,7 +943,13 @@ export function mapUadToInternalSchema(parsedXml) {
     const ordinalText = arr(property.COMPARABLE).length === 1 ? text(detail.PropertyOrdinalNumber) : '';
     const listings = arr(property.LISTING_INFORMATIONS?.LISTING_INFORMATION);
     const listing = listings.length === 1 ? listings[0].LISTING_INFORMATION_DETAIL : null;
+    const saleCandidates = arr(property.SALES_HISTORIES?.SALES_HISTORY)
+      .filter(h => !text(h['@_xlink:label']).includes('PriorSales'));
     const uadComparableEvidence = {
+      // The legacy mapper selects the first available non-PriorSales entry.
+      // For charging, multiple candidates are ambiguous, not reliable.
+      currentSaleCandidateCount: saleCandidates.length,
+      currentSaleAmount: saleCandidates.length === 1 ? text(saleCandidates[0].OwnershipTransferTransactionAmount) || null : null,
       ordinal: /^[1-9][0-9]{0,5}$/.test(ordinalText) ? Number(ordinalText) : null,
       listingStatus: text(listing?.ListingStatusType) || null,
       listPrice: text(listing?.FinalListPriceAmount) || null,
@@ -1024,6 +1034,11 @@ export function mapUadToInternalSchema(parsedXml) {
 
   const parsed = {
     reportMetadata: detectUadReportMetadata(parsedXml),
+    uadBillingEvidence: {
+      valuationServiceCount: getServices(parsedXml).filter(s => s.VALUATION).length,
+      subjectCount: properties.filter(p => text(p['@_ValuationUseType']) === 'SubjectProperty').length,
+      comparableCount: compProperties.length,
+    },
     highestAndBestUse: extractHighestAndBestUse(subjectProperty || {}, valuationAnalysis),
     subject,
     marketConditions: {
