@@ -387,3 +387,42 @@ file bound for two simultaneous bulk requests is 3,584 MiB (excluding
 filesystem overhead, failed cleanup residue, PDF sources, and unrelated
 files). Production disk capacity, crash residue and multi-process admission
 are separate gates; do not treat the local limit as a deployment guarantee.
+
+### Development-only upload reservation ledger
+
+The proposed charging policy is one credit for a usable completed analysis,
+zero for a terminal failure, broken/unsupported report or unusable extraction.
+Actual appraisal findings do not make a usable analysis free. A retry of the
+same logical submission must not debit a second time.
+
+Run `node --test test/uploadReservationDev.test.js` from backend for the
+isolated PGlite regression. For true SQL row-lock concurrency, use
+`node validation/realUploadReservationSmoke.mjs --disposable-local-services`
+with the explicit PostgreSQL binary/share paths documented above. The harness
+creates its own database directory, never accepts an existing database URL.
+
+The standalone ledger and development-only migration are **not wired into
+HTTP endpoints or the worker**. Reservations hold capacity without debiting
+the customer; settlement updates the result and balance in one transaction.
+A repeated request ID or settlement replays the original ledger state.
+Cross-cycle included reservations never consume the new cycle's allowance.
+An ambiguous queue acknowledgement, missing job or retryable exception is
+not terminal proof and must not release a hold.
+
+Activation blockers:
+- Bind a server-validated idempotency token to the original upload intent and
+  owner (including content and context) without keeping report bytes in the
+  ledger; expose a clear retry/status flow.
+- Migrate every active capacity consumer and all result/failure writers;
+  existing route calls still debit at submission. Keep bulk/team product
+  entitlements unchanged unless explicitly approved.
+- Define conservative usable-result classification for both preliminary
+  local PDF output (unscored does not necessarily mean unusable) and UAD
+  output; protect incomplete/unsupported results from charges.
+- Reconcile proven terminal queue outcomes and abandoned staging; preserve
+  holds while acknowledgement or outcome is uncertain. Prevent outdated
+  workers and deleted pending reports from creating contradictory states.
+- Review Stripe renewal/idempotency and cross-cycle concurrency, privacy
+  retention, existing balances, migration/rollback, reports and client UI.
+  Verify actual integration and failure/restart paths before beta. No live
+  migration or real balance mutation is authorized by this prototype.

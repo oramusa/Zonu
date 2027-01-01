@@ -1,0 +1,83 @@
+// Disposable PostgreSQL concurrency proof for the development-only ledger.
+// Never accepts or uses an existing database URL.
+import assert from 'node:assert/strict';
+import {randomUUID} from 'node:crypto';
+import {createServer} from 'node:net';
+import {spawn,execFileSync} from 'node:child_process';
+import {mkdtemp,readFile,rm} from 'node:fs/promises';
+import {tmpdir} from 'node:os';
+import {join,isAbsolute} from 'node:path';
+import {setTimeout as sleep} from 'node:timers/promises';
+import pg from 'pg';
+import {reserveUploadDev,settleUploadDev} from '../src/uploadReservationDev.js';
+import {pool as unusedPool} from '../src/db.js';
+
+assert.deepEqual(process.argv.slice(2),['--disposable-local-services']);
+const bin=process.env.APPRAISAL_TEST_PG_BIN,share=process.env.APPRAISAL_TEST_PG_SHARE;
+assert.ok(bin&&share&&isAbsolute(bin)&&isAbsolute(share));
+const root=await mkdtemp(join(tmpdir(),'appraisal-reservation-smoke-'));
+const data=join(root,'pgdata');
+const port=await new Promise((resolve,reject)=>{
+  const s=createServer();s.once('error',reject);s.listen(0,'127.0.0.1',()=>{const p=s.address().port;s.close(()=>resolve(p));});
+});
+const env={PATH:process.env.PATH,HOME:root,TMPDIR:root,LD_LIBRARY_PATH:process.env.LD_LIBRARY_PATH||'',LANG:'C'};
+const role='appraisal_billing_test';
+let child,pool;
+try{
+  execFileSync(join(bin,'initdb'),['-D',data,'-L',share,'-U',role,'-A','trust','--no-locale'],{cwd:root,env,stdio:'ignore',timeout:45000});
+  child=spawn(join(bin,'postgres'),['-D',data,'-h','127.0.0.1','-p',String(port),'-c','unix_socket_directories=','-c','fsync=on','-c','synchronous_commit=on'],{cwd:root,env,stdio:'ignore'});
+  pool=new pg.Pool({host:'127.0.0.1',port,user:role,database:'postgres',connectionTimeoutMillis:500,max:12});
+  let ready=false;
+  for(let i=0;i<100;i++){try{ready=(await pool.query('SHOW data_directory')).rows[0].data_directory===data;break;}catch{await sleep(100);}}
+  assert.ok(ready,'Disposable database identity must match');
+  await pool.query(await readFile(new URL('../db/schema.sql',import.meta.url),'utf8'));
+  await pool.query(await readFile(new URL('../db/migrations/20270101_upload_reservations_dev.sql',import.meta.url),'utf8'));
+  const userId=(await pool.query("INSERT INTO users(email,password_hash) VALUES('reservation-test@example.test','unused') RETURNING id")).rows[0].id;
+  const accountId=(await pool.query(`INSERT INTO accounts(owner_id,plan,monthly_uploads_included,credits_balance_cents,billing_cycle_reset_at)
+    VALUES($1,'individual',1,600,now()+interval '1 month') RETURNING id`,[userId])).rows[0].id;
+  await pool.query("INSERT INTO account_members(account_id,user_id,role) VALUES($1,$2,'owner')",[accountId,userId]);
+  const params=(requestId=randomUUID())=>({accountId,userId,requestId,fileName:'synthetic.pdf'});
+  const reserve=(p)=>reserveUploadDev(pool,p);
+  const id=params();
+  const duplicates=await Promise.all(Array.from({length:8},()=>reserve(id)));
+  assert.equal(new Set(duplicates.map(r=>r.analysis_id)).size,1);
+  assert.equal(duplicates.filter(r=>!r.replayed).length,1);
+  const requests=await Promise.allSettled(Array.from({length:8},()=>reserve(params())));
+  const successful=requests.filter(r=>r.status==='fulfilled');
+  assert.equal(successful.length,1);
+  assert.ok(requests.filter(r=>r.status==='rejected').every(r=>r.reason.name==='InsufficientUploadCapacityError'));
+  const included=duplicates[0],credit=successful[0].value;
+  const balances=async()=>{const {rows:[r]}=await pool.query('SELECT monthly_uploads_used,credits_balance_cents FROM accounts WHERE id=$1',[accountId]);return [r.monthly_uploads_used,Number(r.credits_balance_cents)];};
+  assert.deepEqual(await balances(),[0,600]);
+  const settle=(r,outcome)=>settleUploadDev(pool,{analysisId:r.analysis_id,accountId,userId,outcome,
+    result:outcome==='usable'?{resultJson:{flags:[{field:'Actual appraisal discrepancy'}]},qualityScore:90}:null});
+  // Fail the SQL write *after* the debit and transaction insert. A single
+  // rollback must restore both balance and pending reservation.
+  await pool.query('ALTER TABLE analyses ADD CONSTRAINT synthetic_result_failure CHECK (quality_score <> 99)');
+  await assert.rejects(settleUploadDev(pool,{analysisId:credit.analysis_id,accountId,userId,outcome:'usable',
+    result:{resultJson:{flags:[]},qualityScore:99}}),/synthetic_result_failure/);
+  assert.deepEqual(await balances(),[0,600]);
+  assert.equal((await pool.query('SELECT count(*)::int n FROM credit_transactions')).rows[0].n,0);
+  assert.equal((await pool.query('SELECT state FROM upload_reservations WHERE analysis_id=$1',[credit.analysis_id])).rows[0].state,'reserved');
+  // Concurrent duplicate settlements must create exactly one debit and never
+  // turn an already captured report into a released failed one.
+  const captures=await Promise.all(Array.from({length:8},()=>settle(credit,'usable')));
+  assert.equal(captures.filter(r=>!r.replayed).length,1);
+  assert.ok(captures.every(r=>r.state==='captured'));
+  assert.equal((await settle(credit,'terminal_failure')).state,'captured');
+  const releases=await Promise.all(Array.from({length:8},()=>settle(included,'terminal_failure')));
+  assert.equal(releases.filter(r=>!r.replayed).length,1);
+  assert.ok(releases.every(r=>r.state==='released'));
+  assert.deepEqual(await balances(),[0,0]);
+  const retry=await reserve(params());
+  assert.equal(retry.source,'included');
+  await settle(retry,'usable');
+  assert.deepEqual(await balances(),[1,0]);
+  assert.equal((await pool.query('SELECT count(*)::int n FROM credit_transactions')).rows[0].n,1);
+  console.log('PASS: real PostgreSQL, 8 duplicate submissions, 8 capacity contenders, 8 captures, 8 releases, one paid debit, atomic rollback and one successful retry.');
+}finally{
+  await pool?.end();
+  await unusedPool.end();
+  if(child&&child.exitCode===null&&child.signalCode===null){child.kill('SIGTERM');await new Promise(resolve=>child.once('exit',resolve));}
+  await rm(root,{recursive:true,force:true});
+}
