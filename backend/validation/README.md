@@ -1,5 +1,7 @@
 # Field-mapping validation harness
 
+> Historical hosted-AI workflow below is disabled on the local-parser branch. Do not use it for beta validation. Use the offline queue and throughput harnesses below instead.
+
 Drop real 1004 appraisal PDFs into `fixtures/` (this folder is gitignored —
 never commit real PDFs here, they contain PII).
 
@@ -45,3 +47,12 @@ build, installed Puppeteer-compatible Chrome and pdftotext, append
 PDF download. See `../local_pdf/DASHBOARD_QUEUE_VERIFICATION.md` for scope
 and evidence. Unlike the older AI validation harness above, this path rejects
 all hosted AI calls and does not use private reports.
+
+## Local upload throughput smoke benchmark
+
+Run `node --experimental-test-module-mocks validation/uploadThroughput.mjs`
+or append `--large` for a 30-page synthetic PDF. This uses no hosted AI,
+production services or real appraisal reports. The benchmark covers
+1/2/4 simultaneous uploads with a simulated two-worker limit, actual
+local parse and persistence, owner isolation, and temporary-file cleanup.
+See [measured results and limitations](../../docs/upload-throughput.md).

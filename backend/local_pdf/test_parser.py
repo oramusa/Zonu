@@ -1,4 +1,5 @@
 import json
+import random
 import subprocess
 import sys
 import tempfile
@@ -14,7 +15,7 @@ from cli import benchmark, measured
 from parser import parse, evidence
 
 
-def fixture(path, *, conflict=False, bad_total=False, scan=False, continuation=True, duplicate=False, legacy_value=False, positive=False, bad_net=False, first_gla=None, sale_price="$300,000", comp_gla="1,700 sq. ft.", adjusted_price=None, above_grade_label="Finished area above grade contains:", contiguous=False, indicated_value=None, sale_statuses=None, cert_effective_date=None, proximities=None, sources=None):
+def fixture(path, *, conflict=False, bad_total=False, scan=False, continuation=True, duplicate=False, legacy_value=False, positive=False, bad_net=False, first_gla=None, sale_price="$300,000", comp_gla="1,700 sq. ft.", adjusted_price=None, above_grade_label="Finished area above grade contains:", contiguous=False, indicated_value=None, sale_statuses=None, cert_effective_date=None, proximities=None, sources=None, synthetic_appendix_pages=0):
     c = Canvas(str(path), pagesize=(612, 792), invariant=1)
     if first_gla is not None:
         c.setFont("Helvetica", 8)
@@ -93,6 +94,18 @@ def fixture(path, *, conflict=False, bad_total=False, scan=False, continuation=T
                           (30,720,"Effective Date of Appraisal"),(150,720,cert_effective_date),
                           (30,700,"ADDRESS OF PROPERTY APPRAISED"),(190,700,"1 A ST OVIEDO FL 32765")):
             c.drawString(x,y,value)
+    # Optional synthetic appendix for the local throughput harness only.
+    # Deterministic noise images model bytes and page traversal, not vendor
+    # report content, real photographs, or OCR accuracy.
+    rng = random.Random(20270101)
+    for i in range(synthetic_appendix_pages):
+        c.showPage()
+        c.setFont("Helvetica", 9)
+        c.drawString(30, 740, f"Synthetic appendix page {i+1}")
+        for line in range(20):
+            c.drawString(30, 720-line*15, "Synthetic supporting documentation; no measured appraisal content.")
+        img = Image.frombytes("RGB", (256, 256), rng.randbytes(256*256*3))
+        c.drawImage(ImageReader(img), 30, 80, width=220, height=220)
     c.save()
 
 

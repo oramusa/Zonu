@@ -25,3 +25,14 @@ The single-UAD and bulk-UAD routes now reject authenticated users without an upl
 Local beta safety caps (not Fannie Mae/Freddie Mac/UCDP requirements): a single UAD delivery ZIP may be up to 100 MB compressed, 512 MB expanded, 100 MB per extracted entry and 25 MB for the parsed XML; at most 2,000 archive entries. An outer bulk bundle may be up to 256 MB compressed, 512 MB expanded with at most 1,000 entries, and each nested ZIP is capped at the same 100 MB compressed limit. The existing 100-UAD-package count cap also applies. Multipart accepts one supported file, and a single UAD submission allows one bounded text field for policy context. Legacy raw bulk PDF files are rejected before disk storage. Compressed or expansion resource violations return HTTP 413, or an item error for a nested package discovered after bundle intake; unsupported multipart inputs return 400. Synthetic small-limit tests exercise the exact production paths and cleanup without large memory allocations.
 
 These are per-request/per-archive limits, not a measured host-wide concurrency budget. Before private beta, benchmark representative report sizes and simultaneous uploads on a staging worker; verify crash/timeout cleanup, actual disk and RAM headroom, queue pressure, and any aggregate request throttling. The existing Individual allowance check still precedes archive extraction; this change does not change entitlement, pricing, or refund behavior. Confirm the desired handling of invalid or oversized expanded packages with the owner before a paid launch.
+
+## Development checkpoint — 2027-01-01 (local upload throughput)
+
+The reproducible [local smoke benchmark](upload-throughput.md) completed
+84 timed uploads plus four warm-ups, using two synthetic PDF sizes
+(3 and 30 pages) and four public UAD samples, with no hosted AI calls.
+The 30-page 6.67 MB fixture had median completion 5.6 seconds at one
+simultaneous request and 8.3 seconds at four; max 12.5 seconds.
+The harness uses an isolated in-process database and mocked Redis/BullMQ.
+These results do not close real staging capacity, real vendor accuracy,
+combined memory usage, or deployment acceptance gates.
