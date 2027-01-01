@@ -47,68 +47,65 @@ const upload = multer({ dest: os.tmpdir(), limits: { fileSize: config.maxUadZipS
 export const uadRouter = Router();
 uadRouter.use(requireAuth);
 
-uadRouter.post('/uad', upload.single('file'), asyncHandler(async (req, res, next) => {
-  if (!req.file) return res.status(400).json({ error: 'No file uploaded.' });
-  let policyContext;
-  try { policyContext = normalizePolicyContext(req.body?.policyContext || {}); }
-  catch (err) {
-    fs.rm(req.file.path, { force: true }, () => {});
-    return res.status(400).json({ error: err.message });
-  }
-
-  // Check the actual file signature before spending any work on it —
-  // mimetype/extension are client-supplied and trivially spoofable, same
-  // reasoning as isValidPdfBuffer's use in analyze.js/bulk.js. Only need
-  // the first 4 bytes, so read those directly rather than loading the
-  // whole (potentially 60MB+) file into memory just to validate it.
-  const header = Buffer.alloc(4);
-  const fd = fs.openSync(req.file.path, 'r');
-  fs.readSync(fd, header, 0, 4, 0);
-  fs.closeSync(fd);
-  if (!isValidZipBuffer(header)) {
-    fs.rm(req.file.path, { force: true }, () => {});
-    return res.status(400).json({ error: 'File does not appear to be a valid ZIP.' });
-  }
-
-  // Usage-based enforcement for Individual accounts — same gate/reasoning
-  // as analyze.js and bulk.js, and the SAME shared counter
-  // (monthly_uploads_used): a UAD 3.6 ZIP upload counts against the same
-  // 5/month allowance as a PDF upload, not a separate pool. Checked before
-  // the expensive ZIP extraction/XML-mapping work below, matching the other
-  // two routes' "check before doing the real work" ordering — this path
-  // has no Anthropic API call to protect (mapUadToInternalSchema is pure
-  // synchronous CPU work, see the module comment above), so the reasoning
-  // here is "don't do nontrivial extraction/parsing work for an upload
-  // that's about to be rejected anyway," not API-cost protection
-  // specifically. Team/Enterprise accounts are untouched — this billing
-  // model is Individual-plan-specific, same scoping as the other two routes.
+// Require account membership before Multer accepts any report bytes. Match
+// the single PDF route; a valid session alone is not an upload account.
+const requireUadAccount = asyncHandler(async (req, res, next) => {
   const account = await getAccountForUser(req.user.id);
-  if (account && account.plan === 'individual') {
-    try {
-      await checkAndConsumeUpload(account.id, { reason: 'UAD 3.6 ZIP upload' });
-    } catch (err) {
-      fs.rm(req.file.path, { force: true }, () => {});
-      if (err instanceof InsufficientUploadCapacityError) {
-        return res.status(402).json({
-          error: 'insufficient_upload_capacity',
-          message: err.message,
-          creditPackUrl: '/api/billing/checkout/credit-pack',
-        });
-      }
-      throw err;
-    }
-  }
+  if (!account) return res.status(403).json({ error: 'Account required' });
+  req.uploadAccount = account;
+  next();
+});
 
-  // fs.mkdtempSync appends a random suffix guaranteed unique per call, unlike
-  // the previous `'uad_' + Date.now()` — millisecond-resolution timestamps
-  // collide under real concurrency (e.g. a multi-ZIP batch upload firing
-  // several /uad requests in parallel), which would extract two different
-  // uploads into the same directory and let one request's cleanup
-  // (fs.rm(extractDir) below) delete files the other is still mid-parse on.
-  const extractDir = fs.mkdtempSync(path.join(os.tmpdir(), 'uad_'));
-
-  let analysisId = null;
+async function removeTemporaryPath(filePath, recursive = false) {
+  if (!filePath) return;
   try {
+    await fs.promises.rm(filePath, { recursive, force: true });
+  } catch {
+    // Do not expose source paths or report contents in logs.
+    console.error('UAD upload temporary-file cleanup failed');
+  }
+}
+
+uadRouter.post('/uad', requireUadAccount, upload.single('file'), asyncHandler(async (req, res, next) => {
+  if (!req.file) return res.status(400).json({ error: 'No file uploaded.' });
+  let extractDir = null;
+  let analysisId = null;
+  // The handler owns the uploaded temporary file immediately. All returns
+  // and errors, including failures before extraction, must reach finally.
+  try {
+    let policyContext;
+    try { policyContext = normalizePolicyContext(req.body?.policyContext || {}); }
+    catch (err) { return res.status(400).json({ error: err.message }); }
+
+    // Validate file content rather than the client-supplied MIME type.
+    const header = Buffer.alloc(4);
+    const fd = fs.openSync(req.file.path, 'r');
+    try { fs.readSync(fd, header, 0, 4, 0); }
+    finally { fs.closeSync(fd); }
+    if (!isValidZipBuffer(header)) {
+      return res.status(400).json({ error: 'File does not appear to be a valid ZIP.' });
+    }
+
+    // Preserve the existing usage model for Individual accounts. Team and
+    // Enterprise behavior is unchanged; there is no new charge or credit rule.
+    const account = req.uploadAccount;
+    if (account.plan === 'individual') {
+      try {
+        await checkAndConsumeUpload(account.id, { reason: 'UAD 3.6 ZIP upload' });
+      } catch (err) {
+        if (err instanceof InsufficientUploadCapacityError) {
+          return res.status(402).json({
+            error: 'insufficient_upload_capacity',
+            message: err.message,
+            creditPackUrl: '/api/billing/checkout/credit-pack',
+          });
+        }
+        throw err;
+      }
+    }
+
+    // Request-private extraction directory; never reuse a timestamp path.
+    extractDir = fs.mkdtempSync(path.join(os.tmpdir(), 'uad_'));
     const buffer = fs.readFileSync(req.file.path);
     const result = await ingestUadZip(buffer, extractDir);
 
@@ -162,9 +159,9 @@ uadRouter.post('/uad', upload.single('file'), asyncHandler(async (req, res, next
     }
     next(err);
   } finally {
-    // Same cleanup pattern as bulk.js: fire-and-forget removal of the
-    // uploaded temp file and the extraction directory.
-    fs.rm(req.file.path, { force: true }, () => {});
-    fs.rm(extractDir, { recursive: true, force: true }, () => {});
+    await Promise.all([
+      removeTemporaryPath(req.file.path),
+      removeTemporaryPath(extractDir, true),
+    ]);
   }
 }));

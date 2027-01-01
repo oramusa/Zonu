@@ -15,3 +15,7 @@ The private beta is a controlled, invite-only trial with 3–5 appraisers, not a
 ## Beta recruitment
 
 Once the above gates are independently verified, identify 3–5 independent appraisers using public business contact information. Ask for approval of recipients and an English invitation before sending. Offer a short private walkthrough, no-cost test, and structured feedback on evidence accuracy, false flags, missed findings, ease of use, and time saved. Do not request real client reports without appropriate authorization and redaction. Do not claim GSE approval or replace professional judgment.
+
+## Development checkpoint — 2027-01-01 (UAD upload boundary)
+
+The single-UAD and bulk-UAD routes now reject authenticated users without an upload account before multipart parsing. The single-UAD handler owns cleanup immediately after Multer succeeds, including invalid context/signature, extraction failure, upload-capacity database failures, and analysis insert failures. Isolated real HTTP/PGlite tests verify rejection, no unexpected analysis rows or capacity mutations, removal of uploaded/extracted temporary files, and successful deterministic XML persistence. Existing PDF/Bulk Mode and billing configuration are unchanged. This does not verify production filesystem retention after process termination, real Redis scheduling, throughput, or independent vendor accuracy.

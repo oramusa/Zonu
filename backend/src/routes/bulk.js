@@ -188,7 +188,8 @@ async function submitUadSubZips(userId, res, zipEntries) {
 async function blockIndividualPlanBulk(req, res, next) {
   try {
     const account = await getAccountForUser(req.user.id);
-    if (account && account.plan === 'individual') {
+    if (!account) return res.status(403).json({ error: 'Account required' });
+    if (account.plan === 'individual') {
       return res.status(403).json({ error: 'Bulk Upload is not available on the Individual plan. Use Single Upload or Batch Mode instead.' });
     }
     next();

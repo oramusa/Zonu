@@ -38,6 +38,7 @@ try {
   const alice = await account('bulk-a@example.test','team');
   const bob = await account('bulk-b@example.test','team');
   const individual = await account('bulk-c@example.test','individual');
+  const orphan = (await db.query("INSERT INTO users(email,password_hash) VALUES ('bulk-orphan@example.test','unused') RETURNING *")).rows[0];
   const fixture = fileURLToPath(new URL('../test/fixtures/uad36/bulk_uad_subzips.zip',import.meta.url));
   execFileSync('python3',['-c',`import zipfile,sys,os
 root,fixture = sys.argv[1:]
@@ -69,6 +70,7 @@ with zipfile.ZipFile(os.path.join(root,'empty.zip'),'w') as out: out.writestr('r
   const raw = ['files',pdf,'synthetic.pdf'];
   assert.equal((await upload(null,[raw])).status,401);
   assert.equal((await upload(individual,await oneZip('a.zip'))).status,403);
+  assert.deepEqual(await upload(orphan,[['unexpected',pdf,'synthetic.pdf']]),{status:403,body:{error:'Account required'}});
   for(const parts of [[raw],await oneZip('pdf.zip'),[...await oneZip('a.zip'),raw]]) {
     const result=await upload(alice,parts);
     assert.equal(result.status,503);

@@ -24,6 +24,8 @@ before(async () => {
   pool.query = (sql, params) => db.query(sql, params);
   owner = (await db.query("INSERT INTO users(email,password_hash) VALUES ('owner@example.test','unused') RETURNING *")).rows[0];
   other = (await db.query("INSERT INTO users(email,password_hash) VALUES ('other@example.test','unused') RETURNING *")).rows[0];
+  const account = (await db.query("INSERT INTO accounts(owner_id,plan) VALUES ($1,'team') RETURNING id",[owner.id])).rows[0];
+  await db.query("INSERT INTO account_members(account_id,user_id,role) VALUES ($1,$2,'owner')",[account.id,owner.id]);
   const xml = await fs.readFile(new URL('fixtures/uad36/SF1_Appraisal_v1.4.xml', import.meta.url), 'utf8');
   zip = execFileSync('python', ['-c', 'import sys,zipfile,io; b=io.BytesIO(); z=zipfile.ZipFile(b,"w"); z.writestr("report.xml",sys.stdin.read()); z.writestr("report.pdf","%PDF-1.7"); z.close(); sys.stdout.buffer.write(b.getvalue())'], { input: xml });
   const app = express();
@@ -82,6 +84,7 @@ test('invalid context and unauthenticated upload never create analysis rows', as
     assert.equal((await upload(invalid)).status, 400);
   }
   assert.equal((await upload(context, null)).status, 401);
+  assert.equal((await upload(context, other)).status, 403);
   assert.equal((await db.query('SELECT count(*)::int AS n FROM analyses')).rows[0].n, beforeCount);
 });
 test('missing workflow context is persisted as undetermined rather than compliant', async () => {
