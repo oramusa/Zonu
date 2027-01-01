@@ -95,3 +95,12 @@ the same report ID, no second upload-allowance consumption, owner isolation,
 zero hosted AI calls, successful Redis payload removal, and no parser source
 file on disk before or after the hard kill. It does not delete or inspect
 existing development or production files.
+
+For the repeated-worker-failure boundary, use `--repeated-crash` instead of
+`--worker-crash`. It hard-kills the same synthetic PDF job twice, allows the
+real BullMQ stall limit to be exceeded, and verifies one terminal, unscored
+PostgreSQL error without duplicate allowance use. It then simulates loss of
+the terminal database update by resetting only that test row to processing,
+and verifies the periodic reconciliation repairs it. This test may take
+several minutes because the real default lock and stall-check intervals are
+unchanged. Do not run either hard-kill mode against non-disposable services.

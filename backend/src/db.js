@@ -127,6 +127,37 @@ export async function markProcessing(id) {
   await pool.query(`UPDATE analyses SET status = 'processing', error_message = NULL, completed_at = NULL WHERE id = $1`, [id]);
 }
 
+// PDF retries must not reset an already committed result if the worker died
+// between the successful PostgreSQL write and the Redis acknowledgement.
+export async function beginPdfProcessing(id) {
+  const { rows } = await pool.query(
+    `UPDATE analyses SET status = 'processing', error_message = NULL, completed_at = NULL
+     WHERE id = $1 AND status IN ('pending','processing','error') AND result_json IS NULL
+     RETURNING id`, [id]);
+  return rows.length === 1;
+}
+
+// A terminal Redis failure is evidence, not permission to overwrite a done
+// report (or an already recorded error). Conditional updates are idempotent.
+export async function markPdfTerminalError(id, message) {
+  const { rows } = await pool.query(
+    `UPDATE analyses SET status = 'error', error_message = $2, completed_at = now(),
+       quality_score = NULL, recommendation = NULL, bias_risk_level = NULL
+     WHERE id = $1 AND status IN ('pending','processing') AND result_json IS NULL
+     RETURNING id`, [id, message]);
+  return rows.length === 1;
+}
+
+export async function listUnfinishedPdfCandidates(cursor, limit) {
+  const { rows } = await pool.query(
+    `SELECT id FROM analyses
+     WHERE status IN ('pending','processing') AND result_json IS NULL
+       AND created_at < now() - interval '30 seconds'
+       AND ($1::uuid IS NULL OR id > $1::uuid)
+     ORDER BY id LIMIT $2`, [cursor, limit]);
+  return rows;
+}
+
 export async function saveResult(id, { resultJson, qualityScore, recommendation, biasRiskLevel }) {
   await pool.query(
     `UPDATE analyses

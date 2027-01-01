@@ -93,7 +93,7 @@ try {
   for(const row of done){assert.equal(row.result_json.extractionAudit.providerCalls,0);assert.equal(row.quality_score,null);assert.equal(row.result_json.salesComparison.appraisedValue,'305000');}
   assert.equal((await fetch(api+'/api/analyze/'+ids[0],{headers:headers(other)})).status,403);
   // BullMQ removes successful jobs and their raw PDF payloads.
-  await eventually(()=>redis.keys('bull:appraisal-analysis:[0-9]*'),keys=>keys.length===0);
+  await eventually(async()=>Promise.all(ids.map(id=>redis.exists('bull:appraisal-analysis:'+id))),counts=>counts.every(n=>n===0));
   const invalid=await upload(Buffer.from('%PDF-1.7\nInvalid PDF'),'invalid.pdf');
   assert.equal(invalid.status,200);
   const failedId=(await invalid.json()).id;
@@ -102,6 +102,7 @@ try {
   assert.match(failed.error_message,/processing attempts/);
   await eventually(()=>redis.zcard('bull:appraisal-analysis:failed'),n=>n===1);
   const [failedJobId]=await redis.zrange('bull:appraisal-analysis:failed',0,-1);
+  assert.equal(failedJobId,failedId);
   assert.equal(Number(await redis.hget('bull:appraisal-analysis:'+failedJobId,'atm')),3);
   // Simulate a stalled Redis acknowledgement on the real service. This is
   // deliberately confined to the disposable Redis instance. The pause affects
@@ -170,7 +171,7 @@ try {
   // Verify that the worker removed temporary parser files even for failures.
   assert.equal((await readdir(dir)).filter(name=>name.startsWith('local-appraisal-')).length,0);
   console.log('PASS: real PostgreSQL + Redis + BullMQ, two concurrent uploads, owner isolation, successful-job removal and three failed attempts; zero hosted AI.');
-  if(process.argv.includes('--worker-crash')) {
+  if(process.argv.includes('--worker-crash') || process.argv.includes('--repeated-crash')) {
     await stopApi();
     // Pause a real parser invocation after it consumes its synthetic input.
     // The wrapper receives no real reports and has no access to production.
@@ -194,7 +195,7 @@ try {
     assert.equal(charged.monthly_uploads_used,before.monthly_uploads_used+1);
     assert.equal(charged.credits_balance_cents,before.credits_balance_cents);
     const [jobId]=await redis.lrange('bull:appraisal-analysis:active',0,-1);
-    assert.ok(jobId);
+    assert.equal(jobId,crashId);
     assert.equal(JSON.parse(await redis.hget('bull:appraisal-analysis:'+jobId,'data')).analysisId,crashId);
     await stopApi('SIGKILL');
     assert.equal(child.signalCode,'SIGKILL');
@@ -202,19 +203,53 @@ try {
     // source file was created rather than depending on cleanup.
     await noParserFiles();
     const killTime=performance.now();
-    await startApi();
-    const recovered=await eventually(()=>get(crashId),r=>r.status==='done',120000);
-    assert.equal(recovered.error_message,null);
-    assert.equal(recovered.quality_score,null);
-    assert.equal(recovered.result_json.extractionAudit.providerCalls,0);
-    assert.equal(recovered.result_json.salesComparison.appraisedValue,'305000');
-    assert.deepEqual(await allowance(),charged);
-    assert.equal((await db.query('SELECT id FROM analyses WHERE id=$1',[crashId])).rowCount,1);
-    assert.equal((await fetch(api+'/api/analyze/'+crashId,{headers:headers(other)})).status,403);
-    await eventually(()=>redis.exists('bull:appraisal-analysis:'+jobId),n=>n===0);
-    await noParserFiles();
-    console.log(`PASS: SIGKILL during active PDF parsing; same report recovered in ${Math.round((performance.now()-killTime)/1000)} s with no second allowance consumption, zero hosted AI and removed Redis payload.`);
-    console.log('PASS: no local parser source files before, immediately after, or following recovery from the hard kill.');
+    if(process.argv.includes('--repeated-crash')) {
+      await rm(marker);
+      await startApi(wrapper);
+      await eventually(async()=>{try{return (await readFile(marker,'utf8')).trim();}catch{return null;}},value=>value==='--stdin',120000);
+      assert.equal(Number(await redis.hget('bull:appraisal-analysis:'+jobId,'stc')),1);
+      assert.equal((await get(crashId)).status,'processing');
+      assert.deepEqual(await allowance(),charged);
+      await stopApi('SIGKILL');
+      assert.equal(child.signalCode,'SIGKILL');
+      await noParserFiles();
+      await startApi();
+      await eventually(()=>redis.zscore('bull:appraisal-analysis:failed',jobId),Boolean,120000);
+      assert.match(await redis.hget('bull:appraisal-analysis:'+jobId,'failedReason'),/job stalled more than allowable limit/);
+      const failed=await eventually(()=>get(crashId),r=>r.status==='error',45000);
+      console.log('REPEATED CRASH: Redis terminal failure; database status: '+failed.status);
+      assert.match(failed.error_message,/processing interruptions/);
+      assert.equal(failed.result_json,null);
+      assert.equal(failed.quality_score,null);
+      assert.deepEqual(await allowance(),charged);
+      assert.equal((await db.query('SELECT id FROM analyses WHERE id=$1',[crashId])).rowCount,1);
+      assert.equal((await fetch(api+'/api/analyze/'+crashId,{headers:headers(other)})).status,403);
+      await noParserFiles();
+      console.log(`PASS: Two hard worker kills converged to one unscored terminal error in ${Math.round((performance.now()-killTime)/1000)} s, without another allowance consumption.`);
+      // Simulate a lost database update after Redis recorded terminal failure.
+      // This touches only the synthetic fixture row on disposable PostgreSQL.
+      await db.query("UPDATE analyses SET status='processing',error_message=NULL,completed_at=NULL WHERE id=$1",[crashId]);
+      const swept=await eventually(()=>get(crashId),r=>r.status==='error',45000);
+      assert.equal(swept.error_message,failed.error_message);
+      assert.equal(swept.result_json,null);
+      assert.deepEqual(await allowance(),charged);
+      assert.equal((await get(ids[0])).status,'done');
+      console.log('PASS: periodic terminal-state sweep repaired a missed database update without changing completed reports.');
+    } else {
+      await startApi();
+      const recovered=await eventually(()=>get(crashId),r=>r.status==='done',120000);
+      assert.equal(recovered.error_message,null);
+      assert.equal(recovered.quality_score,null);
+      assert.equal(recovered.result_json.extractionAudit.providerCalls,0);
+      assert.equal(recovered.result_json.salesComparison.appraisedValue,'305000');
+      assert.deepEqual(await allowance(),charged);
+      assert.equal((await db.query('SELECT id FROM analyses WHERE id=$1',[crashId])).rowCount,1);
+      assert.equal((await fetch(api+'/api/analyze/'+crashId,{headers:headers(other)})).status,403);
+      await eventually(()=>redis.exists('bull:appraisal-analysis:'+jobId),n=>n===0);
+      await noParserFiles();
+      console.log(`PASS: SIGKILL during active PDF parsing; same report recovered in ${Math.round((performance.now()-killTime)/1000)} s with no second allowance consumption, zero hosted AI and removed Redis payload.`);
+      console.log('PASS: no local parser source files before, immediately after, or following recovery from the hard kill.');
+    }
   }
 } finally {
   if(child && child.exitCode===null && child.signalCode===null) {

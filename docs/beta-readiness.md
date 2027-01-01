@@ -198,3 +198,40 @@ observed completion was 13.18 s. Sampled Node process RSS peaked at
 677.1 MiB versus 564.4 MiB after warm-up, including the in-memory test SQL
 adapter and fixtures but excluding Python child RSS. These are synthetic
 observations in the cloud test workspace, not a production capacity promise.
+
+## Development checkpoint — 2027-01-01 (repeated worker termination)
+
+A real two-SIGKILL test of the previous worker reproduced a discrepancy:
+BullMQ recorded a terminal failed job after the second stall, bypassing
+the normal PDF processor catch block, but PostgreSQL retained
+`processing`. The user could therefore keep seeing Processing indefinitely.
+
+New PDF jobs use the analysis UUID as the BullMQ job ID. On a failed event,
+the worker checks the actual persisted queue state (rather than assuming
+every unsuccessful attempt is terminal) and conditionally records an
+unscored error. A bounded, rotating sweep checks at most 25 unfinished SQL
+rows every 30 seconds, checking queue state by UUID without retrieving
+original PDF payloads. It repairs missed terminal updates and does not
+interpret an unknown job as failure, because UAD and unconfirmed submissions
+also use the analysis table. Legacy numeric-ID jobs can be repaired from
+their failure event, but not from the UUID sweep; absent Redis records and
+already-expired legacy jobs still require an explicit reconciliation policy.
+
+PDF replay no longer reopens an already committed result. Terminal error
+updates cannot overwrite a completed analysis or an existing recorded error.
+No billing, queue retry limits, failed-job retention age or production
+configuration was changed.
+
+The fixed real-service rerun recorded a terminal unscored PostgreSQL error
+after two hard kills in 125 seconds (including both real lock/stall waits),
+with one allowance consumption, unchanged credit balance, owner isolation
+and no residual parser source file. Deliberately resetting that synthetic
+terminal row to processing was repaired by the periodic sweep; another
+completed report remained intact. Earlier concurrent PDF, Redis outage and
+single/bulk UAD checks also passed. All 371 backend, 162 Python and 15
+frontend tests passed (548 total); frontend lint/build and the browser
+History, source evidence and authenticated PDF-export checks passed.
+The browser confirms the terminal error is shown without a score or report
+actions. The test services were stopped. Real persistent-storage failover,
+failed-job age-based deletion and independent ACI/TOTAL accuracy are still
+open beta gates.

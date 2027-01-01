@@ -43,7 +43,7 @@ mock.module('@anthropic-ai/sdk', { defaultExport: class Anthropic {
 } });
 const { config } = await import('../src/config.js');
 config.jwtSecret = 'synthetic-pdf-queue-test-secret';
-const { pool } = await import('../src/db.js');
+const { pool, beginPdfProcessing, markPdfTerminalError, listUnfinishedPdfCandidates } = await import('../src/db.js');
 const { signToken, signPrintToken, hashPassword } = await import('../src/auth.js');
 const { analyzeRouter } = await import('../src/routes/analyze.js');
 const { authRouter } = await import('../src/routes/auth.js');
@@ -112,6 +112,7 @@ try {
   assert.equal(jobs.length, 1);
   assert.equal(jobs[0].data.policyContext.fhaCaseNumber, context.fhaCaseNumber);
   assert.equal(jobs[0].options.attempts, 3);
+  assert.equal(jobs[0].options.jobId,id);
   const pending = await fetch(base + '/' + id, { headers: headers(owner) });
   assert.equal((await pending.json()).status, 'pending');
   assert.deepEqual(jobs[0].data.riskThresholds.grossLivingArea,custom.grossLivingArea);
@@ -554,6 +555,23 @@ try {
   const recovered=await (await fetch(base+'/'+transientId,{headers:headers(owner)})).json();
   assert.equal(recovered.status,'done');
   assert.equal(recovered.error_message,null);
+  // A replay must not clear a saved result, and a late failure may not
+  // replace that completed report. Test the real conditional SQL.
+  assert.equal(await beginPdfProcessing(transientId),false);
+  assert.equal(await markPdfTerminalError(transientId,'synthetic terminal failure'),false);
+  await processor(transientJob);
+  assert.deepEqual(await (await fetch(base+'/'+transientId,{headers:headers(owner)})).json(),recovered);
+  assert.equal(await markPdfTerminalError(failedId,'different error'),false);
+  const stale=(await db.query("INSERT INTO analyses(user_id,file_name,status,created_at) VALUES ($1,'synthetic-stale.pdf','processing',now()-interval '2 minutes') RETURNING id",[owner.id])).rows[0].id;
+  assert.ok((await listUnfinishedPdfCandidates(null,25)).some(row=>row.id===stale));
+  assert.equal(await markPdfTerminalError(stale,'synthetic proven terminal failure'),true);
+  assert.equal(await markPdfTerminalError(stale,'duplicate failure'),false);
+  const staleRow=(await db.query('SELECT * FROM analyses WHERE id=$1',[stale])).rows[0];
+  assert.equal(staleRow.status,'error');
+  assert.equal(staleRow.error_message,'synthetic proven terminal failure');
+  assert.equal(staleRow.result_json,null);
+  assert.equal(staleRow.quality_score,null);
+  assert.equal((await listUnfinishedPdfCandidates(null,25)).some(row=>row.id===stale),false);
   if (browserEnabled) {
     const page = browserPage;
     await db.query("INSERT INTO analyses(user_id,file_name,status) VALUES ($1,'queue-pending.pdf','pending'),($1,'queue-processing.pdf','processing')",[owner.id]);
@@ -569,6 +587,10 @@ try {
     assert.match(failedHistory.text,/Processing Error/);
     assert.doesNotMatch(failedHistory.text,/Looks Good|Review Required|Needs Careful Review/);
     assert.ok(!failedHistory.buttons.includes('View') && !failedHistory.buttons.includes('Manage Access'));
+    const terminalHistory = await readRow('synthetic-stale.pdf');
+    assert.match(terminalHistory.text,/Processing Error/);
+    assert.doesNotMatch(terminalHistory.text,/Looks Good|Review Required|Needs Careful Review/);
+    assert.ok(!terminalHistory.buttons.includes('View') && !terminalHistory.buttons.includes('Manage Access'));
     for (const [name,label] of [['queue-pending.pdf','Pending'],['queue-processing.pdf','Processing']]) {
       const unfinished = await readRow(name);
       assert.ok(unfinished.text.includes(label));

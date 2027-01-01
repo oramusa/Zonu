@@ -86,6 +86,7 @@ async function analyzeHandler(req, res, next) {
 
     try {
       await submitPdfJob('analyze', { analysisId, base64Pdf, policyContext, riskThresholds }, {
+        jobId: analysisId,
         attempts: 3,
         backoff: { type: 'exponential', delay: 5000 },
       });

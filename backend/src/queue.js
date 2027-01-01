@@ -14,7 +14,8 @@ import { config } from './config.js';
 import { submitQueueJob } from './queueSubmission.js';
 import { extractLocalPdf } from './localPdf.js';
 import { attachPolicyReview } from './policyReview.js';
-import { markProcessing, saveResult, markError } from './db.js';
+import { beginPdfProcessing, saveResult, markPdfTerminalError, listUnfinishedPdfCandidates } from './db.js';
+import { createPdfFailureSweep, reconcileTerminalPdfJob } from './pdfFailureReconciliation.js';
 
 const connection = new IORedis(config.redisUrl, { maxRetriesPerRequest: null });
 const producerConnection = new IORedis(config.redisUrl, {
@@ -94,7 +95,7 @@ export const worker = new Worker(
   async (job) => {
     const { analysisId, base64Pdf, policyContext, riskThresholds = {} } = job.data;
     try {
-      await markProcessing(analysisId);
+      if (!await beginPdfProcessing(analysisId)) return;
       const parsed = await extractLocalPdf(base64Pdf, riskThresholds);
       const scoreDetail = parsed._scoreDetail;
       attachPolicyReview(parsed, policyContext, { ingestionPath: 'legacy-pdf' });
@@ -110,7 +111,7 @@ export const worker = new Worker(
       // final configured attempt, keep the report pollable as processing.
       const lastAttempt = (job.attemptsMade ?? 0) + 1 >= (job.opts?.attempts || 1);
       if (lastAttempt) {
-        await markError(analysisId, 'PDF analysis failed after processing attempts. No hosted AI was used.');
+        await markPdfTerminalError(analysisId, 'PDF analysis failed after processing attempts. No hosted AI was used.');
       }
       throw err;
     }
@@ -120,5 +121,27 @@ export const worker = new Worker(
 
 worker.on('error', () => console.error('PDF queue worker unavailable.'));
 worker.on('failed', (job) => {
-  console.error(job ? `PDF job ${job.id} failed.` : 'PDF job failed.');
+  console.error('PDF job attempt failed.');
+  // BullMQ can fail an excessively stalled job without calling the processor.
+  // A failed event can also mean a retry, so check the persisted queue state.
+  void reconcileTerminalPdfJob(analysisQueue, job, markPdfTerminalError)
+    .catch(() => console.error('PDF terminal failure reconciliation unavailable.'));
 });
+
+const sweep = createPdfFailureSweep({
+  listCandidates: listUnfinishedPdfCandidates,
+  getState: id => analysisQueue.getJobState(id),
+  markFailed: markPdfTerminalError,
+});
+let sweepTimer;
+function reconcileUnfinishedReports() {
+  if (!isPdfQueueReady()) return;
+  void sweep().catch(() => console.error('PDF failure sweep unavailable.'));
+}
+worker.on('ready', () => {
+  if (sweepTimer) return;
+  reconcileUnfinishedReports();
+  sweepTimer = setInterval(reconcileUnfinishedReports, 30000);
+  sweepTimer.unref();
+});
+worker.on('closed', () => { clearInterval(sweepTimer); sweepTimer = undefined; });
