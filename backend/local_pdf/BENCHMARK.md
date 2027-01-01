@@ -463,3 +463,21 @@ arithmetic discrepancy and denied access cases. Redis/BullMQ
 transports and the hosted AI client are replaced only in the test
 harness; actual live queue delivery was not validated. No production
 deployment or independent vendor acceptance is implied.
+
+### Cross-page subject identity and contract applicability — 2027-01-01
+
+Cross-page checks now require exactly one recognized first-page record.
+A PDF containing multiple first-page records explicitly abstains from
+subject and site-area cross-page comparisons; valid same-page site
+dimension checks remain available. The dashboard and PDF export show
+the first-page record numbers and request separate report review.
+Contract price checks require explicit purchase-transaction evidence on
+the same page. Malformed amounts, counts, bathroom tokens and invalid
+source geometry are not treated as reliable comparison evidence.
+
+155 Python, 330 backend and 13 frontend tests passed (498 total);
+frontend lint/build passed. The isolated PDF queue/browser/export
+harness processed a real synthetic combined-report PDF and verified
+the visible abstention and absence of cross-page discrepancy findings.
+No hosted AI calls, independent vendor acceptance or production
+deployment are implied.

@@ -1,6 +1,7 @@
 // Internal consistency review only; not agency compliance or a risk score.
 export function evaluateLocalConsistency(raw) {
   const findings = [];
+  const multipleFirstPages = Array.isArray(raw?.firstPageEvidence) && raw.firstPageEvidence.length > 1;
   const seen = new Set();
   const verified = e => e?.status === 'extracted' && e.value != null &&
     Number.isInteger(e.page) && e.page > 0 &&
@@ -26,11 +27,16 @@ export function evaluateLocalConsistency(raw) {
   for (const c of raw?.siteAreaChecks || []) {
     if (c?.status !== 'different' || c.assumption ||
         !['siteAreaCrossPage','siteAreaDimensions'].includes(c.field)) continue;
+    if (c.field === 'siteAreaCrossPage' && (multipleFirstPages || c.reportedEvidence?.page === c.comparisonEvidence?.page)) continue;
     add('SITE-CONSISTENCY',c.field,[c.reportedEvidence,c.comparisonEvidence],
       'Reported site areas differ; review source evidence and units.');
   }
   for (const c of raw?.crossPageChecks || []) {
-    if (c?.status !== 'different' || c.firstPage?.page === c.grid?.page) continue;
+    if (multipleFirstPages || c?.status !== 'different' || c.firstPage?.page === c.grid?.page) continue;
+    if (c.field === 'contractPrice') {
+      const assignment = raw?.firstPageEvidence?.[0]?.assignmentType;
+      if (!verified(assignment) || assignment.value !== 'Purchase Transaction' || assignment.page !== c.firstPage?.page) continue;
+    }
     if (!['propertyAddress','totalRooms','bedrooms','bathrooms','contractPrice','propertyRights','basementArea'].includes(c.field)) continue;
     add('CROSS-PAGE-CONSISTENCY',c.field,[{...c.firstPage,sourceRole:'Subject — first page'},{...c.grid,sourceRole:'Subject — sales comparison'}],
       'Reported values differ across form pages; review both sources.');

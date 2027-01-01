@@ -201,7 +201,7 @@ class ParserTests(unittest.TestCase):
             ("propertyAddress", "14 SAMPLE ST"), ("city", "LAKEWOOD"),
             ("state", "NJ"), ("zipCode", "08701"),
             ("totalRooms", "8"), ("bedrooms", "4"), ("bathrooms", "3.1"),
-            ("contractPrice", "495000"))}
+            ("contractPrice", "495000"), ("assignmentType", "Purchase Transaction"))}
         grid = {k: cell(v, 2) for k, v in (
             ("address", "14 Sample St Lakewood, NJ 08701"),
             ("totalRooms", "7"), ("bedrooms", "4"), ("bathrooms", "2.1"))}

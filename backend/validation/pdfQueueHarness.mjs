@@ -56,7 +56,7 @@ try {
   const password = 'Synthetic!Browser42';
   const owner = (await db.query("INSERT INTO users(email,password_hash) VALUES ('pdf-owner@example.test',$1) RETURNING *", [await hashPassword(password)])).rows[0];
   const other = (await db.query("INSERT INTO users(email,password_hash) VALUES ('pdf-other@example.test','unused') RETURNING *")).rows[0];
-  const account = (await db.query('INSERT INTO accounts(owner_id, monthly_uploads_included) VALUES ($1, 4) RETURNING id', [owner.id])).rows[0];
+  const account = (await db.query('INSERT INTO accounts(owner_id, monthly_uploads_included) VALUES ($1, 5) RETURNING id', [owner.id])).rows[0];
   await db.query("INSERT INTO account_members(account_id,user_id,role) VALUES ($1,$2,'owner')", [account.id, owner.id]);
   const app = express();
   app.use('/api', requireTrustedOrigin);
@@ -319,19 +319,55 @@ try {
     console.log('PASS: subject cross-page conflicts preserve both values and source pages in dashboard and exported PDF');
   }
 
+  // Two first pages in one uploaded PDF cannot establish one subject identity.
+  const combinedPath=join(fixtureDir,'combined-report.pdf');
+  execFileSync(process.env.LOCAL_PDF_PYTHON || 'python3', ['-c','from test_continuation_layout import fixture; from pathlib import Path; import sys; Path(sys.argv[1]).write_bytes(fixture(subject_conflict=True, duplicate_first_page=True, reconciliation=True).getvalue())',combinedPath], {cwd:fileURLToPath(new URL('../local_pdf/',import.meta.url)),timeout:30000});
+  const combinedUpload=await upload(context,owner,await fs.readFile(combinedPath),'combined-report.pdf');
+  assert.equal(combinedUpload.status,200);
+  const combinedId=(await combinedUpload.json()).id;
+  await processor(jobs[3]);
+  const combinedRow=await (await fetch(base+'/'+combinedId,{headers:headers(owner)})).json();
+  assert.equal(combinedRow.status,'done');
+  assert.equal(combinedRow.result_json.qualityScore,null);
+  const combinedAudit=combinedRow.result_json.extractionAudit;
+  assert.deepEqual(combinedAudit.evidence.crossPageChecks,[]);
+  assert.ok(!combinedAudit.consistencyReview.findings.some(f=>f.ruleId==='CROSS-PAGE-CONSISTENCY'||f.field==='siteAreaCrossPage'));
+  assert.deepEqual(combinedAudit.evidence.issues.find(i=>i.code==='cross_page_subject_identity_unverified').pages,[1,2]);
+  if(browserEnabled) {
+    const page=browserPage;
+    await page.goto(config.frontendUrl+'/');
+    await page.waitForFunction(()=>[...document.querySelectorAll('button')].some(el=>el.textContent.trim()==='History'));
+    await page.evaluate(()=>[...document.querySelectorAll('button')].find(el=>el.textContent.trim()==='History').click());
+    await page.waitForFunction(()=>[...document.querySelectorAll('tr.hist-row')].some(el=>el.innerText.includes('combined-report.pdf')));
+    await page.evaluate(()=>{const row=[...document.querySelectorAll('tr.hist-row')].find(el=>el.innerText.includes('combined-report.pdf')); [...row.querySelectorAll('button')].find(b=>b.textContent.trim()==='View').click();});
+    const notice='Multiple first-page records — cross-page subject checks not assessed';
+    await page.waitForFunction(text=>document.body.innerText.includes(text),{timeout:15000},notice);
+    const exported=page.waitForResponse(r=>r.url().endsWith('/api/history/'+combinedId+'/export'),{timeout:60000});
+    await page.evaluate(()=>[...document.querySelectorAll('button')].find(b=>b.textContent.trim()==='Download Report').click());
+    const download=await exported;
+    assert.equal(download.status(),200);
+    const output=join(fixtureDir,'combined-report-download.pdf');
+    await fs.writeFile(output,Buffer.from(await download.buffer()));
+    const pdfText=execFileSync('pdftotext',['-layout',output,'-'],{encoding:'utf8'}).replace(/\s+/g,' ');
+    assert.ok(pdfText.includes(notice));
+    assert.doesNotMatch(pdfText,/CROSS-PAGE-CONSISTENCY — (Property rights|Basement area)/);
+    assert.match(pdfText,/Not Scored/);
+    console.log('PASS: combined source PDF abstains from cross-page checks, with visible screen and PDF notice');
+  }
+
   const historical = await (await fetch(base+'/'+id,{headers:headers(owner)})).json();
   assert.deepEqual(historical.result_json._scoreDetail,result._scoreDetail);
   // A later provider failure must not leave a misleading completed report.
   const failedUpload = await upload({}, owner, Buffer.from('%PDF-1.7\nInvalid PDF'));
   assert.equal(failedUpload.status, 200);
   const failedId = (await failedUpload.json()).id;
-  await assert.rejects(processor(jobs[3]), /Local PDF extraction failed/);
+  await assert.rejects(processor(jobs[4]), /Local PDF extraction failed/);
   const failed = await fetch(base + '/' + failedId, { headers: headers(owner) });
   const failedRow = await failed.json();
   assert.equal(failedRow.status, 'error');
   assert.equal(failedRow.result_json, null);
   assert.equal((await upload(context)).status, 402);
-  assert.equal(jobs.length, 4);
+  assert.equal(jobs.length, 5);
   assert.equal(providerCalls, 0);
   console.log('PDF queue validation passed');
 } finally {

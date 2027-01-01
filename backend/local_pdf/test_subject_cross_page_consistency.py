@@ -42,10 +42,52 @@ class SubjectCrossPageTests(unittest.TestCase):
             (("Fee Simple","Fee Simple subject to lease","1524","15,24sf"),{}),
             (("Fee Simple","Leasehold","1524","1500sf"),{"same_page":True}),
             (("Fee Simple","Leasehold","1524","1500sf"),{"ambiguous_grid":True}),
-            (("Fee Simple","Leasehold","1524","1500sf"),{"duplicate_first":True}),
+            (("Other","Leasehold","1524","1500sf15,24sfwo"),{}),
         ]:
             with self.subTest(args=args,kw=kw):
                 self.assertEqual(self.compare(*args,**kw),([],[]))
+
+    def test_combined_reports_abstain_for_all_cross_page_checks(self):
+        from parser import site_area_checks
+        first = dict(propertyRights=cell("Fee Simple",1), basementArea=cell("1524",1),
+                     totalRooms=cell("8",1), bedrooms=cell("4",1), bathrooms=cell("3.1",1),
+                     contractPrice=cell("495000",1), assignmentType=cell("Purchase Transaction",1),
+                     siteArea=cell("6219",1))
+        second = {k:dict(v,page=3) for k,v in first.items()}
+        grid = dict(leasehold=cell("Leasehold",2),basement=cell("1500sf",2),
+                    totalRooms=cell("7",2),bedrooms=cell("3",2),bathrooms=cell("2.1",2),
+                    site=cell("9000",2))
+        out = dict(firstPageEvidence=[first,second],subjectDescriptionEvidence=[grid],
+                   subjectPriceEvidence=[dict(salePrice=cell("480000",2))],issues=[])
+        self.assertEqual(cross_page_checks(out),[])
+        self.assertEqual(out["issues"],[dict(code="cross_page_subject_identity_unverified",pages=[1,3],firstPageRecords=2)])
+        self.assertEqual(site_area_checks(out),[])
+        first["siteDimensions"]=cell("1 acre",1)
+        self.assertEqual([c["field"] for c in site_area_checks(out)],["siteAreaDimensions"])
+
+    def test_contract_comparison_requires_explicit_purchase_on_same_page(self):
+        for assignment,status,page,expected in [
+            ("Purchase Transaction","extracted",1,["different"]),
+            ("Refinance Transaction","extracted",1,[]),
+            ("Other","extracted",1,[]),
+            (None,"missing",1,[]),
+            ("Purchase Transaction","ambiguous",1,[]),
+            ("Purchase Transaction","extracted",3,[]),
+        ]:
+            with self.subTest(assignment=assignment,status=status,page=page):
+                out=dict(firstPageEvidence=[dict(assignmentType=cell(assignment,page,status),contractPrice=cell("495000",1))],
+                         subjectPriceEvidence=[dict(salePrice=cell("480000",2))],issues=[])
+                self.assertEqual([c["status"] for c in cross_page_checks(out)],expected)
+                self.assertEqual(len(out["issues"]),len(expected))
+
+    def test_invalid_metadata_and_malformed_bathrooms_abstain(self):
+        first=dict(totalRooms=cell("8",1),bedrooms=cell("4",1),bathrooms=cell("3.1",1))
+        for broken in [dict(page=0),dict(bbox=[10,20,10,30]),dict(bbox=[10,20,float("nan"),30])]:
+            grid=dict(totalRooms=dict(cell("7",2),**broken),bedrooms=cell("unknown",2),
+                      bathrooms=cell("3.10",2))
+            out=dict(firstPageEvidence=[first],subjectDescriptionEvidence=[grid],issues=[])
+            self.assertEqual(cross_page_checks(out),[])
+            self.assertEqual(out["issues"],[])
 
     def test_explicit_zero_is_not_missing(self):
         checks,issues=self.compare("Leasehold","Leasehold","0","0sf")

@@ -91,7 +91,10 @@ function ExtractionWarning({issue}) {
   const page = issue.page != null ? " (page " + issue.page + ")" : "";
   const discrepancy = Object.hasOwn(discrepancyLabels,issue.code);
   const percent = issue.code === "gross_adjustment_discrepancy";
-  const label = discrepancy ? discrepancyLabels[issue.code] : issue.code === "partial_coordinate_grid" ? "Partial grid extraction — verify source fields" : String(issue.code || "Unspecified extraction issue").replaceAll("_", " ");
+  const combined = issue.code === "cross_page_subject_identity_unverified";
+  const label = discrepancy ? discrepancyLabels[issue.code] : combined ?
+    "Multiple first-page records — cross-page subject checks not assessed" :
+    issue.code === "partial_coordinate_grid" ? "Partial grid extraction — verify source fields" : String(issue.code || "Unspecified extraction issue").replaceAll("_", " ");
   return <li style={{breakInside:"avoid",marginBottom:discrepancy ? 8 : undefined}}>
     <strong>{location ? location + " · " : ""}{label}{page}</strong>
     {discrepancy && <div style={{fontSize:13}}>
@@ -100,6 +103,7 @@ function ExtractionWarning({issue}) {
       <div>Difference (reported − expected): {formatDiscrepancyValue(issue.difference,percent,true)}</div>
       <div style={{color:"#92400e"}}>Verify the source values before making a risk determination.</div>
     </div>}
+    {combined && <div style={{fontSize:12}}>Verify each report separately{Array.isArray(issue.pages) && issue.pages.length ? " (first-page records: " + issue.pages.join(", ") + ")" : ""}.</div>}
     {!discrepancy && issue.field != null && issue.field !== "subject" ? <div style={{fontSize:12}}>Field: {String(issue.field)}</div> : null}
   </li>;
 }

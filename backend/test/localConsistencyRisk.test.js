@@ -63,3 +63,18 @@ test('subject rights and basement cross-page findings preserve roles and never s
   assert.equal(r.findings[1].evidence[1].sourceValue,'1500sf579sfwo');
   assert.ok(r.findings.every(f=>f.preliminary && f.policyBasis==='internal_consistency'));
 });
+
+test('combined report cross-page and non-purchase contract findings abstain',()=>{
+  const cross={field:'bedrooms',status:'different',firstPage:cell('3'),grid:cell('4',2)};
+  const contract={field:'contractPrice',status:'different',firstPage:cell('495000'),grid:cell('480000',2)};
+  const site={field:'siteAreaCrossPage',status:'different',reportedEvidence:cell('1000'),comparisonEvidence:cell('2000',2)};
+  const dimensions={...site,field:'siteAreaDimensions',comparisonEvidence:cell('2000')};
+  const purchase={assignmentType:cell('Purchase Transaction')};
+  assert.equal(evaluateLocalConsistency({firstPageEvidence:[purchase],crossPageChecks:[cross,contract],siteAreaChecks:[site]}).findings.length,3);
+  const combined=evaluateLocalConsistency({firstPageEvidence:[purchase,{assignmentType:cell('Refinance Transaction',3)}],crossPageChecks:[cross,contract],siteAreaChecks:[site,dimensions]});
+  assert.deepEqual(combined.findings.map(f=>f.field),['siteAreaDimensions']);
+  for(const firstPageEvidence of [undefined,[],[{assignmentType:cell('Refinance Transaction')}],[{assignmentType:{...cell('Purchase Transaction'),status:'ambiguous'}}],[{assignmentType:cell('Purchase Transaction',3)}]]) {
+    assert.equal(evaluateLocalConsistency({firstPageEvidence,crossPageChecks:[contract]}).findings.length,0);
+  }
+  assert.equal(evaluateLocalConsistency({siteAreaChecks:[{...site,comparisonEvidence:cell('2000')}]}).findings.length,0);
+});

@@ -10,7 +10,7 @@ from reportlab.pdfgen import canvas
 from parser import coordinate_grid, coordinate_headers, parse
 
 
-def fixture(extra_text=None, last_number="6", extra_price=None, header_label="#", reconciliation=False, aci_sign=None, subject_conflict=False):
+def fixture(extra_text=None, last_number="6", extra_price=None, header_label="#", reconciliation=False, aci_sign=None, subject_conflict=False, duplicate_first_page=False):
     buffer = BytesIO()
     c = canvas.Canvas(buffer, pagesize=(612, 792))
     c.setFont("Helvetica", 8)
@@ -22,25 +22,26 @@ def fixture(extra_text=None, last_number="6", extra_price=None, header_label="#"
         # A genuine two-page synthetic PDF, not injected parser output.
         # Page 1 says Fee Simple and 1,524 sf. The subject column of
         # the continuation page says Leasehold and 1,500 total sf.
-        c.setFont("Helvetica", 7)
-        for x, top, value in [
-            (28,80,"Property Address"), (28,95,"Borrower"),
-            (28,149,"Property Rights Appraised"),
-            (28,220,"Contract Price $"), (135,220,"Date of Contract"),
-            (60,350,"General Description"),
-            (170,386,"Basement Area"), (265,386,"1,524"), (292,386,"sq.ft."),
-            (30,460,"Year Built"), (95,460,"2002"),
-            (30,570,"Finished area above grade"),
-        ]:
-            c.drawString(x,792-top-8,value)
-        for x,label,marked in [(115,"Fee Simple",True),(180,"Leasehold",False),(247,"Other (describe)",False)]:
-            y=792-149-9
-            c.rect(x,y,8,8)
-            if marked:
-                c.line(x,y+8,x+8,y)
-                c.line(x,y,x+8,y+8)
-            c.drawString(x+12,792-149-8,label)
-        c.showPage()
+        for extra in ([False, True] if duplicate_first_page else [False]):
+            c.setFont("Helvetica", 7)
+            for x, top, value in [
+                (28,80,"Property Address"), (28,95,"Borrower"),
+                (28,149,"Property Rights Appraised"),
+                (28,220,"Contract Price $"), (135,220,"Date of Contract"),
+                (60,350,"General Description"),
+                (170,386,"Basement Area"), (265,386,"1,500" if extra else "1,524"), (292,386,"sq.ft."),
+                (30,460,"Year Built"), (95,460,"2002"),
+                (30,570,"Finished area above grade"),
+            ]:
+                c.drawString(x,792-top-8,value)
+            for x,label,marked in [(115,"Fee Simple",not extra),(180,"Leasehold",extra),(247,"Other (describe)",False)]:
+                y=792-149-9
+                c.rect(x,y,8,8)
+                if marked:
+                    c.line(x,y+8,x+8,y)
+                    c.line(x,y,x+8,y+8)
+                c.drawString(x+12,792-149-8,label)
+            c.showPage()
 
     c.setFont("Helvetica", 7)
     for x, value in [(66,"FEATURE"),(149,"SUBJECT")]:
@@ -211,6 +212,20 @@ class ContinuationLayoutTests(unittest.TestCase):
                 self.assertTrue(all(len(check[k]["bbox"])==4 for k in ("firstPage","grid")))
             self.assertEqual(checks["basementArea"]["grid"]["sourceValue"],"1500sf579sfwo")
             self.assertEqual([c["number"] for c in result["comparables"]],[4,5])
+            self.assertIsNone(result["score"])
+            self.assertEqual(result["providerCalls"],0)
+
+    def test_combined_source_pdf_does_not_pair_two_first_pages_with_one_grid(self):
+        with TemporaryDirectory() as directory:
+            path = Path(directory) / "combined-report.pdf"
+            path.write_bytes(fixture(subject_conflict=True, duplicate_first_page=True,
+                                     reconciliation=True).getvalue())
+            result = parse(path)
+            self.assertEqual(len(result["firstPageEvidence"]),2)
+            self.assertEqual(result["crossPageChecks"],[])
+            self.assertIn(dict(code="cross_page_subject_identity_unverified",
+                               pages=[1,2],firstPageRecords=2),result["issues"])
+            self.assertFalse(any(i["code"]=="cross_page_discrepancy" for i in result["issues"]))
             self.assertIsNone(result["score"])
             self.assertEqual(result["providerCalls"],0)
 

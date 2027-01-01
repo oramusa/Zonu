@@ -269,3 +269,19 @@ test('cross-page subject mismatches identify first-page and sales-comparison rep
     }
   }finally{await server.close();}
 });
+
+test('multiple first-page records visibly abstain from cross-page checks', async()=>{
+  const server=await createServer({server:{middlewareMode:true,hmr:false},appType:'custom',optimizeDeps:{noDiscovery:true,include:[]}});
+  try{
+    const {default:Panel}=await server.ssrLoadModule('/src/LocalPdfReviewPanel.jsx');
+    const result={extractionAudit:{method:'local-pdfplumber',providerCalls:0,
+      evidence:{issues:[{code:'cross_page_subject_identity_unverified',pages:[1,3],firstPageRecords:2}]},
+      consistencyReview:{score:null,preliminary:true,findings:[]}}};
+    for(const printMode of [false,true]){
+      const html=renderToStaticMarkup(React.createElement(Panel,{result,printMode}));
+      assert.match(html,/Multiple first-page records — cross-page subject checks not assessed/);
+      assert.match(html,/Verify each report separately \(first-page records: 1, 3\)/);
+      assert.match(html,/no risk score has been produced/);
+    }
+  }finally{await server.close();}
+});

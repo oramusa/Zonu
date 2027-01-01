@@ -1,5 +1,6 @@
 """Offline Form 1004 grid extraction. Never computes an appraisal score."""
 import re
+from math import isfinite
 from decimal import Decimal, ROUND_HALF_UP
 from pathlib import Path
 
@@ -882,10 +883,16 @@ def first_page_above_grade(page, page_no):
 
 
 def cross_page_checks(out):
-    """Compare available independent evidence without resolving discrepancies."""
+    """Compare verified subject evidence only within an unambiguous report."""
     checks = []
     def verified(e):
-        return isinstance(e, dict) and e.get("status") == "extracted" and e.get("value") is not None and e.get("bbox") is not None
+        if not isinstance(e, dict) or e.get("status") != "extracted" or e.get("value") is None:
+            return False
+        page, box = e.get("page"), e.get("bbox")
+        return (type(page) is int and page > 0 and isinstance(box, (list, tuple)) and
+                len(box) == 4 and all(type(v) in (int, float) and isfinite(v) for v in box) and
+                box[0] >= 0 and box[1] >= 0 and box[2] > box[0] and box[3] > box[1])
+
     def compare(field, first, grid, normalize=lambda v: v):
         if not verified(first) or not verified(grid) or first["page"] == grid["page"]:
             return
@@ -897,52 +904,83 @@ def cross_page_checks(out):
         if status == "different":
             out["issues"].append(dict(code="cross_page_discrepancy", field=field,
                                       pages=[first["page"], grid["page"]]))
+
     def address_key(v):
-        return clean(re.sub(r"[,]", " ", v.upper()))
+        return clean(re.sub(r"[,]", " ", v.upper())) if isinstance(v, str) and v.strip() else None
+
     def rights_key(v):
         # Compare only explicit equivalent categories. "Other", qualified
         # interests and shorthand without a verified mapping must abstain.
         text = clean(str(v)).casefold()
         return text if text in ("fee simple", "leasehold") else None
-    def basement_key(v):
+
+    def integer_key(v):
         text = str(v)
         return int(text) if re.fullmatch(r"\d{1,9}", text) else None
+
+    def bathroom_key(v):
+        # UAD bath counts are full.half, not arbitrary decimal quantities.
+        # Do not equate malformed 3.10 with 3.1.
+        text = str(v)
+        if not re.fullmatch(r"\d{1,3}(?:\.\d)?", text):
+            return None
+        full, _, half = text.partition(".")
+        return int(full), int(half or "0")
+
+    def price_key(v):
+        text = str(v)
+        return Decimal(text) if re.fullmatch(r"\d{1,12}(?:\.\d{1,2})?", text) else None
+
     def basement_area_cell(cell):
         if not verified(cell):
             return None
-        # The UAD basement token contains total sf followed optionally
-        # by finished sf and an entrance code. Do not read the second
-        # number as total area or infer area from free-text descriptions.
-        m = re.fullmatch(r"(\d[\d,]*)sf(?:\d[\d,]*sf(?:in|wo|wu)?)?",
+        # Both numbers must be well-formed before trusting the total.
+        # Keep the original token; never compare finished area to total.
+        quantity = r"(?:\d{1,9}|\d{1,3}(?:,\d{3}){1,2})"
+        m = re.fullmatch(rf"({quantity})sf(?:({quantity})sf(?:in|wo|wu)?)?",
                          str(cell["value"]), re.I)
         if not m:
             return None
-        digits = m[1]
-        if not re.fullmatch(r"\d+|\d{1,3}(?:,\d{3})+", digits):
-            return None
-        return dict(cell, value=str(int(digits.replace(",", ""))),
+        return dict(cell, value=str(int(m[1].replace(",", ""))),
                     sourceValue=cell["value"], normalizedUnit="sqft")
+
     first_pages = out.get("firstPageEvidence", [])
-    for first in first_pages:
-        parts = [first.get(k) for k in ("propertyAddress", "city", "state", "zipCode")]
-        address = None
-        if all(verified(e) for e in parts):
-            address = dict(value=" ".join(e["value"] for e in parts), raw=" ".join(e["raw"] for e in parts),
-                           status="extracted", page=parts[0]["page"],
-                           bbox=[min(e["bbox"][0] for e in parts), min(e["bbox"][1] for e in parts),
-                                 max(e["bbox"][2] for e in parts), max(e["bbox"][3] for e in parts)],
-                           components=parts)
-        for grid in out.get("subjectDescriptionEvidence", []):
-            compare("propertyAddress", address, grid.get("address"), address_key)
-            for key in ("totalRooms", "bedrooms", "bathrooms"):
-                compare(key, first.get(key), grid.get(key), Decimal)
-            # Do not infer a single first-page identity from multiple
-            # distinct first-page records.
-            if len(first_pages) == 1:
-                compare("propertyRights", first.get("propertyRights"), grid.get("leasehold"), rights_key)
-                compare("basementArea", first.get("basementArea"), basement_area_cell(grid.get("basement")), basement_key)
+    if len(first_pages) != 1:
+        if len(first_pages) > 1:
+            # A combined file may contain separate reports. Never pair every
+            # first page with every sales grid as though they describe one home.
+            pages = sorted({e["page"] for first in first_pages for e in first.values()
+                            if isinstance(e, dict) and type(e.get("page")) is int and e["page"] > 0})
+            out["issues"].append(dict(code="cross_page_subject_identity_unverified",
+                                      pages=pages, firstPageRecords=len(first_pages)))
+        return checks
+
+    first = first_pages[0]
+    parts = [first.get(k) for k in ("propertyAddress", "city", "state", "zipCode")]
+    address = None
+    if (all(verified(e) and isinstance(e["value"], str) and e["value"].strip() for e in parts)
+            and len({e["page"] for e in parts}) == 1):
+        address = dict(value=" ".join(e["value"] for e in parts), raw=" ".join(str(e.get("raw", "")) for e in parts),
+                       status="extracted", page=parts[0]["page"],
+                       bbox=[min(e["bbox"][0] for e in parts), min(e["bbox"][1] for e in parts),
+                             max(e["bbox"][2] for e in parts), max(e["bbox"][3] for e in parts)],
+                       components=parts)
+    for grid in out.get("subjectDescriptionEvidence", []):
+        compare("propertyAddress", address, grid.get("address"), address_key)
+        for key in ("totalRooms", "bedrooms"):
+            compare(key, first.get(key), grid.get(key), integer_key)
+        compare("bathrooms", first.get("bathrooms"), grid.get("bathrooms"), bathroom_key)
+        compare("propertyRights", first.get("propertyRights"), grid.get("leasehold"), rights_key)
+        compare("basementArea", first.get("basementArea"), basement_area_cell(grid.get("basement")), integer_key)
+
+    # Subject sale price is a useful contract cross-check for a purchase;
+    # a refinance/other assignment or unverified choice is not equivalent.
+    assignment = first.get("assignmentType")
+    contract = first.get("contractPrice")
+    if (verified(assignment) and assignment["value"] == "Purchase Transaction" and
+            verified(contract) and assignment["page"] == contract["page"]):
         for grid in out.get("subjectPriceEvidence", []):
-            compare("contractPrice", first.get("contractPrice"), grid.get("salePrice"), Decimal)
+            compare("contractPrice", contract, grid.get("salePrice"), price_key)
     return checks
 
 
@@ -2120,11 +2158,12 @@ def site_area_checks(out):
         checks.append(dict(field=kind,status=status,reportedSqft=str(reported),
                            comparedSqft=str(calculated),reportedEvidence=area,
                            comparisonEvidence=source,assumption=assumption))
-    for first in out.get("firstPageEvidence",[]):
+    first_pages = out.get("firstPageEvidence", [])
+    for first in first_pages:
         area = first.get("siteArea")
         if not valid(area):
             continue
-        for grid in out.get("subjectDescriptionEvidence",[]):
+        for grid in out.get("subjectDescriptionEvidence",[]) if len(first_pages) == 1 else []:
             site = grid.get("site")
             if valid(site) and site["page"]!=area["page"]:
                 compare("siteAreaCrossPage",area,site,Decimal(site["value"]))
