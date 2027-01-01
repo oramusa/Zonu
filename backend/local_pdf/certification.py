@@ -18,15 +18,13 @@ def extract_certification(page, page_no):
     # Require distinct column headings, not a fixed physical page number.
     left = page.search(r"\bAPPRAISER\b", regex=True) or []
     right = page.search(r"SUPERVISORY APPRAISER", regex=True) or []
-    if len(right) != 1:
+    # Form 1004 repeats the supervisory heading above the inspection block.
+    # Select the unique aligned two-column header, not the unique text match.
+    aligned = [(a,b) for a in left for b in right
+               if abs(a["top"]-b["top"]) <= 8 and a["x1"] < b["x0"]]
+    if len(aligned) != 1:
         return None
-    b = right[0]
-    left = [m for m in left if abs(m["top"]-b["top"]) <= 8 and m["x1"] < b["x0"]]
-    if len(left) != 1:
-        return None
-    a = left[0]
-    if abs(a["top"]-b["top"]) > 8 or b["x0"] <= a["x0"]:
-        return None
+    a,b = aligned[0]
     words = page.extract_words()
     boundary = b["x0"]
     result = {}
@@ -158,21 +156,86 @@ def extract_section_fields(page, words, heading, boundary, labels, page_no):
                                max(w["x1"] for w in row),max(w["bottom"] for w in row)])
     return result
 
+INSPECTION_OPTIONS = {
+    "subject": (
+        ("Did not inspect subject property", False),
+        ("Did inspect exterior of subject property from street", True),
+        ("Did inspect interior and exterior of subject property", True),
+    ),
+    "comparables": (
+        ("Did not inspect exterior of comparable sales from street", False),
+        ("Did inspect exterior of comparable sales from street", True),
+    ),
+}
+
+
 def extract_inspection(page, words, heading, boundary, page_no):
-    """Only capture dates within independently located inspection sections."""
+    """Capture only column-local dates with unambiguous row association.
+
+    The standard form repeats the subject date label for two alternatives.
+    On that layout, only a uniquely marked option may supply a date.
+    """
     result = {}
     sections = []
     for key,label in (("subject","SUBJECT PROPERTY"),("comparables","COMPARABLE SALES")):
         matches = [m for m in page.search(label,regex=False) or []
                    if m["top"] > heading["bottom"] and m["x0"] >= heading["x0"]
                    and m["x1"] < boundary and abs(m["x0"]-heading["x0"]) <= 12]
-        if len(matches)==1:
-            sections.append((matches[0]["top"],key,matches[0]))
+        sections.extend((m["top"],key,m,len(matches)==1) for m in matches)
     sections.sort(key=lambda x:x[0])
-    for i,(_,key,h) in enumerate(sections):
+    for i,(_,key,h,unique) in enumerate(sections):
+        if not unique:
+            continue
         end=sections[i+1][0] if i+1<len(sections) else getattr(page,"height",1008)
-        matches=[m for m in page.search("Date of Inspection",regex=False) or []
-                 if h["bottom"] < m["top"] < end and m["x0"] >= heading["x0"] and m["x1"] < boundary]
+
+        def local_matches(label):
+            return [m for m in page.search(label,regex=False) or []
+                    if h["bottom"] < m["top"] < end and m["x0"] >= heading["x0"]
+                    and m["x1"] < boundary]
+
+        matches=local_matches("Date of Inspection")
+        selection_evidence=None
+        opts=[(local_matches(label),dated) for label,dated in INSPECTION_OPTIONS[key]]
+        if any(rows for rows,_ in opts):
+            # Do not interpret partially recognized, missing, or ambiguous options.
+            if any(len(rows)!=1 for rows,_ in opts):
+                continue
+            # Imported lazily to reuse the parser's existing conservative checkbox
+            # implementation without creating an import cycle at module import.
+            from parser import checkbox_rectangles, detect_checkbox_mark
+            ordered=sorted(((rows[0],dated) for rows,dated in opts),
+                           key=lambda pair:pair[0]["top"])
+            selected=[]
+            seen=set()
+            complete=True
+            for j,(option,dated) in enumerate(ordered):
+                boxes=[r for r in checkbox_rectangles(page)
+                       if heading["x0"]-1 <= r["x0"] and 0 <= option["x0"]-r["x1"] <= 7
+                       and abs(r["top"]-option["top"]) <= 3]
+                if len(boxes)!=1:
+                    complete=False
+                    break
+                box=boxes[0]
+                bbox=tuple(box[k] for k in ("x0","top","x1","bottom"))
+                if bbox in seen:
+                    complete=False
+                    break
+                seen.add(bbox)
+                checked,raw,status=detect_checkbox_mark(page,box)
+                if status!="extracted" or checked is None:
+                    complete=False
+                    break
+                if checked:
+                    next_top=ordered[j+1][0]["top"] if j+1<len(ordered) else end
+                    selection=dict(raw=raw,value=True,status="extracted",page=page_no,
+                                   bbox=list(bbox))
+                    selected.append((dated,[m for m in matches if option["bottom"] < m["top"] < next_top],selection))
+            if not complete or len(selected)!=1 or not selected[0][0]:
+                continue
+            matches=selected[0][1]
+            selection_evidence=selected[0][2]
+        # Preserve the legacy single-label layout when there are no recognized
+        # options, but never resolve multiple date rows by non-empty text alone.
         if len(matches)!=1:
             continue
         m=matches[0]
@@ -186,7 +249,10 @@ def extract_inspection(page, words, heading, boundary, page_no):
             status="extracted"
         except ValueError:
             value,status=None,"ambiguous"
-        result[key+"InspectionDate"]=dict(value=value,raw=raw,status=status,page=page_no,
-            bbox=[min(w["x0"] for w in row),min(w["top"] for w in row),
-                  max(w["x1"] for w in row),max(w["bottom"] for w in row)])
+        field=dict(value=value,raw=raw,status=status,page=page_no,
+                   bbox=[min(w["x0"] for w in row),min(w["top"] for w in row),
+                         max(w["x1"] for w in row),max(w["bottom"] for w in row)])
+        if selection_evidence is not None:
+            field["selectionEvidence"]=selection_evidence
+        result[key+"InspectionDate"]=field
     return result
