@@ -1,4 +1,5 @@
 import LocalPdfReviewPanel from "./LocalPdfReviewPanel";
+import { LocalPdfRiskFindings, LocalPdfFairHousingPending } from "./LocalPdfRiskReview";
 // frontend/src/ReportPrint.jsx
 //
 // Print-only rendering of one analysis, at /report/:id/print?token=...
@@ -20,7 +21,7 @@ import React, { useState, useEffect } from "react";
 import { PolicyReviewPanel } from "./PolicyReview";
 import { API_BASE, CompareTable } from "./App";
 import { kv, kvTip } from "./reportCells";
-import { scoreColor, sevColor, normalizeFlagSeverity, flagDisplayTitle, flagDisplayMessage, recBadge, computeScore, plainLanguageSummary, plainLanguageIcon } from "./reportHelpers";
+import { isLocalPdf, scoreColor, sevColor, normalizeFlagSeverity, flagDisplayTitle, flagDisplayMessage, recBadge, computeScore, plainLanguageSummary, plainLanguageIcon } from "./reportHelpers";
 
 function parsePrintRoute() {
   var m = window.location.pathname.match(/^\/report\/([^/]+)\/print\/?$/);
@@ -293,6 +294,7 @@ function ReportPrintContent() {
 
       <div style={{ ...section, pageBreakBefore: "always" }}>
         <h3 style={{ ...sectionTitle, marginBottom: 4 }}>Review Flags</h3>
+        {isLocalPdf(result) ? <LocalPdfRiskFindings result={result} /> : <>
         <p style={{ color: "#94a3b8", fontSize: 12, margin: "0 0 16px" }}>Contextual notes. The Risk Score is calculated separately from the red/yellow field differences in Compare Homes.</p>
         {sortedFlags.length === 0 ? (
           <div style={{ textAlign: "center", padding: 32, color: "#16a34a", fontWeight: 600 }}>No flags found, appraisal looks clean!</div>
@@ -312,10 +314,11 @@ function ReportPrintContent() {
               </div>
             );
           })
-        )}
+        )}</>}
       </div>
 
       {(function () {
+        if (isLocalPdf(result)) return <div style={section}><LocalPdfFairHousingPending /></div>;
         var ba = result.biasAnalysis;
         if (!ba) return null;
         var levelBg = "#f0fdf4", levelColor = "#166534", levelLabel = "No Concerns Found";
@@ -357,7 +360,7 @@ function ReportPrintContent() {
       })()}
 
       <div style={{ marginTop: 30, paddingTop: 14, borderTop: "1px solid #D8DEE7", fontSize: 10.5, color: "#94a3b8", textAlign: "center" }}>
-        AI-generated analysis is a decision-support aid only and may contain errors. Always independently verify results before relying on them.
+        {isLocalPdf(result) ? "Local deterministic extraction and preliminary checks may contain errors. Always independently verify the original report before relying on them." : "AI-generated analysis is a decision-support aid only and may contain errors. Always independently verify results before relying on them."}
       </div>
     </div>
   );

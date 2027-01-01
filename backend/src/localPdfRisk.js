@@ -49,7 +49,7 @@ export function evaluateLocalComparableFields(result, overrides = {}) {
   const matches = (e,v) => v != null && e?.status === 'extracted' &&
     String(e.value) === String(v) && Number.isInteger(e.page) && e.page > 0 &&
     Array.isArray(e.bbox) && e.bbox.length === 4 && e.bbox.every(Number.isFinite) &&
-    e.bbox[2] > e.bbox[0] && e.bbox[3] > e.bbox[1];
+    e.bbox[0] >= 0 && e.bbox[1] >= 0 && e.bbox[2] > e.bbox[0] && e.bbox[3] > e.bbox[1];
   const descriptions = {site:'site',actualAge:'actualAge',qualityOfConstruction:'quality',condition:'condition'};
   function verifiedValues(v, evidence, subjectMode = false) {
     const out = {};
@@ -65,6 +65,31 @@ export function evaluateLocalComparableFields(result, overrides = {}) {
       if (cells.length && cells.every(e=>matches(e,v[key]))) out[key] = v[key];
     }
     return out;
+  }
+  // Preserve the exact checked cells on each finding. A reviewer should not
+  // have to infer which comparable, page, or value triggered a threshold.
+  function sourceCells(key, source, compNumber) {
+    const cell = (role, field, evidence) => ({
+      role, field, ...(role === 'comparable' ? {compNumber} : {}),
+      value: evidence.value, raw: evidence.raw ?? null,
+      page: evidence.page, bbox: [...evidence.bbox], status: evidence.status
+    });
+    if (key === 'netAdjustmentPct' || key === 'grossAdjustmentPct') {
+      const fields = ['salePrice','netAdjustment','adjustedValue'].map(k=>cell('comparable', k, source.fields[k]));
+      if (key === 'grossAdjustmentPct') fields.push(cell('comparable', key, source.grossAdjustmentPercent));
+      return fields;
+    }
+    if (key === 'grossLivingArea') {
+      const gla = raw.subjectGla;
+      const cells = Array.isArray(gla.evidence) ? gla.evidence : [gla];
+      return [...cells.map(e=>cell('subject', key, e)), cell('comparable', key,source.fields[key])];
+    }
+    const descKey = profileKey(key) === 'quality' ? 'quality' :
+      profileKey(key) === 'condition' ? 'condition' : descriptions[key];
+    return [
+      ...raw.subjectDescriptionEvidence.map(d=>d[descKey]).filter(e=>e != null).map(e=>cell('subject',descKey,e)),
+      cell('comparable',descKey,source.descriptions[descKey])
+    ];
   }
   const sv = normalize(verifiedValues(subject,null,true));
   const compScores = [];
@@ -111,12 +136,13 @@ export function evaluateLocalComparableFields(result, overrides = {}) {
     const checked = selected.filter(f => c[f.key] != null &&
       (f.key === 'netAdjustmentPct' || f.key === 'grossAdjustmentPct' || sv[f.key] != null));
     const evaluated = computeCompScore(c, sv, checked, options);
-    const flags = evaluated.flags.filter(f => !['exteriorQuality','exteriorCondition'].includes(f.fieldKey)).map(f => ({
+    const flags = evaluated.flags.filter(f => checked.some(k=>k.key===f.fieldKey) && !['exteriorQuality','exteriorCondition'].includes(f.fieldKey)).map(f => ({
       ...f, comp: comp.compNumber, compAddress: comp.address,
       field: f.fieldKey === 'interiorQuality' ? 'Quality of Construction' : f.fieldKey === 'interiorCondition' ? 'Condition' : f.field,
       points: ['interiorQuality','interiorCondition'].includes(f.fieldKey) ? f.points + (evaluated.flags.find(other => other.fieldKey === f.fieldKey.replace('interior','exterior'))?.points || 0) : f.points,
       explanation: f.explanation.replace(/^Interior Quality:/,'Quality of Construction:').replace(/^Interior Condition:/,'Condition:'),
-      preliminary: true
+      preliminary: true, policyBasis: 'internal_review_threshold',
+      fieldEvidence: sourceCells(f.fieldKey, source, comp.compNumber)
     }));
     compScores.push({compNumber: comp.compNumber, score: null, flags,
       red: flags.filter(f=>f.severity==='red').length, yellow: flags.filter(f=>f.severity==='yellow').length, total: checked.filter(f=>!['exteriorQuality','exteriorCondition'].includes(f.key)).length,

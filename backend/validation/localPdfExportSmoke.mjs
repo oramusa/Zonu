@@ -55,9 +55,10 @@ try {
     await writeFile(output, pdf);
     const { stdout } = await run('pdftotext', ['-layout', output, '-']);
     const content = stdout.replace(/\s+/g, ' ');
-    for (const needle of ['Not Scored', 'Review Required', 'Hosted AI calls: 0', 'Source verification required']) {
+    for (const needle of ['Not Scored', 'Review Required', 'Hosted AI calls: 0', 'Source verification required', 'Not assessed', 'No Fair Housing conclusion', 'Local deterministic extraction']) {
       assert.ok(content.includes(needle), `${id}: missing ${needle}`);
     }
+    assert.doesNotMatch(content, /appraisal looks clean|No Concerns Found|No concerning language found/i);
     if (id === 'certification') {
       for (const needle of ['Subject inspection type', 'Comparable sales inspection type', 'Exterior from street', '2026-12-01', '2026-12-02', 'not independently verified']) {
         assert.ok(content.toLowerCase().includes(needle.toLowerCase()), `${id}: missing ${needle}`);
@@ -69,6 +70,8 @@ try {
       assert.doesNotMatch(content, /Comp #6/);
       assert.match(content, /516,000|516000/);
       assert.match(content, /568,900|568900/);
+      assert.match(content, /Preliminary internal risk indicators/);
+      assert.match(content, /Comp #4 · condition: .*? · Page 5 · Bounds:/);
     }
     console.log(`${id}: actual PDF export passed (${pdf.length} bytes)`);
   }

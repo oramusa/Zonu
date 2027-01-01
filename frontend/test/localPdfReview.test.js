@@ -114,3 +114,29 @@ test('screen and print retain continuation identities and preliminary certificat
     }
   } finally { await server.close(); }
 });
+
+test('local risk review shows exact comparable provenance and never declares an unassessed report clean', async () => {
+  const server = await createServer({ server: { middlewareMode: true, hmr: false }, appType: 'custom', optimizeDeps: { noDiscovery: true, include: [] } });
+  try {
+    const { LocalPdfRiskFindings, LocalPdfFairHousingPending } = await server.ssrLoadModule('/src/LocalPdfRiskReview.jsx');
+    const flags = [
+      {comp:4, field:'Gross Living Area', severity:'red', explanation:'Internal review threshold', fieldEvidence:[
+        {role:'subject',field:'grossLivingArea',value:'1000',page:4,bbox:[10,20,30,40]},
+        {role:'comparable',compNumber:4,field:'grossLivingArea',value:'1400',page:5,bbox:[90,20,110,40]}
+      ]},
+      {comp:5,field:'Condition', severity:'yellow',explanation:'Older saved finding'}
+    ];
+    const render = (value) => renderToStaticMarkup(React.createElement(LocalPdfRiskFindings,{result:{flags:value}}));
+    const markup=render(flags);
+    assert.match(markup,/Major · Comp #4 · Gross Living Area/);
+    assert.match(markup,/Subject · grossLivingArea: 1000 · Page 4 · Bounds: 10.00, 20.00, 30.00, 40.00/);
+    assert.match(markup,/Comp #4 · grossLivingArea: 1400 · Page 5 · Bounds: 90.00, 20.00, 110.00, 40.00/);
+    assert.match(markup,/Field-level source evidence unavailable/);
+    assert.match(render([]),/Source review remains required/);
+    assert.doesNotMatch(render([]),/looks clean/i);
+    const bias=renderToStaticMarkup(React.createElement(LocalPdfFairHousingPending));
+    assert.match(bias,/Not assessed/);
+    assert.match(bias,/No Fair Housing conclusion/);
+    assert.doesNotMatch(bias,/No Concerns Found|No concerning language found/);
+  } finally { await server.close(); }
+});

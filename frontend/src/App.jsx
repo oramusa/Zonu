@@ -1,4 +1,5 @@
 import LocalPdfReviewPanel from "./LocalPdfReviewPanel";
+import { LocalPdfRiskFindings, LocalPdfFairHousingPending } from "./LocalPdfRiskReview";
 import { isLocalPdf, FIELD_GROUPS, FIELD_TOOLTIPS, parseDollar, parseSqft, recFromScore, diffLevel, buildSubjectValues, getAllFields, computeCompScore, scoreColor, sevColor, normalizeFlagSeverity, flagDisplayTitle, flagDisplayMessage, recBadge, computeScore, plainLanguageSummary, plainLanguageIcon } from "./reportHelpers";
 import FieldLabel from "./FieldLabel";
 import { kv, kvTip } from "./reportCells";
@@ -643,7 +644,7 @@ function ResultView(props) {
             </div>
           </div>
         ) : null}
-        {activeTab === "flags" ? (
+        {activeTab === "flags" ? (isLocalPdf(result) ? <div><h3 style={{ color: "#0F1B2E" }}>Review Flags</h3><LocalPdfRiskFindings result={result} /></div> : (
           <div>
             <h3 style={{ margin: "0 0 4px", color: "#0F1B2E" }}>Review Flags</h3>
             <p style={{ color: "#94a3b8", fontSize: 12, margin: "0 0 16px" }}>Contextual AI notes. The Risk Score is calculated separately from the red/yellow field differences in Compare Homes.</p>
@@ -667,8 +668,9 @@ function ResultView(props) {
               })
             )}
           </div>
-        ) : null}
+        )) : null}
         {activeTab === "bias" ? (function () {
+          if (isLocalPdf(result)) return <LocalPdfFairHousingPending />;
           var ba = result.biasAnalysis;
           if (!ba) {
             return <div style={{ textAlign: "center", padding: 32, color: "#94a3b8" }}>No fair housing analysis available for this report.</div>;

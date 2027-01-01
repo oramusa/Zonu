@@ -139,3 +139,43 @@ test('partial grid rejects inconsistent printed gross percentage',()=>{
   input.extractionAudit.evidence.comparables[0].grossAdjustmentPercent.value='19';
   assert.ok(evaluateLocalComparableFields(input).compScores[0].unevaluatedFields.includes('grossAdjustmentPct'));
 });
+
+test('risk findings record exact checked source cells and internal policy basis',()=>{
+  const input=fixture();
+  const source=input.extractionAudit.evidence;
+  source.subjectGla={value:'1000',status:'extracted',evidence:[{...cell('1000'),page:2},{...cell('1000'),page:4}]};
+  source.comparables[0].fields.grossLivingArea={...cell('1180'),page:5,bbox:[60,100,80,120]};
+  const result=evaluateLocalComparableFields(input);
+  const gla=flag(result,'grossLivingArea');
+  assert.equal(gla.policyBasis,'internal_review_threshold');
+  assert.deepEqual(gla.fieldEvidence.map(e=>[e.role,e.compNumber,e.page,e.value]),[
+    ['subject',undefined,2,'1000'],['subject',undefined,4,'1000'],['comparable',1,5,'1180']
+  ]);
+  assert.deepEqual(gla.fieldEvidence[2].bbox,[60,100,80,120]);
+  const net=flag(result,'netAdjustmentPct');
+  assert.deepEqual(net.fieldEvidence.map(e=>[e.field,e.compNumber,e.value]),[
+    ['salePrice',1,'100000'],['netAdjustment',1,'-18000'],['adjustedValue',1,'82000']
+  ]);
+  assert.equal(net.fieldEvidence.some(e=>e.role==='subject'),false);
+  assert.equal(flag(result,'interiorQuality').fieldEvidence.every(e=>e.field==='quality'),true);
+  // The saved evidence is independent of later mutation of source bounds.
+  source.comparables[0].fields.grossLivingArea.bbox[0]=999;
+  assert.equal(gla.fieldEvidence[2].bbox[0],60);
+});
+
+test('continuation finding cannot borrow another comparable source or invalid bounds',()=>{
+  const input=fixture();
+  const raw=input.extractionAudit.evidence;
+  const c4=structuredClone(raw.comparables[0]);
+  c4.number=4;
+  c4.fields.grossLivingArea={...cell('1400'),page:5,bbox:[90,20,110,40]};
+  raw.comparables.push(c4);
+  input.salesComparison.comps.push({...input.salesComparison.comps[0],compNumber:4,grossLivingArea:'1400'});
+  let result=evaluateLocalComparableFields(input);
+  let finding=result.flags.find(f=>f.comp===4 && f.fieldKey==='grossLivingArea');
+  assert.deepEqual(finding.fieldEvidence.at(-1),{role:'comparable',field:'grossLivingArea',compNumber:4,value:'1400',raw:null,page:5,bbox:[90,20,110,40],status:'extracted'});
+  c4.fields.grossLivingArea.bbox=[-1,20,110,40];
+  result=evaluateLocalComparableFields(input);
+  assert.equal(result.flags.some(f=>f.comp===4 && f.fieldKey==='grossLivingArea'),false);
+  assert.ok(result.flags.some(f=>f.comp===1 && f.fieldKey==='grossLivingArea'));
+});
