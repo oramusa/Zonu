@@ -51,7 +51,7 @@ function visibleReservation(row,status,replayed){
 // from server configuration, never a client-supplied digest/key. This
 // interface is not wired to production routes. A stable key across
 // process restarts is mandatory; rotation/retention needs a migration plan.
-export async function reserveUploadDev(pool,input,{intentKey}={}) {
+export async function reserveUploadDev(pool,input,{intentKey,individualOnly=false}={}) {
   const {accountId,userId,requestId,fileName,ingestionPath}=input;
   const digest=uploadIntent(input,intentKey);
   return transaction(pool,async db=>{
@@ -60,6 +60,7 @@ export async function reserveUploadDev(pool,input,{intentKey}={}) {
     const {rows:[account]}=await db.query(
       'SELECT * FROM accounts WHERE id=$1 FOR UPDATE',[accountId]);
     if(!account) throw new Error('Upload account not found.');
+    if(individualOnly&&account.plan!=='individual')throw new Error('Individual upload account required.');
     const {rows:[member]}=await db.query(
       'SELECT user_id FROM account_members WHERE account_id=$1 AND user_id=$2 FOR UPDATE',[accountId,userId]);
     if(!member) throw new Error('Upload account membership required.');
@@ -100,6 +101,26 @@ export async function reserveUploadDev(pool,input,{intentKey}={}) {
       [analysisId,accountId,userId,requestId,source,source==='credits'?OVERAGE_CREDIT_COST_CENTS:0,digest,ingestionPath]);
     return visibleReservation(reservation,'pending',false);
   });
+}
+
+// Read-only authenticated retry lookup. It checks the same server-keyed
+// byte/context binding before any expensive parse and never creates a hold.
+export async function lookupIndividualUploadDev(pool,input,{intentKey}={}){
+  const digest=uploadIntent(input,intentKey);
+  const {accountId,userId,requestId}=input;
+  const db=await pool.connect();
+  try{
+    const {rows:[row]}=await db.query(`SELECT r.*,a.status AS analysis_status
+      FROM accounts ac JOIN account_members m ON m.account_id=ac.id AND m.user_id=$2
+      LEFT JOIN upload_reservations r ON r.account_id=ac.id AND r.user_id=m.user_id AND r.request_id=$3
+      LEFT JOIN analyses a ON a.id=r.analysis_id AND a.user_id=m.user_id
+      WHERE ac.id=$1 AND ac.plan='individual'`,[accountId,userId,requestId]);
+    if(!row)throw new Error('Individual upload account membership required.');
+    if(!row.analysis_id)return null;
+    if(!equalIntent(row.intent_digest,digest))throw new UploadIntentConflictError();
+    if(!row.analysis_status&&row.state==='reserved')throw new Error('Reserved report missing; reconcile before retrying.');
+    return visibleReservation(row,row.analysis_status??'deleted',true);
+  }finally{db.release();}
 }
 
 // Only trusted result writers may call this function. The caller cannot

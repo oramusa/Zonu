@@ -9,6 +9,8 @@ import {tmpdir} from 'node:os';
 import {join,isAbsolute} from 'node:path';
 import {setTimeout as sleep} from 'node:timers/promises';
 import pg from 'pg';
+import unzipper from 'unzipper';
+import {submitReservedUadDev} from '../src/reservedUadIntakeDev.js';
 import {reserveUploadDev,settleUploadDev,createReservedUploadWriterDev} from '../src/uploadReservationDev.js';
 import {pool as unusedPool} from '../src/db.js';
 import {uadBytes,usableUad,unusableUad} from './uploadSettlementFixture.js';
@@ -119,6 +121,20 @@ try{
   assert.deepEqual(await balances(),[0,0]);
   assert.equal((await pool.query('SELECT status FROM analyses WHERE id=$1',[credit.analysis_id])).rows[0].status,'done');
   await assert.rejects(pool.query("UPDATE analyses SET result_json='{}' WHERE id=$1",[incomplete.analysis_id]),/Settled upload result is immutable/);
+  // Exercise the complete synchronous intake with a real ZIP containing
+  // the public synthetic UAD sample, not a caller-supplied parsed object.
+  await pool.query("UPDATE accounts SET monthly_uploads_included=0,monthly_uploads_used=0,credits_balance_cents=600 WHERE id=$1",[accountId]);
+  const archive=await unzipper.Open.buffer(await readFile(new URL('../test/fixtures/uad36/bulk_uad_subzips.zip',import.meta.url)));
+  const zip=await archive.files.find(entry=>entry.path==='SF1.zip').buffer();
+  const actual={accountId,userId,requestId:randomUUID(),fileName:'SF1.zip',bytes:zip,policyContext:{gse:'fannieMae'}};
+  const concurrent=await Promise.all(Array.from({length:4},()=>submitReservedUadDev(pool,actual,{intentKey,workspaceRoot:root})));
+  assert.equal(new Set(concurrent.map(r=>r.analysisId)).size,1);
+  assert.ok(concurrent.every(r=>r.state==='captured'&&r.status==='done'));
+  assert.equal(concurrent.filter(r=>!r.replayed).length,1);
+  assert.deepEqual(await balances(),[0,0]);
+  assert.equal((await pool.query('SELECT count(*)::int n FROM credit_transactions')).rows[0].n,2);
+  assert.equal((await submitReservedUadDev(pool,actual,{intentKey,workspaceRoot:root})).replayed,true);
+  console.log('PASS: actual UAD ZIP, four concurrent identical requests, one report and one debit.');
   console.log('PASS: real PostgreSQL, legacy writers fenced and raced against settlement, 8 duplicate submissions, 8 conflicting intents, 8 capacity contenders, 8 captures, 8 releases, one paid debit, atomic rollback, replay status and cycle rollover.');
 }finally{
   await pool?.end();
