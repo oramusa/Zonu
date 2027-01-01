@@ -34,3 +34,14 @@ For each file, open the source PDF next to its matching JSON and check:
 Track mismatches in whatever format works for you (a copy of `_summary.md`
 with a "correct/incorrect" column works fine) — no PII from that tracking
 sheet should leave this gitignored folder either.
+
+## Offline local-PDF queue and dashboard verification (no paid AI)
+
+Run `node --experimental-test-module-mocks validation/pdfQueueHarness.mjs`
+from backend for real parser/worker/persistence route checks with synthetic
+fixtures and mocked external transports. With a fresh frontend production
+build, installed Puppeteer-compatible Chrome and pdftotext, append
+`--browser` for login, the saved dashboard, source review and owner-checked
+PDF download. See `../local_pdf/DASHBOARD_QUEUE_VERIFICATION.md` for scope
+and evidence. Unlike the older AI validation harness above, this path rejects
+all hosted AI calls and does not use private reports.

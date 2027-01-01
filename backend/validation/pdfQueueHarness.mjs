@@ -30,8 +30,16 @@ mock.module('@anthropic-ai/sdk', { defaultExport: class Anthropic {
 const { config } = await import('../src/config.js');
 config.jwtSecret = 'synthetic-pdf-queue-test-secret';
 const { pool } = await import('../src/db.js');
-const { signToken } = await import('../src/auth.js');
+const { signToken, signPrintToken, hashPassword } = await import('../src/auth.js');
 const { analyzeRouter } = await import('../src/routes/analyze.js');
+const { authRouter } = await import('../src/routes/auth.js');
+const { historyRouter } = await import('../src/routes/history.js');
+const { reportRouter } = await import('../src/routes/report.js');
+const { closeBrowser } = await import('../src/reportExport.js');
+const { requireTrustedOrigin } = await import('../src/sessionCookie.js');
+const browserEnabled = process.argv.includes('--browser');
+let browser;
+
 const db = new PGlite();
 const originalQuery = pool.query;
 const originalConnect = pool.connect;
@@ -44,15 +52,33 @@ try {
   const fixturePath = join(fixtureDir, 'fixture.pdf');
   execFileSync(process.env.LOCAL_PDF_PYTHON || 'python3', ['-c', 'from test_parser import fixture; import sys; fixture(sys.argv[1])', fixturePath], { cwd: fileURLToPath(new URL('../local_pdf/', import.meta.url)), timeout: 30000 });
   const pdf = await fs.readFile(fixturePath);
-  const owner = (await db.query("INSERT INTO users(email,password_hash) VALUES ('pdf-owner@example.test','unused') RETURNING *")).rows[0];
+  config.bcryptRounds = 4;
+  const password = 'Synthetic!Browser42';
+  const owner = (await db.query("INSERT INTO users(email,password_hash) VALUES ('pdf-owner@example.test',$1) RETURNING *", [await hashPassword(password)])).rows[0];
   const other = (await db.query("INSERT INTO users(email,password_hash) VALUES ('pdf-other@example.test','unused') RETURNING *")).rows[0];
   const account = (await db.query('INSERT INTO accounts(owner_id, monthly_uploads_included) VALUES ($1, 3) RETURNING id', [owner.id])).rows[0];
   await db.query("INSERT INTO account_members(account_id,user_id,role) VALUES ($1,$2,'owner')", [account.id, owner.id]);
   const app = express();
+  app.use('/api', requireTrustedOrigin);
+  app.use(express.json());
+  app.use('/api', authRouter);
+  app.use('/api', reportRouter);
   app.use('/api', analyzeRouter);
+  app.use('/api', historyRouter);
+  if (browserEnabled) {
+    // Account overview is unrelated to extraction. Do not start billing services.
+    app.get('/api/account', (req,res) => res.json({plan:'individual',subscription_status:null}));
+    const dist = fileURLToPath(new URL('../../frontend/dist/', import.meta.url));
+    const html = (await fs.readFile(join(dist,'index.html'),'utf8'))
+      .replace(/<link\b[^>]*https:\/\/fonts\.(googleapis|gstatic)\.com[^>]*>/g,'');
+    app.use(express.static(dist,{index:false}));
+    app.get(['/', '/report/:id/print'], (req,res) => res.type('html').send(html));
+  }
+
   app.use((err, req, res, next) => res.status(500).json({ error: err.message }));
   server = await new Promise(resolve => { const s = app.listen(0, '127.0.0.1', () => resolve(s)); });
-  const base = 'http://127.0.0.1:' + server.address().port + '/api/analyze';
+  config.frontendUrl = 'http://127.0.0.1:' + server.address().port;
+  const base = config.frontendUrl + '/api/analyze';
   const headers = user => ({ Authorization: 'Bearer ' + signToken(user) });
   async function upload(context, user = owner, bytes = pdf) {
     const body = new FormData();
@@ -93,6 +119,7 @@ try {
   assert.equal(result.salesComparison.comps.length, 3);
   assert.deepEqual(result._scoreDetail.riskProfile.thresholds.grossLivingArea,custom.grossLivingArea);
   assert.ok(result._scoreDetail.compScores.some(c=>c.flags.some(f=>f.fieldKey==='grossLivingArea' && f.severity==='red')));
+  assert.ok(result.flags.some(f=>f.fieldEvidence?.some(e=>e.role==='comparable' && e.compNumber===f.comp)));
   assert.equal(result.qualityScore, null);
   assert.equal(row.quality_score, null);
   assert.equal(result.recommendation, 'review');
@@ -108,6 +135,73 @@ try {
   }
   assert.equal(jobs.length, 1);
   assert.equal(providerCalls, 0);
+  if (browserEnabled) {
+    const { default: puppeteer } = await import('puppeteer');
+    browser = await puppeteer.launch({headless:'shell',args:['--no-sandbox']});
+    const page = await browser.newPage();
+    const browserErrors = [];
+    page.on('pageerror', err => browserErrors.push(err.message));
+    await page.setRequestInterception(true);
+    page.on('request', request => request.url().startsWith(config.frontendUrl) ? request.continue() : request.abort());
+    const contains = async text => {
+      try { await page.waitForFunction(text=>document.body.innerText.includes(text),{timeout:15000},text); }
+      catch (err) {
+        console.error('Missing expected synthetic screen text:', text, 'Browser errors:', browserErrors);
+        console.error((await page.evaluate(()=>document.body.innerText)).slice(0,1200));
+        throw err;
+      }
+    };
+    const click = async text => {
+      await page.waitForFunction(text=>[...document.querySelectorAll('button')].some(el=>el.textContent.trim()===text),{},text);
+      await page.evaluate(text=>[...document.querySelectorAll('button')].find(el=>el.textContent.trim()===text).click(),text);
+    };
+    await page.goto(config.frontendUrl+'/?signin=true');
+    await page.waitForSelector('input[type=email]');
+    await page.type('input[type=email]', owner.email);
+    await page.type('input[type=password]', password);
+    await click('Sign In');
+    await contains(owner.email);
+    await click('History');
+    await contains('synthetic.pdf');
+    await contains('Not Scored');
+    await contains('Review Required');
+    // Filter for review must retain unscored completed reports.
+    const select = await page.evaluate(()=>[...document.querySelectorAll('select')].findIndex(el=>[...el.options].some(o=>o.value==='review')));
+    assert.ok(select>=0);
+    await (await page.$$('select'))[select].select('review');
+    await contains('synthetic.pdf');
+    await click('View');
+    await contains('Source verification required');
+    await click('Compare Homes');
+    await contains('Comp #4');
+    const comparableHeaders = await page.$$eval('th', elements=>elements.map(el=>el.innerText).filter(t=>/^Comp #/.test(t)));
+    assert.ok(comparableHeaders.some(t=>t.startsWith('Comp #4')));
+    assert.equal(comparableHeaders.some(t=>t.startsWith('Comp #3')),false);
+    await click('Flags ('+result.flags.length+')');
+    await contains('Preliminary internal risk indicators');
+    await contains('Bounds:');
+    await click('Fair Housing');
+    await contains('Not assessed');
+    assert.doesNotMatch(await page.evaluate(()=>document.body.innerText), /No Concerns Found|appraisal looks clean/i);
+    // The real frontend button calls the real owner-checked export route.
+    const exported = page.waitForResponse(r=>r.url().endsWith('/api/history/'+id+'/export'),{timeout:60000});
+    await click('Download Report');
+    const exportResponse = await exported;
+    assert.equal(exportResponse.status(),200);
+    assert.match(exportResponse.headers()['content-type'],/application\/pdf/);
+    const output = join(fixtureDir,'download.pdf');
+    await fs.writeFile(output,Buffer.from(await exportResponse.buffer()));
+    const pdfText = execFileSync('pdftotext',['-layout',output,'-'],{encoding:'utf8'});
+    assert.match(pdfText,/Not Scored/);
+    assert.match(pdfText,/Not assessed/);
+    assert.match(pdfText,/Bounds:/);
+    assert.doesNotMatch(pdfText,/No Concerns Found|appraisal looks clean/i);
+    assert.equal((await fetch(config.frontendUrl+'/api/history/'+id+'/export',{method:'POST',headers:headers(other)})).status,403);
+    assert.equal((await fetch(config.frontendUrl+'/api/history/'+id+'/export',{method:'POST'})).status,401);
+    assert.equal((await fetch(config.frontendUrl+'/api/report/wrong-id/print-data?token='+encodeURIComponent(signPrintToken(id)))).status,403);
+    assert.deepEqual(browserErrors,[]);
+    console.log('PASS: real saved-history dashboard, review filter, source evidence, unassessed state, authenticated PDF export and denied access');
+  }
   const standardUpload = await upload(context);
   assert.equal(standardUpload.status,200);
   const standardId = (await standardUpload.json()).id;
@@ -131,6 +225,8 @@ try {
   assert.equal(providerCalls, 0);
   console.log('PDF queue validation passed');
 } finally {
+  if (browser) await browser.close();
+  await closeBrowser();
   if (server) await new Promise(resolve => server.close(resolve));
   pool.query = originalQuery;
   pool.connect = originalConnect;

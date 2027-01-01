@@ -543,7 +543,7 @@ function ResultView(props) {
           else if (t === "costApproach") label = "Cost Approach";
           else label = t.charAt(0).toUpperCase() + t.slice(1);
           var biasLevel = result.biasAnalysis ? result.biasAnalysis.riskLevel : null;
-          var showBiasDot = t === "bias" && biasLevel && biasLevel !== "none";
+          var showBiasDot = t === "bias" && ["low", "medium", "high"].includes(biasLevel);
           return (
             <button key={t} onClick={function () { setActiveTab(t); }} style={{ padding: "10px 16px", border: "none", borderBottom: activeTab === t ? "2px solid #0D9488" : "2px solid transparent", cursor: "pointer", fontWeight: 600, fontSize: 13, background: "transparent", color: activeTab === t ? "#0F1B2E" : "#64748b", marginBottom: "-1px", position: "relative" }}>
               {label}
@@ -978,6 +978,7 @@ export default function App() {
     result2._scoreDetail = result2._scoreDetail || computeScore(result2);
     return {
       id: row.id,
+      status: row.status,
       name: row.file_name,
       savedAt: row.created_at ? new Date(row.created_at).getTime() : Date.now(),
       shared: !!row.shared,
@@ -1447,9 +1448,14 @@ export default function App() {
     return parts.filter(Boolean).join(" ").toLowerCase().indexOf(nd) !== -1;
   }
 
+  function historyRecommendation(entry) {
+    if (entry.status === "done" && isLocalPdf(entry.result) && entry.result.qualityScore == null) return "review";
+    return entry.result ? recFromScore(entry.result.qualityScore) : null;
+  }
+
   var visHist = (historyFilter === "mine" ? historyEntries : sharedEntries)
     .filter(function (e) { return matchSearch(e, historySearch); })
-    .filter(function (e) { return historyRecFilter === "all" || (e.result && recFromScore(e.result.qualityScore) === historyRecFilter); })
+    .filter(function (e) { return historyRecFilter === "all" || (historyRecommendation(e) === historyRecFilter); })
     .filter(function (e) { return !favoritesOnly || e.favorite; });
 
   var hTP = Math.max(1, Math.ceil(visHist.length / historyPageSize));
@@ -2067,10 +2073,11 @@ export default function App() {
                         <tbody>
                           {hPI.map(function (e, i) {
                             var recBg = null, recFg = null, recLabel = null;
-                            var liveRec = e.result ? recFromScore(e.result.qualityScore) : null;
+                            var unscoredLocal = e.status === "done" && isLocalPdf(e.result) && e.result.qualityScore == null;
+                            var liveRec = historyRecommendation(e);
                             if (liveRec) {
                               var parts = recBadge(liveRec);
-                              recBg = parts[0]; recFg = parts[1]; recLabel = parts[2];
+                              recBg = parts[0]; recFg = parts[1]; recLabel = unscoredLocal ? "Review Required" : parts[2];
                             }
 
                             return (
@@ -2083,7 +2090,7 @@ export default function App() {
                                 <td style={{ padding: "11px 14px", fontWeight: 600, color: colors.ink, maxWidth: 160, overflow: "hidden", textOverflow: "ellipsis" }}>{e.name}</td>
                                 <td style={{ padding: "11px 14px", color: colors.inkMuted }}>{e.result && e.result.subject ? e.result.subject.address : "—"}</td>
                                 <td style={{ padding: "11px 14px", textAlign: "center", color: colors.inkFaint, fontSize: 12, fontFamily: fonts.mono }}>{e.savedAt ? new Date(e.savedAt).toLocaleDateString() : "—"}</td>
-                                <td style={{ padding: "11px 14px", textAlign: "center", fontWeight: 700, fontFamily: fonts.mono, fontVariantNumeric: "tabular-nums", color: scoreColor(e.result ? e.result.qualityScore : 0) }}>{e.result ? (e.result.qualityScore != null ? e.result.qualityScore : "—") : "—"}</td>
+                                <td style={{ padding: "11px 14px", textAlign: "center", fontWeight: 700, fontFamily: fonts.mono, fontVariantNumeric: "tabular-nums", color: scoreColor(e.result ? e.result.qualityScore : 0) }}>{e.result ? (e.result.qualityScore != null ? e.result.qualityScore : unscoredLocal ? "Not Scored" : "—") : "—"}</td>
                                 <td style={{ padding: "11px 14px", textAlign: "center" }}>
                                   {recLabel ? <span style={{ background: recBg, color: recFg, padding: "4px 11px", borderRadius: BR, fontWeight: 700, fontSize: 11, fontFamily: fonts.mono }}>{recLabel}</span> : null}
                                 </td>
