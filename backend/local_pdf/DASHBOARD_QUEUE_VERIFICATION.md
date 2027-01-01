@@ -46,3 +46,23 @@ The normal harness can still run without --browser.
 
 Independent ACI/TOTAL text-layer exports, broad holdout and full field-level
 accuracy, validated narrative extraction and production release remain open.
+
+## Follow-up: check coverage and history CSV
+
+The screen and PDF now show coverage for each actual comparable, including
+the seven supported preliminary checks and their checked/not-checked lists.
+Legacy quality and condition count once each; missing or ambiguous saved
+coverage is disclosed without inventing checks. No numerical risk score or
+compliance conclusion is inferred from these counts.
+
+The ownership-scoped history CSV explicitly separates scored, completed
+unscored, and unfinished analyses. Fair Housing "Not assessed" and "Not
+available" are separate from assessed risk levels. Scored flag totals are
+blank when no scored flag counts exist; preliminary flags are not counted
+as scored flags. The original column layout remains unchanged.
+
+Verified using the same isolated real queue/browser flow: coverage matches
+the saved result for each comparable; the downloaded PDF includes coverage;
+the authenticated history CSV contains Not assessed and Completed Without
+Score, with blank scored flag totals. 116 Python, 325 backend Node, and 8
+frontend tests passed (449 total), plus lint/build, zero hosted AI calls.

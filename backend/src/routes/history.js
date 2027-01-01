@@ -67,20 +67,27 @@ export function csvRow(values) {
 // not just completed analyses — a row without a finished result_json still
 // gets an export row (blank Risk Score/Recommendation/etc. cells) rather
 // than being silently dropped, since a user's own history includes those
-// too. Fair Housing/recommendation totals only bucket rows that actually
-// have a value, but the exported row count always matches the full dataset.
+// too. Summary totals explicitly distinguish unavailable scores and unassessed
+// Fair Housing results from assessed zero-risk results.
 historyRouter.get('/history/export-csv', asyncHandler(async (req, res) => {
   const userId = req.user.id;
   const search = req.query.search || null;
   const rows = await listUserHistory(userId, { search });
 
+  res.set('Content-Type', 'text/csv');
+  res.set('Content-Disposition', 'attachment; filename="appraisal-history-export.csv"');
+  res.send(buildHistoryCsv(rows));
+}));
+
+export function buildHistoryCsv(rows) {
   let csv = csvRow([
     'File Name', 'Subject Address', 'Appraised Value', 'Risk Score',
     'Recommendation', 'Red Flags', 'Yellow Flags', 'Fair Housing Risk Level', 'Date Analyzed',
   ]);
 
   const recommendationCounts = { approve: 0, review: 0, reject: 0 };
-  const biasRiskCounts = { none: 0, low: 0, medium: 0, high: 0 };
+  const biasRiskCounts = { none: 0, low: 0, medium: 0, high: 0, unknown: 0 };
+  let unavailableBias = 0, unscoredCompleted = 0, unfinished = 0, scoreFlagRows = 0;
   let totalRed = 0, totalYellow = 0;
   let scoreSum = 0, scoreCount = 0;
 
@@ -88,25 +95,29 @@ historyRouter.get('/history/export-csv', asyncHandler(async (req, res) => {
     const rj = row.result_json || {};
     const address = rj.subject && rj.subject.address;
     const appraisedValue = rj.salesComparison && rj.salesComparison.appraisedValue;
-    const red = rj._scoreDetail && rj._scoreDetail.red;
-    const yellow = rj._scoreDetail && rj._scoreDetail.yellow;
+    const scored = row.status === 'done' && typeof row.quality_score === 'number' && Number.isFinite(row.quality_score);
+    const red = scored && Number.isFinite(rj._scoreDetail?.red) ? rj._scoreDetail.red : null;
+    const yellow = scored && Number.isFinite(rj._scoreDetail?.yellow) ? rj._scoreDetail.yellow : null;
+    const riskLevel = row.status === 'done' && Object.hasOwn(biasRiskCounts, row.bias_risk_level) ? row.bias_risk_level : null;
     const dateAnalyzed = row.completed_at || row.created_at;
 
     csv += csvRow([
-      row.file_name, address, appraisedValue, row.quality_score,
-      row.recommendation, red, yellow, row.bias_risk_level,
+      row.file_name, address, appraisedValue, scored ? row.quality_score : null,
+      row.recommendation, red, yellow, riskLevel === 'unknown' ? 'Not assessed' : riskLevel,
       dateAnalyzed ? new Date(dateAnalyzed).toISOString() : '',
     ]);
 
-    if (row.recommendation && recommendationCounts.hasOwnProperty(row.recommendation)) {
+    if (row.recommendation && Object.hasOwn(recommendationCounts, row.recommendation)) {
       recommendationCounts[row.recommendation]++;
     }
-    if (row.bias_risk_level && biasRiskCounts.hasOwnProperty(row.bias_risk_level)) {
-      biasRiskCounts[row.bias_risk_level]++;
+    if (riskLevel !== null) biasRiskCounts[riskLevel]++;
+    else unavailableBias++;
+    if (red !== null && yellow !== null) {
+      totalRed += red; totalYellow += yellow; scoreFlagRows++;
     }
-    if (typeof red === 'number') totalRed += red;
-    if (typeof yellow === 'number') totalYellow += yellow;
-    if (typeof row.quality_score === 'number') { scoreSum += row.quality_score; scoreCount++; }
+    if (scored) { scoreSum += row.quality_score; scoreCount++; }
+    else if (row.status === 'done') unscoredCompleted++;
+    else unfinished++;
   }
 
   const avgScore = scoreCount > 0 ? (scoreSum / scoreCount).toFixed(1) : '';
@@ -119,15 +130,17 @@ historyRouter.get('/history/export-csv', asyncHandler(async (req, res) => {
   csv += csvRow(['TOTALS']);
   csv += csvRow(['Total Analyses', rows.length]);
   csv += csvRow(['Count by Recommendation', `Approved: ${recommendationCounts.approve}, Review: ${recommendationCounts.review}, Reject: ${recommendationCounts.reject}`]);
-  csv += csvRow(['Total Red Flags', totalRed]);
-  csv += csvRow(['Total Yellow Flags', totalYellow]);
-  csv += csvRow(['Count by Fair Housing Risk Level', `None: ${biasRiskCounts.none}, Low: ${biasRiskCounts.low}, Medium: ${biasRiskCounts.medium}, High: ${biasRiskCounts.high}`]);
+  csv += csvRow(['Scored Analyses', scoreCount]);
+  csv += csvRow(['Completed Without Score', unscoredCompleted]);
+  csv += csvRow(['Not Completed', unfinished]);
+  csv += csvRow(['Analyses With Scored Flag Counts', scoreFlagRows]);
+  csv += csvRow(['Total Red Flags', scoreFlagRows ? totalRed : null]);
+  csv += csvRow(['Total Yellow Flags', scoreFlagRows ? totalYellow : null]);
+  csv += csvRow(['Count by Fair Housing Risk Level', `None: ${biasRiskCounts.none}, Low: ${biasRiskCounts.low}, Medium: ${biasRiskCounts.medium}, High: ${biasRiskCounts.high}, Not assessed: ${biasRiskCounts.unknown}, Not available: ${unavailableBias}`]);
   csv += csvRow(['Average Risk Score', avgScore]);
 
-  res.set('Content-Type', 'text/csv');
-  res.set('Content-Disposition', 'attachment; filename="appraisal-history-export.csv"');
-  res.send(csv);
-}));
+  return csv;
+}
 
 // GET /api/history/bias-review?level=high  -> compliance view, scoped to the requesting user's own analyses.
 // (Extend with an admin/org-wide check before allowing level queries across other users' data.)

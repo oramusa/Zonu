@@ -140,3 +140,26 @@ test('local risk review shows exact comparable provenance and never declares an 
     assert.doesNotMatch(bias,/No Concerns Found|No concerning language found/);
   } finally { await server.close(); }
 });
+
+test('local comparable coverage counts legacy ratings once and does not infer absent check data', async () => {
+  const server = await createServer({server:{middlewareMode:true,hmr:false},appType:'custom',optimizeDeps:{noDiscovery:true,include:[]}});
+  try {
+    const { LocalPdfRiskFindings } = await server.ssrLoadModule('/src/LocalPdfRiskReview.jsx');
+    const result = {flags:[],salesComparison:{comps:[{compNumber:1},{compNumber:4},{compNumber:5}]},_scoreDetail:{compScores:[
+      {compNumber:4,evaluatedFields:['grossLivingArea','interiorQuality','exteriorQuality','interiorCondition'],unevaluatedFields:['exteriorCondition','site','actualAge','netAdjustmentPct','grossAdjustmentPct']},
+      {compNumber:1,evaluatedFields:[],unevaluatedFields:['grossLivingArea']},
+    ]}};
+    const render = r => renderToStaticMarkup(React.createElement(LocalPdfRiskFindings,{result:r}));
+    const markup = render(result);
+    assert.match(markup,/Comp #1: 0 of 7 preliminary checks evaluated/);
+    assert.match(markup,/Comp #4: 2 of 7 preliminary checks evaluated/);
+    assert.match(markup,/Checked: Gross living area, Quality of construction/);
+    assert.match(markup,/Not checked: Actual age, Site, Condition, Net adjustment %, Gross adjustment %/);
+    assert.match(markup,/Comp #5: Coverage unavailable/);
+    assert.doesNotMatch(markup,/Comp #2:/);
+    assert.match(markup,/Checked does not mean compliant/);
+    assert.match(render({flags:[]}),/Comparable check coverage unavailable/);
+    result._scoreDetail.compScores.push({...result._scoreDetail.compScores[0]});
+    assert.match(render(result),/Comp #4: Coverage unavailable/);
+  } finally { await server.close(); }
+});

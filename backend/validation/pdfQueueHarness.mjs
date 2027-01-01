@@ -180,6 +180,16 @@ try {
     await click('Flags ('+result.flags.length+')');
     await contains('Preliminary internal risk indicators');
     await contains('Bounds:');
+    await contains('Comparable check coverage');
+    for (const comp of result._scoreDetail.compScores) {
+      await contains('Comp #'+comp.compNumber+': '+comp.total+' of 7 preliminary checks evaluated');
+    }
+    const csvResponse = await fetch(config.frontendUrl+'/api/history/export-csv',{headers:headers(owner)});
+    assert.equal(csvResponse.status,200);
+    const csvText = await csvResponse.text();
+    assert.match(csvText,/synthetic\.pdf,[^\r\n]*Not assessed/);
+    assert.match(csvText,/Completed Without Score,1/);
+    assert.match(csvText,/Total Red Flags,\r\nTotal Yellow Flags,\r\n/);
     await click('Fair Housing');
     await contains('Not assessed');
     assert.doesNotMatch(await page.evaluate(()=>document.body.innerText), /No Concerns Found|appraisal looks clean/i);
@@ -195,6 +205,7 @@ try {
     assert.match(pdfText,/Not Scored/);
     assert.match(pdfText,/Not assessed/);
     assert.match(pdfText,/Bounds:/);
+    assert.match(pdfText,/Comparable check coverage/);
     assert.doesNotMatch(pdfText,/No Concerns Found|appraisal looks clean/i);
     assert.equal((await fetch(config.frontendUrl+'/api/history/'+id+'/export',{method:'POST',headers:headers(other)})).status,403);
     assert.equal((await fetch(config.frontendUrl+'/api/history/'+id+'/export',{method:'POST'})).status,401);
