@@ -8,6 +8,52 @@ const certificationLabels = {
   comparablesInspectionDate: "Comparable sales inspection date",
 };
 
+const subjectContractLabels = {
+  occupancy: ["Occupancy", 3],
+  propertyRights: ["Property rights appraised", 3],
+  assignmentType: ["Assignment type", 3],
+  offeredForSale: ["Offered for sale in prior 12 months", 2],
+  contractAnalyzed: ["Contract analysis", 2],
+  sellerOwnerOfRecord: ["Seller is owner of public record", 2],
+  financialAssistance: ["Financial assistance", 2],
+  pud: ["PUD checkbox", 0],
+  hoaFrequency: ["HOA payment frequency", 2],
+};
+
+function validBounds(bounds) {
+  return Array.isArray(bounds) && bounds.length === 4 && bounds.every(Number.isFinite) &&
+    bounds[0] >= 0 && bounds[1] >= 0 && bounds[2] > bounds[0] && bounds[3] > bounds[1];
+}
+
+function SubjectContractEvidence({ evidence, printMode }) {
+  const pages = (Array.isArray(evidence?.firstPageEvidence) ? evidence.firstPageEvidence : [])
+    .filter(fields => fields && Object.keys(subjectContractLabels).some(key => Object.hasOwn(fields, key)));
+  if (!pages.length) return null;
+  return <details open={printMode || undefined} style={{marginTop:12}}>
+    <summary style={{cursor:"pointer",fontWeight:600}}>Subject and contract source review</summary>
+    <p>Printed selections only. No selection does not mean No, and does not establish compliance.</p>
+    {pages.length > 1 && <p>Multiple first-page source records: verify each independently.</p>}
+    {pages.map((fields,i)=><dl key={i}>
+      {Object.entries(subjectContractLabels).map(([key,[label,count]])=>{
+        const cell = fields[key];
+        const page = Number.isInteger(cell?.page) && cell.page > 0 ? cell.page : null;
+        const verified = cell?.status === "extracted" && cell.value != null && page != null && validBounds(cell.bbox);
+        const blank = cell?.status === "missing" && count > 0 && page != null &&
+          Array.isArray(cell.options) && cell.options.length === count &&
+          cell.options.every(option=>option.status==="extracted" && option.selected===false && validBounds(option.bbox));
+        const value = verified ? (key==="pud" && typeof cell.value==="boolean" ?
+          (cell.value ? "Checked" : "Unchecked") : String(cell.value)) :
+          blank ? "No selection marked" : cell?.status==="ambiguous" ? "Ambiguous — verify source" : "Not verified";
+        return <div key={key} style={{breakInside:"avoid"}}>
+          <dt>{label}</dt><dd>{value}{page != null ? " · Page "+page : ""}
+            {verified && <div style={{fontSize:12,color:"#64748b"}}>Bounds: {cell.bbox.map(n=>n.toFixed(2)).join(", ")}</div>}
+          </dd>
+        </div>;
+      })}
+    </dl>)}
+  </details>;
+}
+
 function ExtractionWarning({issue}) {
   const location = issue.comparable != null ? "Comp #" + issue.comparable : issue.field === "subject" ? "Subject" : null;
   const page = issue.page != null ? " (page " + issue.page + ")" : "";
@@ -94,6 +140,7 @@ export default function LocalPdfReviewPanel({ result, printMode = false }) {
           </table> : <p>No verified adjustment cells available.</p>}
         </div>
       </details>
+      <SubjectContractEvidence evidence={evidence} printMode={printMode} />
       <details open={printMode || undefined} style={{ marginTop: 12 }}>
         <summary style={{cursor:"pointer",fontWeight:600}}>Certification source review</summary>
         <p>Preliminary extraction. Signature authenticity and license validity have not been verified. Inspection choices are recorded from the source, not independently verified.</p>

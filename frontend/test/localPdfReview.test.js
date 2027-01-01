@@ -215,3 +215,27 @@ test('Compare Homes shows source arithmetic only in the identified comparable an
     assert.doesNotMatch(render(true),/data-comp-number="2"/);
   } finally { await server.close(); }
 });
+
+test('subject and contract checkbox source review preserves blank, false and ambiguous states', async () => {
+  const server = await createServer({server:{middlewareMode:true,hmr:false},appType:'custom',optimizeDeps:{noDiscovery:true,include:[]}});
+  try {
+    const {default:Panel}=await server.ssrLoadModule('/src/LocalPdfReviewPanel.jsx');
+    const selected=(value)=>({value,status:'extracted',page:3,bbox:[100,110,110,120]});
+    const options=[{selected:false,status:'extracted',bbox:[200,210,210,220]},{selected:false,status:'extracted',bbox:[240,210,250,220]}];
+    const result={extractionAudit:{method:'local-pdfplumber',providerCalls:0,evidence:{firstPageEvidence:[{
+      assignmentType:selected('Purchase Transaction'),
+      offeredForSale:selected('No'),
+      pud:selected(false),
+      financialAssistance:{value:null,status:'missing',page:3,options},
+      contractAnalyzed:{value:null,status:'ambiguous',page:3},
+      sellerOwnerOfRecord:{value:'Yes',status:'extracted',page:3,bbox:null}
+    }]}}};
+    for(const printMode of [false,true]){
+      const html=renderToStaticMarkup(React.createElement(Panel,{result,printMode}));
+      for(const expected of ['Subject and contract source review','Purchase Transaction · Page 3','No · Page 3','Unchecked · Page 3','No selection marked · Page 3','Ambiguous — verify source · Page 3','Not verified · Page 3','Bounds: 100.00, 110.00, 110.00, 120.00','No selection does not mean No']) assert.ok(html.includes(expected),expected);
+      assert.doesNotMatch(html, /Yes · Page 3/);
+    }
+    result.extractionAudit.evidence.firstPageEvidence=[{}];
+    assert.doesNotMatch(renderToStaticMarkup(React.createElement(Panel,{result})),/Subject and contract source review/);
+  } finally { await server.close(); }
+});

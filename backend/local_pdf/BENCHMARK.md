@@ -368,3 +368,42 @@ Full local regression: 142 Python, 328 backend Node, 10 frontend tests
 passed (480 total); frontend lint/build passed. No original PDF,
 manifest or property data was committed. This is further development
 coverage, not independent vendor acceptance or a production release.
+
+### Subject and contract printed selections — 2027-01-01
+
+Added conservative subject and contract choice extraction. The
+occupancy, property rights, assignment type, prior offering, contract
+analysis, seller of record, financial assistance, PUD and HOA frequency
+controls are read only from uniquely located printed labels and
+verified checkbox borders. A missing selection is not a negative
+answer or an assumption about applicability. A true/false independent
+PUD checkbox retains its original box evidence even when unchecked.
+
+Benchmarked 13 manually annotated extracted values and bounding
+boxes before and after the change on the two existing hash-pinned
+development PDFs. ACI: 0/8 to 8/8; REALVALS TOTAL: 0/5 to 5/5.
+All 13 values, physical source pages and bounds matched. Both
+reports had an unmarked HOA frequency and the REALVALS refinance
+report had unmarked contract-analysis, seller-of-record and
+financial-assistance groups; checked separately as missing.
+The ACI printed assignment is Purchase Transaction, whereas the
+REALVALS printed assignment is Refinance Transaction. The parser
+does not infer a transaction from narrative or from a blank contract.
+
+Four generated tests cover native graphical and rounded textual
+marks, multiple/unknown selections, blank groups and no inference.
+The screen and print review now expose subject/contract evidence
+in a collapsible section with physical pages and bounds; false,
+blank, ambiguous and unverified remain distinct. One frontend
+regression covers both render modes and older reports. Local regression:
+146 Python, 328 backend Node, 11 frontend tests passed (485 total);
+frontend lint and build passed. Both full PDF benchmarks used zero
+hosted AI calls. This does not establish independent vendor accuracy,
+agency compliance, browser/PDF-export verification or production
+readiness. No source documents or source property data were committed.
+
+A real ACI development-PDF Node-to-Python extraction and render-to-
+static-markup smoke test also passed for both screen and print panel
+modes (39.6 seconds including rendering, three comparables, null
+risk score, zero hosted AI calls). This was not a browser or exported
+PDF visual check.

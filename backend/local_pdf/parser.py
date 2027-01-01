@@ -752,6 +752,99 @@ def first_page_subject_fields(page, page_no):
 
 
 
+def first_page_subject_contract_checkboxes(page, page_no):
+    """Read printed choices, not inferred assignment/contract facts.
+
+    Require distinct, verified boxes beside every label within its
+    anchored first-page row. Unknown or multiple marks abstain; an
+    unmarked group does not imply No or not applicable.
+    """
+    starts = page.search("Property Address", regex=False) or []
+    if len(starts) != 1:
+        return {}
+    top = starts[0]["top"]
+    rects = checkbox_rectangles(page, include_rounded=True)
+    result = {}
+
+    def row(label, offset):
+        matches = [m for m in page.search(label, regex=False) or []
+                   if abs(m["top"] - top - offset) <= 5]
+        return matches[0] if len(matches) == 1 else None
+
+    def control(anchor, pattern, left, right):
+        labels = [m for m in page.search(pattern, regex=True) or []
+                  if abs(m["top"] - anchor["top"]) <= 2
+                  and left <= m["x0"] <= right]
+        if len(labels) != 1:
+            return None
+        label = labels[0]
+        candidates = [r for r in rects
+                      if abs(r["top"] - label["top"]) <= (3 if rounded_checkbox_border(r) else 2)
+                      and 0 <= label["x0"] - r["x1"] <= 7]
+        if len(candidates) != 1:
+            return None
+        r = candidates[0]
+        selected, mark, status = detect_checkbox_mark(page, r)
+        return dict(bbox=[r[k] for k in ("x0","top","x1","bottom")],
+                    selected=selected, mark=mark, status=status)
+
+    def group(key, anchor, options, left, right):
+        if anchor is None:
+            return
+        boxes = []
+        used = set()
+        for value, pattern in options:
+            item = control(anchor, pattern, left, right)
+            if item is None or tuple(item["bbox"]) in used:
+                break
+            used.add(tuple(item["bbox"]))
+            boxes.append(dict(option=value, **item))
+        selected = [b for b in boxes if b["selected"] is True]
+        complete = len(boxes) == len(options) and all(b["status"] == "extracted" for b in boxes)
+        valid = complete and len(selected) == 1
+        result[key] = dict(value=selected[0]["option"] if valid else None,
+                           raw=selected[0]["mark"] if valid else "",
+                           status="extracted" if valid else
+                                  ("missing" if complete and not selected else "ambiguous"),
+                           page=page_no, bbox=selected[0]["bbox"] if valid else None,
+                           options=boxes)
+
+    def literal(*labels):
+        return tuple((label, r"\b" + re.escape(label) + r"(?!\w)") for label in labels)
+
+    def after(key, label, offset, options):
+        anchor = row(label, offset)
+        if anchor is not None:
+            group(key, anchor, options, anchor["x1"], page.width)
+
+    occupant = row("Occupant", 57)
+    assessments = row("Special Assessments", 57)
+    if occupant is not None and assessments is not None:
+        group("occupancy", occupant, literal("Owner", "Tenant", "Vacant"),
+              occupant["x1"], assessments["x0"])
+        pud = control(occupant, r"\bPUD\b", assessments["x1"], page.width)
+        if pud:
+            result["pud"] = dict(value=pud["selected"], raw=pud["mark"],
+                                 status=pud["status"], page=page_no, bbox=pud["bbox"])
+        group("hoaFrequency", occupant, literal("per year", "per month"),
+              assessments["x1"], page.width)
+    after("propertyRights", "Property Rights Appraised", 69,
+          (*literal("Fee Simple", "Leasehold"), ("Other", r"\bOther\s*\(describe\)")))
+    after("assignmentType", "Assignment Type", 80,
+          (*literal("Purchase Transaction", "Refinance Transaction"),
+           ("Other", r"\bOther\s*\(describe\)")))
+    after("offeredForSale", "Is the subject property currently offered", 103,
+          literal("Yes", "No"))
+    analyzed = row("did not analyze", 138)
+    if analyzed is not None:
+        group("contractAnalyzed", analyzed,
+              (("Did", r"\bdid\b(?!\s+not)"), ("Did Not", r"\bdid\s+not\b")),
+              0, analyzed["x0"] + 1)
+    after("sellerOwnerOfRecord", "Is the property seller", 172, literal("Yes", "No"))
+    after("financialAssistance", "Is there any financial assistance", 184, literal("Yes", "No"))
+    return result
+
+
 def first_page_above_grade(page, page_no):
     labels = ("Finished area above grade contains:", "Rooms", "Bedrooms", "Bath(s)",
               "Square Feet of Gross Living Area Above Grade")
@@ -2040,6 +2133,7 @@ def parse(path):
                 first = first_page_fields(page, n) if ws else None
                 if first is not None:
                     first.update(first_page_subject_fields(page, n))
+                    first.update(first_page_subject_contract_checkboxes(page, n))
                     first.update(first_page_above_grade(page, n))
                     first.update(first_page_neighborhood(page, n))
                     first.update(first_page_neighborhood_numbers(page, n))
