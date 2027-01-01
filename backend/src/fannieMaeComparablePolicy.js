@@ -2,6 +2,7 @@
 // Source version is deliberately pinned; this is not a global compliance score.
 const ADJUSTMENTS = 'https://selling-guide.fanniemae.com/sel/b4-1.3-09/adjustments-comparable-sales';
 const COMPARABLES = 'https://selling-guide.fanniemae.com/sel/b4-1.3-08/comparable-sales';
+const UAD_STATUS = 'https://singlefamily.fanniemae.com/media/21731/display#page=38';
 const EFFECTIVE_REFERENCE = '2025-06-04';
 
 function physical(cell) {
@@ -26,6 +27,39 @@ function cell(field,e,compNumber) {
 function rule(code,label,section,source,status,message,extra={}) {
   return {code,label,section,source,status,message,...extra};
 }
+
+// UAD 2.6 Appendix D, v1.5. Only complete reported status syntax, not
+// inferred closing from sale price, contract date, or adjustment arithmetic.
+function saleStatus(e, page) {
+  if (!physical(e) || e.page!==page || typeof e.value!=='string' ||
+      typeof e.raw!=='string' || e.raw.trim()!==e.value.trim()) return 'unknown';
+  const value=e.value.trim();
+  const month='(?:0[1-9]|1[0-2])/\\d{2}';
+  if (new RegExp('^s'+month+';\\s*(?:c'+month+'|Unk)$').test(value)) return 'closed';
+  if (value==='Active' || new RegExp('^[cew]'+month+'$').test(value)) return 'nonclosed';
+  return 'unknown';
+}
+function closedCount(numbered) {
+  let reportedClosed=0, reportedNonclosed=0, unverified=0;
+  const evidence=[];
+  for (const comp of numbered) {
+    const date=comp.descriptions?.saleDate;
+    const status=saleStatus(date,comp.numberEvidence.page);
+    if (status==='unknown') { unverified++; continue; }
+    if (status==='closed') reportedClosed++; else reportedNonclosed++;
+    evidence.push({...cell('Reported Date of Sale/Time',date,comp.number),format:'text'});
+  }
+  const status=reportedClosed>=3?'observed_minimum':
+    reportedClosed+unverified<3?'review_required':'not_assessed';
+  const message=status==='observed_minimum'?
+    'At least three entries report settled-sale status. Distinct transaction identity, eligibility, transaction chronology and exceptions still require review. This is not a compliance determination.':
+    status==='review_required'?
+    'Fewer than three reported closed entries are supported by the extracted status fields. Review source completeness, eligibility and applicable project exceptions before reaching a conclusion.':
+    'Unverified transaction statuses could change the reported closed count. Do not infer settlement from price or an incomplete date.';
+  return rule('FN-CLOSED-COMPS','Minimum closed comparable sales','B4-1.3-08',COMPARABLES,status,message,
+    {reportedClosed,reportedNonclosed,unverified,evidence,formatSource:UAD_STATUS});
+}
+
 export function evaluateFannieMaeComparablePolicy(parsed,context) {
   if (context.programProfile==='fha' || (context.gse && context.gse!=='fannieMae')) return null;
   const raw=parsed.extractionAudit?.evidence;
@@ -33,7 +67,7 @@ export function evaluateFannieMaeComparablePolicy(parsed,context) {
   if (!local) return null;
   const applicable=context.gse==='fannieMae' && context.reportFormat==='2.6' &&
     typeof context.currentSubmissionDate==='string' && context.currentSubmissionDate>=EFFECTIVE_REFERENCE;
-  const base={version:'fannie-mae-legacy-comparables-2025-06-04-v1',sourceDate:EFFECTIVE_REFERENCE,
+  const base={version:'fannie-mae-legacy-comparables-2025-06-04-v2',sourceDate:EFFECTIVE_REFERENCE,
     applicability:applicable?'selected':'unconfirmed',scoringImpact:'none',advisoryOnly:true,humanReviewRequired:true};
   const unassessed=(reason)=>rule('FN-SCA-RANGE','Indicated sales comparison value range','B4-1.3-09',ADJUSTMENTS,'not_assessed',reason);
   const rules=[
@@ -42,7 +76,7 @@ export function evaluateFannieMaeComparablePolicy(parsed,context) {
     rule('FN-CLOSED-COMPS','Minimum closed comparable sales','B4-1.3-08',COMPARABLES,'not_assessed',
       'Generally at least three closed comparables are required, subject to applicable exceptions. Closed-sale status and exceptions have not been verified. Listings do not count toward the minimum.'),
     rule('FN-COMP-AGE','Age of comparable sales','B4-1.3-08',COMPARABLES,'not_assessed',
-      'Recent closed sales are preferred; older sales may be appropriate with explanation. Verified transaction dates and supporting commentary are required.'),
+      'Prefer sales closed within 12 months of the appraisal effective date; older sales can be appropriate with explanation. Effective date, chronology and supporting commentary have not been verified.'),
   ];
   if (!applicable) {
     rules.push(unassessed('Confirm Fannie Mae, legacy UAD 2.6, and the applicable submission date before applying this policy reference.'));
@@ -65,6 +99,7 @@ export function evaluateFannieMaeComparablePolicy(parsed,context) {
     rules.push(unassessed('Comparable numbering or source identity is incomplete or ambiguous.'));
     return {...base,rules};
   }
+  rules[1]=closedCount(numbered);
   const indicated=raw.indicatedSalesComparisonValue;
   const amount=cents(indicated?.value);
   if (indicated?.status!=='extracted' || amount===null || amount<=0n ||

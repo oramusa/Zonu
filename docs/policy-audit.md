@@ -184,6 +184,4 @@ known coordinate-grid coverage notice. The final reconciled appraisal
 value is never substituted. An observed in-range result is not a
 compliance determination; closed-sale eligibility and narrative market
 support remain unverified. A verified out-of-range observation is a
-review request, not loan rejection. The closed-sale minimum and older-sale
-support rules are explicitly not assessed until their transaction-status,
-date, exception and narrative evidence can be validated.
+review request, not loan rejection. The reported closed-sale count now uses [UAD 2.6 Appendix D, version 1.5, pp. 38–39](https://singlefamily.fanniemae.com/media/21731/display#page=38). Only complete settled-status syntax with independently bounded same-page source fields counts; active, contract, expired and withdrawn entries are not closed. Unrecognized or incomplete status is unverified, not a listing. The result counts reported entries, not verified distinct eligible transactions; construction-to-permanent exclusions, project rules, transaction chronology and narrative support still require human review. A below-minimum observation is not a violation or rejection. The 12-month preference remains not assessed until effective-date evidence and supporting narrative are reliable.

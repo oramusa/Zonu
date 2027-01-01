@@ -14,7 +14,7 @@ from cli import benchmark, measured
 from parser import parse, evidence
 
 
-def fixture(path, *, conflict=False, bad_total=False, scan=False, continuation=True, duplicate=False, legacy_value=False, positive=False, bad_net=False, first_gla=None, sale_price="$300,000", comp_gla="1,700 sq. ft.", adjusted_price=None, above_grade_label="Finished area above grade contains:", contiguous=False, indicated_value=None):
+def fixture(path, *, conflict=False, bad_total=False, scan=False, continuation=True, duplicate=False, legacy_value=False, positive=False, bad_net=False, first_gla=None, sale_price="$300,000", comp_gla="1,700 sq. ft.", adjusted_price=None, above_grade_label="Finished area above grade contains:", contiguous=False, indicated_value=None, sale_statuses=None):
     c = Canvas(str(path), pagesize=(612, 792), invariant=1)
     if first_gla is not None:
         c.setFont("Helvetica", 8)
@@ -49,6 +49,8 @@ def fixture(path, *, conflict=False, bad_total=False, scan=False, continuation=T
                 ("Net Adjustment (Total)", "", [("", "$+5,000" if positive else "-$5,000")] * len(numbers), True),
                 ("Adjusted Sale Price of Comparables", "", [adjusted_price if adjusted_price is not None else "$294,000" if bad_total else "$305,000" if positive else "$295,000"] * len(numbers), False),
             ]
+            if sale_statuses is not None:
+                rows.insert(3, ("Date of Sale/Time", "", [(sale_statuses.get(n, ""), "0") for n in numbers], True))
             for j, (label, sub, values, split) in enumerate(rows):
                 top = 700 - j*25
                 c.line(x[0], top, x[-1], top)
@@ -84,6 +86,15 @@ class ParserTests(unittest.TestCase):
         self.addCleanup(self.dir.cleanup)
         self.pdf = Path(self.dir.name) / "synthetic.pdf"
 
+
+    def test_table_sale_status_description_source(self):
+        fixture(self.pdf, first_gla="1,850", contiguous=True,
+                sale_statuses={1:"s10/26;c09/26", 2:"s11/26;Unk", 3:"Active"})
+        result = parse(self.pdf)
+        dates = [comp["descriptions"]["saleDate"] for comp in result["comparables"]]
+        self.assertEqual([e["value"] for e in dates], ["s10/26;c09/26", "s11/26;Unk", "Active"])
+        self.assertEqual([e["page"] for e in dates], [2,2,3])
+        self.assertTrue(all(e["status"] == "extracted" and e["bbox"] for e in dates))
 
     def test_aci_joined_above_grade_label(self):
         fixture(self.pdf, first_gla="1,850", above_grade_label="Finished area abovegrade contains:")

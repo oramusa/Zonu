@@ -541,3 +541,23 @@ exact pages, review status and unscored result. The first browser attempt
 lacked the local Chrome binary; after installing the pinned browser the
 full harness passed. No hosted AI, production deployment or independent
 vendor acceptance is implied.
+
+### Reported settled-sale count — 2027-01-01
+
+The same Fannie Mae advisory review now distinguishes complete UAD 2.6
+settled-sale entries from active, contract, withdrawn and expired listings.
+Unverified status is kept separate; source page and physical cell bounds
+are retained. The reported count does not certify distinct eligible
+transactions, applicable exceptions, effective-date chronology or narrative
+support. The age check remains explicitly not assessed.
+
+The synthetic three-entry fixture printed two settled statuses (one
+unknown contract date) and one active listing. The stored review, actual
+signed-in dashboard and exported PDF correctly showed two reported closed,
+one non-closed and zero unverified, with a review request and source
+pages. Missing, malformed and wrong-page status evidence, unsupported
+context and ambiguous numbering were regression-tested. 156 Python,
+341 backend and 14 frontend tests passed (511 total), as did frontend
+lint/build and the full isolated browser/PDF queue harness. The real
+vendor holdout requirement remains open. No hosted AI or production
+deployment occurred.

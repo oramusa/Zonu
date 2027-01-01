@@ -24,7 +24,7 @@ export function PolicyContextForm({ value, onChange }) {
   </details>;
 }
 
-const comparableStatuses = {review_required:'Review required',observed_in_range:'Observed within range',not_assessed:'Not assessed',information:'Policy reference'};
+const comparableStatuses = {review_required:'Review required',observed_in_range:'Observed within range',observed_minimum:'Reported minimum observed',not_assessed:'Not assessed',information:'Policy reference'};
 function reportedMoney(value) {
   const match=/^(\d+)(?:\.(\d{1,2}))?$/.exec(String(value));
   return match ? '$'+match[1].replace(/\B(?=(\d{3})+(?!\d))/g,',')+'.'+(match[2]||'').padEnd(2,'0') : 'Unavailable';
@@ -42,9 +42,11 @@ export function FannieMaeComparableReviewPanel({review,print=false}) {
         <div>Indicated Sales Comparison Approach value: <strong>{reportedMoney(rule.indicatedValue)}</strong></div>
         <div>Verified reported adjusted range: <strong>{reportedMoney(rule.minimum)} to {reportedMoney(rule.maximum)}</strong></div>
       </div>}
+      {rule.reportedClosed!=null && <div style={{fontSize:13}}>Reported closed: <strong>{rule.reportedClosed}</strong> · Non-closed: {rule.reportedNonclosed} · Unverified: {rule.unverified}</div>}
       <a href={rule.source} style={{fontSize:12}}>{rule.section} — Fannie Mae Selling Guide</a>
+      {rule.formatSource && <> · <a href={rule.formatSource} style={{fontSize:12}}>UAD Date of Sale/Time format</a></>}
       {!!rule.evidence?.length && <details open={print||undefined}><summary style={{fontSize:12,cursor:'pointer'}}>Supporting source fields</summary>
-        <ul style={{fontSize:12}}>{rule.evidence.map((e,i)=><li key={i}>{e.compNumber!=null?'Comp #'+e.compNumber+' · ':''}{e.field}: {reportedMoney(e.value)} · Page {e.page}{Array.isArray(e.bbox)?' · Bounds: '+e.bbox.map(n=>Number(n).toFixed(2)).join(', '):''}</li>)}</ul>
+        <ul style={{fontSize:12}}>{rule.evidence.map((e,i)=><li key={i}>{e.compNumber!=null?'Comp #'+e.compNumber+' · ':''}{e.field}: {e.format==='text'?String(e.value):reportedMoney(e.value)} · Page {e.page}{Array.isArray(e.bbox)?' · Bounds: '+e.bbox.map(n=>Number(n).toFixed(2)).join(', '):''}</li>)}</ul>
       </details>}
     </div>)}
   </section>;

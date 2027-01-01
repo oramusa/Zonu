@@ -96,6 +96,7 @@ def grid(table, page_words, page_no):
             continue
         tagged = {}
         adjustment_header = None
+        sale_date_rows = []
         for cells in rows[index + 1:]:
             if not cells:
                 continue
@@ -107,6 +108,8 @@ def grid(table, page_words, page_no):
                 tagged[key] = cells
             if label == "value adjustments":
                 adjustment_header = cells
+            if label == "date of sale/time":
+                sale_date_rows.append(cells)
         if REQUIRED <= tagged.keys() and adjustment_header:
             break
     else:
@@ -161,9 +164,21 @@ def grid(table, page_words, page_no):
             net.update(status="ambiguous", value=None)
         if not a:
             vals["netAdjustment"] = dict(raw="", value=None, status="ambiguous", page=page_no, bbox=None)
+        descriptions = {}
+        # A single dated row must be below the split header, before totals,
+        # with the adjustment boundary independently confirmed.
+        if a and len(sale_date_rows) == 1:
+            cells = sale_date_rows[0]
+            slots = column(cells, span)
+            if (adjustment_header[0][3] <= cells[0][1] < tagged["netAdjustment"][0][1]
+                    and len(slots) == 2 and abs(slots[1][0] - a[0]) <= 2):
+                box = slots[0]
+                status_text = clean(read(page_words, box))
+                descriptions["saleDate"] = dict(raw=status_text, value=status_text or None,
+                    status="extracted" if status_text else "missing", page=page_no, bbox=list(box))
         comps.append(dict(number=int(m[1]), numberEvidence=dict(raw=raw, value=int(m[1]),
                           status="extracted", page=page_no, bbox=list(span)), fields=vals,
-                          adjustments=adjustments))
+                          descriptions=descriptions, adjustments=adjustments))
     return dict(subject=extract(tagged["grossLivingArea"], subject, page_words, area=True), comps=comps)
 
 

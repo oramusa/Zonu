@@ -393,7 +393,7 @@ try {
   // A contiguous, identified Form 1004 PDF tests the official range rule
   // separately from the internal flags. The final opinion is not substituted.
   const fanniePath=join(fixtureDir,'fannie-range.pdf');
-  execFileSync(process.env.LOCAL_PDF_PYTHON || 'python3',['-c','from test_parser import fixture; import sys; fixture(sys.argv[1],first_gla="1,850",contiguous=True,indicated_value="299,000")',fanniePath],{cwd:fileURLToPath(new URL('../local_pdf/',import.meta.url)),timeout:30000});
+  execFileSync(process.env.LOCAL_PDF_PYTHON || 'python3',['-c','from test_parser import fixture; import sys; fixture(sys.argv[1],first_gla="1,850",contiguous=True,indicated_value="299,000",sale_statuses={1:"s10/26;c09/26",2:"s11/26;Unk",3:"Active"})',fanniePath],{cwd:fileURLToPath(new URL('../local_pdf/',import.meta.url)),timeout:30000});
   const fannieContext={programProfile:'gse',gse:'fannieMae',reportFormat:'2.6',currentSubmissionDate:'2027-01-01',submissionType:'new',sellerExceptions:{fannieMae:'approved'}};
   const fannieUpload=await upload(fannieContext,owner,await fs.readFile(fanniePath),'fannie-range.pdf');
   assert.equal(fannieUpload.status,200);
@@ -410,6 +410,10 @@ try {
   assert.equal(range.minimum,'295000.00');
   assert.equal(range.maximum,'295000.00');
   assert.deepEqual(range.evidence.map(e=>[e.compNumber,e.page]),[[undefined,2],[1,2],[2,2],[3,3]]);
+  const closed=fannieReview.rules.find(r=>r.code==='FN-CLOSED-COMPS');
+  assert.equal(closed.status,'review_required');
+  assert.deepEqual([closed.reportedClosed,closed.reportedNonclosed,closed.unverified],[2,1,0]);
+  assert.deepEqual(closed.evidence.map(e=>[e.compNumber,e.page,e.value]),[[1,2,'s10/26;c09/26'],[2,2,'s11/26;Unk'],[3,3,'Active']]);
   assert.equal(fannieReview.scoringImpact,'none');
   if(browserEnabled){
     const page=browserPage;
@@ -418,7 +422,7 @@ try {
     await page.evaluate(()=>[...document.querySelectorAll('button')].find(el=>el.textContent.trim()==='History').click());
     await page.waitForFunction(()=>[...document.querySelectorAll('tr.hist-row')].some(el=>el.innerText.includes('fannie-range.pdf')));
     await page.evaluate(()=>{const row=[...document.querySelectorAll('tr.hist-row')].find(el=>el.innerText.includes('fannie-range.pdf')); [...row.querySelectorAll('button')].find(b=>b.textContent.trim()==='View').click();});
-    const texts=['Fannie Mae Policy Review — Comparable Sales','Indicated sales comparison value range','Review required','Indicated Sales Comparison Approach value: $299,000.00','Verified reported adjusted range: $295,000.00 to $295,000.00','B4-1.3-09 — Fannie Mae Selling Guide'];
+    const texts=['Fannie Mae Policy Review — Comparable Sales','Indicated sales comparison value range','Review required','Indicated Sales Comparison Approach value: $299,000.00','Verified reported adjusted range: $295,000.00 to $295,000.00','B4-1.3-09 — Fannie Mae Selling Guide','Reported closed: 2 · Non-closed: 1 · Unverified: 0','B4-1.3-08 — Fannie Mae Selling Guide'];
     for(const text of texts) await page.waitForFunction(t=>document.querySelector('[aria-label="Fannie Mae comparable policy review"]')?.innerText.includes(t),{timeout:15000},text);
     const exported=page.waitForResponse(r=>r.url().endsWith('/api/history/'+fannieId+'/export'),{timeout:60000});
     await page.evaluate(()=>[...document.querySelectorAll('button')].find(b=>b.textContent.trim()==='Download Report').click());
@@ -428,6 +432,7 @@ try {
     await fs.writeFile(output,Buffer.from(await download.buffer()));
     const pdfText=execFileSync('pdftotext',['-layout',output,'-'],{encoding:'utf8'}).replace(/\s+/g,' ');
     for(const text of texts) assert.ok(pdfText.includes(text),'Missing policy print evidence: '+text);
+    assert.match(pdfText,/Comp #3 · Reported Date of Sale\/Time: Active · Page 3/);
     assert.match(pdfText,/Comp #3 · Adjusted sale price: \$295,000.00 · Page 3/);
     assert.match(pdfText,/Not Scored/);
     console.log('PASS: Fannie Mae indicated-value rule verified in actual upload, saved review, browser and PDF export');

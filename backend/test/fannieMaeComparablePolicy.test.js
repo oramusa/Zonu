@@ -65,3 +65,52 @@ test('policy reference does not make risky adjustments a violation or alter scor
   assert.equal(rev.rules.find(r=>r.code==='FN-CLOSED-COMPS').status,'not_assessed');
   assert.equal(rev.rules.find(r=>r.code==='FN-COMP-AGE').status,'not_assessed');
 });
+
+const closedRule=(f,ctx=context)=>evaluateFannieMaeComparablePolicy(f,ctx)?.rules.find(r=>r.code==='FN-CLOSED-COMPS');
+function withDates(values) {
+  const f=fixture();
+  f.extractionAudit.evidence.comparables.forEach((comp,i)=>{
+    if (values[i]!=null) comp.descriptions={saleDate:{...cell(values[i]),raw:values[i]}};
+  });
+  return f;
+}
+test('reported settled statuses count, but never certify distinct transactions or eligibility',()=>{
+  const r=closedRule(withDates(['s10/26;c09/26','s11/26;Unk','s12/26;c12/26']));
+  assert.equal(r.status,'observed_minimum');
+  assert.equal(r.reportedClosed,3);
+  assert.equal(r.reportedNonclosed,0);
+  assert.equal(r.unverified,0);
+  assert.match(r.message,/not a compliance determination/);
+  assert.deepEqual(r.evidence.map(e=>[e.compNumber,e.page,e.format]),[[1,2,'text'],[2,2,'text'],[3,2,'text']]);
+});
+test('active, contract, expired and withdrawn listings are not closed sales',()=>{
+  for(const value of ['Active','c12/26','e12/26','w12/26']){
+    const r=closedRule(withDates(['s10/26;c09/26','s11/26;Unk',value]));
+    assert.equal(r.status,'review_required');
+    assert.equal(r.reportedClosed,2);
+    assert.equal(r.reportedNonclosed,1);
+    assert.equal(r.unverified,0);
+  }
+});
+test('malformed or incomplete dates and missing source cannot establish settled status',()=>{
+  for(const value of [null,'s13/26;Unk','s00/26;c12/26','s12/26','s12/26;c00/26','Pending','12/26','s12/26;Unk extra']){
+    const r=closedRule(withDates(['s10/26;c09/26','s11/26;Unk',value]));
+    assert.equal(r.status,'not_assessed');
+    assert.equal(r.reportedClosed,2);
+    assert.equal(r.unverified,1);
+  }
+  for(const mutate of [e=>e.page=3,e=>e.raw='Active',e=>e.bbox=null,e=>e.status='ambiguous']){
+    const f=withDates(['s10/26;c09/26','s11/26;Unk','s12/26;Unk']);
+    mutate(f.extractionAudit.evidence.comparables[2].descriptions.saleDate);
+    assert.equal(closedRule(f).status,'not_assessed');
+  }
+});
+test('status count is independent of indicated value but abstains on unresolved report identity',()=>{
+  const f=withDates(['s10/26;c09/26','s11/26;Unk','Active']);
+  f.extractionAudit.evidence.indicatedSalesComparisonValue=null;
+  assert.equal(closedRule(f).status,'review_required');
+  assert.equal(getRange(f).status,'not_assessed');
+  f.extractionAudit.evidence.comparables[1].number=1;
+  assert.equal(closedRule(f).status,'not_assessed');
+  assert.equal(closedRule(withDates(['s10/26;c09/26','s11/26;Unk','Active']),{...context,gse:null}).status,'not_assessed');
+});
