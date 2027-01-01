@@ -416,3 +416,55 @@ and a privacy-reviewed beta remain open.
 All 381 backend, 162 Python and 16 frontend tests passed (559 total),
 including the source-retention copy regression; frontend lint and build
 passed.
+
+## Development checkpoint — 2027-01-01 (reference-only source prototype)
+
+The isolated development-only source store uses an opaque random UUID
+token, a validated canonical owner-only directory (0700), owner-only
+files (0600), exclusive staging and publication, file and directory
+fsync, bounded 15 MiB input, PDF signature and SHA-256 integrity checks,
+and explicit analysis/owner binding. It refuses the production runtime,
+unexpected paths, symlinks, altered contents and widened permissions.
+Explicit removal is restricted to matching binding and is idempotent
+when the object is absent. A trusted service-owned directory and parent
+are required; the store is not a sandbox for a hostile same-user process.
+
+A separate disposable Redis/BullMQ fixture with plain AOF and
+appendfsync=always successfully restored a reference-only waiting job
+after SIGKILL. Reopened local storage supplied the identical synthetic
+PDF during both a failed first attempt and a successful automatic retry;
+the local parser returned the expected $305,000 and zero hosted AI
+calls. The opaque token was found in AOF, while exact raw and base64 PDF
+bytes were absent before and after restart/retry/completion. The fixture
+confirmed the source directory was empty following explicit removal.
+This is a demonstration of a safer queue payload, not a guarantee about
+all transformed or compressed data, source storage backups, managed
+failover or secure erasure.
+
+The existing upload/API/worker and expiry paths are unchanged. Before
+wiring in references, resolve these lifecycle requirements:
+
+- Authoritative SQL ownership and source association before dispatch;
+  never trust an owner identifier received from a client or a job alone.
+- Durable source write before Redis acknowledgement; retain the source
+  on uncertain enqueue acknowledgement, and reconcile orphaned staged
+  objects without deleting legitimately pending or active jobs.
+- Save the terminal report first and then remove the source; recovery
+  must cover every crash window, including failed cleanup and completed
+  SQL results whose queue state was lost.
+- For failed jobs, coordinate a durable expiry claim with retries before
+  unlinking data; do not erase reference metadata needed for cleanup.
+  Keep the existing 24-hour eligibility threshold and ownership checks.
+- Keep old inline jobs readable during transition, and verify that
+  source bytes do not enter Redis for every supported new upload path.
+- Choose and validate a private storage system accessible across API
+  and worker nodes before enabling it in production. Local files on
+  separate ephemeral containers do not provide this property. Document
+  backup retention, access, deletion and capacity; do not enable or
+  purchase storage without approval.
+
+No production setting, source data, policy, billing or paid AI changed.
+
+All 388 backend, 162 Python and 16 frontend tests passed (566 total),
+including seven new private source-store tests; frontend lint and build
+passed. The isolated real Redis source-reference smoke also passed.

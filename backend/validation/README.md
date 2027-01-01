@@ -166,3 +166,20 @@ recovery. It uses PostgreSQL durable WAL settings and Redis plain AOF
 with appendfsync=always. The synthetic AOF observation and rewrite
 are confined to the temporary fixture. These results do not establish
 managed failover, production retention or secure erasure.
+
+### Reference-only private PDF source prototype
+
+Run `NODE_ENV=test node validation/realPrivatePdfSourceSmoke.mjs --disposable-local-services`
+with an absolute `APPRAISAL_TEST_REDIS_SERVER` path and any required local
+library path. It starts an independent real Redis with plain AOF and
+appendfsync=always, stages a synthetic PDF in a private directory, enqueues
+only an opaque source token plus analysis ID, kills Redis, reopens the
+source store, and verifies the restored job succeeds after a real retry
+using the local parser. It checks the plain AOF for the exact synthetic
+raw and base64 bytes and confirms the token is present. It removes the
+source after the fixture has observed successful completion.
+
+This is an intentionally disconnected development-only prototype, **not**
+an enabled API/worker or production storage configuration. The owner
+binding is a trusted fixture in this test, not a production authorization
+or SQL integration. File unlinking does not prove secure erasure.
