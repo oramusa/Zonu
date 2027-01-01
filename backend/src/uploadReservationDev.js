@@ -2,6 +2,7 @@
 // must honor reserved capacity before activation. No Stripe calls are made.
 import {randomUUID,createHmac,timingSafeEqual} from 'node:crypto';
 import {normalizePolicyContext} from './submissionPolicy.js';
+import {classifyUploadResult} from './uploadResultUsability.js';
 import {InsufficientUploadCapacityError,OVERAGE_CREDIT_COST_CENTS} from './db.js';
 
 async function transaction(pool, work) {
@@ -51,7 +52,7 @@ function visibleReservation(row,status,replayed){
 // interface is not wired to production routes. A stable key across
 // process restarts is mandatory; rotation/retention needs a migration plan.
 export async function reserveUploadDev(pool,input,{intentKey}={}) {
-  const {accountId,userId,requestId,fileName}=input;
+  const {accountId,userId,requestId,fileName,ingestionPath}=input;
   const digest=uploadIntent(input,intentKey);
   return transaction(pool,async db=>{
     // Lock order: account, reservation, analysis. Account lock serializes
@@ -94,27 +95,31 @@ export async function reserveUploadDev(pool,input,{intentKey}={}) {
     const analysisId=randomUUID();
     await db.query("INSERT INTO analyses(id,user_id,file_name,status) VALUES($1,$2,$3,'pending')",[analysisId,userId,fileName]);
     const {rows:[reservation]}=await db.query(`INSERT INTO upload_reservations
-      (analysis_id,account_id,user_id,request_id,source,amount_cents,cycle_reset_at,intent_digest)
-      VALUES($1,$2,$3,$4,$5,$6,CASE WHEN $5='included' THEN (SELECT billing_cycle_reset_at FROM accounts WHERE id=$2) ELSE NULL END,$7) RETURNING *`,
-      [analysisId,accountId,userId,requestId,source,source==='credits'?OVERAGE_CREDIT_COST_CENTS:0,digest]);
+      (analysis_id,account_id,user_id,request_id,source,amount_cents,cycle_reset_at,intent_digest,ingestion_path)
+      VALUES($1,$2,$3,$4,$5,$6,CASE WHEN $5='included' THEN (SELECT billing_cycle_reset_at FROM accounts WHERE id=$2) ELSE NULL END,$7,$8) RETURNING *`,
+      [analysisId,accountId,userId,requestId,source,source==='credits'?OVERAGE_CREDIT_COST_CENTS:0,digest,ingestionPath]);
     return visibleReservation(reservation,'pending',false);
   });
 }
 
-// Only the trusted result writer or confirmed-terminal failure reconciler may
-// invoke settlement. Never use a lost acknowledgement or timeout as proof.
-// Result usability is determined by the server, not a client parameter.
-export async function settleUploadDev(pool,{analysisId,accountId,userId,outcome,result=null,errorMessage=null}) {
-  if(!['usable','unusable','terminal_failure'].includes(outcome)
-      || (outcome!=='terminal_failure'&&!result?.resultJson)
-      || (outcome==='terminal_failure'&&result!==null))throw new Error('Invalid upload settlement.');
+// Only trusted result writers may call this function. The caller cannot
+// specify usable/unusable or the ingestion path: the locked reservation
+// and server-owned parser result determine that inside the transaction.
+// Only a confirmed terminal reconciler may call terminal_failure.
+export async function settleUploadDev(pool,{analysisId,accountId,userId,event,result=null,errorMessage=null,...unexpected}) {
+  if(Object.keys(unexpected).length||!['completed','terminal_failure'].includes(event)
+      || (event==='completed'&&(!result?.resultJson||typeof result.resultJson!=='object'||Array.isArray(result.resultJson)))
+      || (event==='terminal_failure'&&result!==null))throw new Error('Invalid upload settlement.');
   return transaction(pool,async db=>{
     const {rows:[account]}=await db.query('SELECT * FROM accounts WHERE id=$1 FOR UPDATE',[accountId]);
     const {rows:[r]}=await db.query('SELECT * FROM upload_reservations WHERE analysis_id=$1 AND account_id=$2 AND user_id=$3 FOR UPDATE',[analysisId,accountId,userId]);
     if(!account||!r)throw new Error('Upload reservation not found.');
-    if(r.state!=='reserved')return {state:r.state,replayed:true};
+    if(r.state!=='reserved')return {state:r.state,outcome:r.settlement_outcome,reason:r.settlement_reason,version:r.classifier_version,replayed:true};
     const {rows:[analysis]}=await db.query('SELECT status,result_json FROM analyses WHERE id=$1 AND user_id=$2 FOR UPDATE',[analysisId,userId]);
     if(!analysis||analysis.status==='done'||analysis.result_json!==null)throw new Error('Unexpected existing analysis state; reconcile manually.');
+    const decision=event==='terminal_failure'?{outcome:'terminal_failure',reason:'confirmed_terminal_failure',version:null}:
+      classifyUploadResult(result.resultJson,r.ingestion_path);
+    const {outcome,reason,version}=decision;
     const capture=outcome==='usable';
     if(capture&&r.source==='included'){
       // A reservation belongs to its original billing cycle. Completion
@@ -136,7 +141,8 @@ export async function settleUploadDev(pool,{analysisId,accountId,userId,outcome,
         error_message=NULL,completed_at=now() WHERE id=$1`,[analysisId,result.resultJson,result.qualityScore??null,result.recommendation??null,result.biasRiskLevel??'none']);
     }
     const state=capture?'captured':'released';
-    await db.query('UPDATE upload_reservations SET state=$2,settled_at=now() WHERE analysis_id=$1',[analysisId,state]);
-    return {state,replayed:false};
+    await db.query(`UPDATE upload_reservations SET state=$2,settled_at=now(),settlement_outcome=$3,settlement_reason=$4,classifier_version=$5
+      WHERE analysis_id=$1`,[analysisId,state,outcome,reason,version]);
+    return {state,outcome,reason,version,replayed:false};
   });
 }

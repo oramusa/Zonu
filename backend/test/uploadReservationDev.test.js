@@ -1,10 +1,16 @@
 import {test,before,after} from 'node:test';
 import assert from 'node:assert/strict';
-import {readFileSync} from 'node:fs';
+import {readFileSync,mkdtempSync,rmSync} from 'node:fs';
+import {tmpdir} from 'node:os';
+import {join} from 'node:path';
+import {fileURLToPath} from 'node:url';
+import {execFileSync} from 'node:child_process';
+import {extractLocalPdf} from '../src/localPdf.js';
 import {randomUUID,randomBytes} from 'node:crypto';
 import {PGlite} from '@electric-sql/pglite';
 import {reserveUploadDev,settleUploadDev} from '../src/uploadReservationDev.js';
 import {pool as unusedPgPool} from '../src/db.js';
+import {uadBytes,usableUad,unusableUad} from '../validation/uploadSettlementFixture.js';
 
 let db,owner,accountId,other;
 let pool;
@@ -21,12 +27,13 @@ before(async()=>{
 });
 after(async()=>{await db?.close();await unusedPgPool.end();});
 const intentKey=randomBytes(32);
-const request=(requestId=randomUUID())=>({accountId,userId:owner,requestId,fileName:'synthetic.pdf',ingestionPath:'legacy-pdf',bytes:Buffer.from('%PDF-synthetic-only'),policyContext:{gse:'fannieMae'}});
+const request=(requestId=randomUUID())=>({accountId,userId:owner,requestId,fileName:'synthetic.zip',ingestionPath:'uad36-zip',bytes:uadBytes,policyContext:{gse:'fannieMae'}});
 const reserve=async(r=request())=>reserveUploadDev(pool,r,{intentKey});
 const balances=async()=>{const {rows:[r]}=await db.query('SELECT monthly_uploads_used,credits_balance_cents FROM accounts WHERE id=$1',[accountId]);return [r.monthly_uploads_used,Number(r.credits_balance_cents)];};
-const settle=(r,outcome,result=null,override={})=>settleUploadDev(pool,{analysisId:r.analysis_id,accountId,userId:owner,outcome,result,...override});
-const usable={resultJson:{flags:[{field:'Actual appraisal discrepancy'}]},qualityScore:90,recommendation:'review'};
-const unusable={resultJson:{extractionAudit:{status:'ocr_needed'}},qualityScore:null,recommendation:'review'};
+const settle=(r,outcome,result=null,override={})=>settleUploadDev(pool,{analysisId:r.analysis_id,accountId,userId:owner,event:outcome==='terminal_failure'?'terminal_failure':'completed',result,...override});
+const usable=usableUad();
+usable.resultJson.flags=[{field:'Actual appraisal discrepancy'}];
+const unusable=unusableUad();
 
 test('holds do not debit, duplicate request reuses analysis, capacity cannot be oversubscribed',async()=>{
   const input=request();
@@ -100,7 +107,7 @@ test('same request is bound to normalized context, owner, file bytes and ingesti
     {bytes:Buffer.from('%PDF-different')},
     {fileName:'other.pdf'},
     {policyContext:{gse:'freddieMac'}},
-    {ingestionPath:'uad36-zip'},
+    {ingestionPath:'legacy-pdf'},
   ])await assert.rejects(reserve({...input,...changes}),{name:'UploadIntentConflictError'});
   await assert.rejects(reserveUploadDev(pool,input,{intentKey:randomBytes(32)}),{name:'UploadIntentConflictError'});
   await assert.rejects(reserveUploadDev(pool,input),/Invalid upload intent/);
@@ -135,4 +142,55 @@ test('expired or initially missing cycle is advanced once; repeated reservations
     await assert.rejects(reserve(),/No unreserved upload capacity/);
     assert.deepEqual(await balances(),[1,0]);
   }
+});
+
+test('ledger derives no-charge outcome from bound ingestion path, not caller-supplied eligibility',async()=>{
+  await db.query("UPDATE accounts SET monthly_uploads_used=0,billing_cycle_reset_at=now()+interval '4 months' WHERE id=$1",[accountId]);
+  const a=await reserve();
+  await assert.rejects(settleUploadDev(pool,{analysisId:a.analysis_id,accountId,userId:owner,event:'completed',outcome:'usable',result:unusable}),/Invalid upload settlement/);
+  const outcome=await settle(a,'unusable',unusable);
+  assert.equal(outcome.state,'released');assert.equal(outcome.reason,'unverified_transaction_amount');assert.equal(outcome.outcome,'unusable');
+  assert.match(outcome.version,/upload-usability-v/);
+  const row=(await db.query('SELECT settlement_outcome,settlement_reason,classifier_version FROM upload_reservations WHERE analysis_id=$1',[a.analysis_id])).rows[0];
+  assert.equal(row.settlement_outcome,'unusable');assert.equal(row.settlement_reason,outcome.reason);assert.equal(row.classifier_version,outcome.version);
+  assert.deepEqual(await balances(),[0,0]);
+  const replay=await settle(a,'usable',usable);
+  assert.deepEqual(replay,{...outcome,replayed:true});
+  const pdf=await reserve({...request(),ingestionPath:'legacy-pdf',bytes:Buffer.from('%PDF-synthetic'),fileName:'synthetic.pdf'});
+  assert.equal((await settle(pdf,'usable',usable)).reason,'unverified_extraction');
+  assert.deepEqual(await balances(),[0,0]);
+});
+
+test('actual local PDF parser: unreadable report is free; one-cent source discrepancy is billable once',async()=>{
+  await db.query("UPDATE accounts SET monthly_uploads_included=0,monthly_uploads_used=0,credits_balance_cents=600 WHERE id=$1",[accountId]);
+  const dir=mkdtempSync(join(tmpdir(),'upload-settlement-pdf-'));
+  try{
+    execFileSync(process.env.LOCAL_PDF_PYTHON||'python3',['-c',`
+from pathlib import Path
+from test_parser import fixture
+import sys
+d=Path(sys.argv[1])
+fixture(d/'penny.pdf',contiguous=True,first_gla='1,850',cert_effective_date='01/01/2027',adjusted_price='$295,000.01')
+fixture(d/'scan.pdf',scan=True)
+`,dir],{cwd:fileURLToPath(new URL('../local_pdf/',import.meta.url)),env:{...process.env,PYTHONDONTWRITEBYTECODE:'1'},timeout:30000});
+    for(const name of ['scan','penny']){
+      const bytes=readFileSync(join(dir,name+'.pdf'));
+      const input={...request(),fileName:name+'.pdf',ingestionPath:'legacy-pdf',bytes};
+      const r=await reserve(input);
+      assert.equal(r.source,'credits');
+      const parsed=await extractLocalPdf(bytes.toString('base64'));
+      const result={resultJson:parsed,qualityScore:parsed.qualityScore,recommendation:parsed.recommendation};
+      const settled=await settleUploadDev(pool,{analysisId:r.analysis_id,accountId,userId:owner,event:'completed',result});
+      if(name==='scan'){
+        assert.equal(settled.state,'released');assert.equal(settled.reason,'ocr_required');
+        assert.deepEqual(await balances(),[0,600]);
+      }else{
+        assert.equal(settled.state,'captured');assert.equal(settled.reason,'core_review_available');
+        assert.ok(parsed.extractionAudit.evidence.issues.some(i=>i.difference==='0.01'));
+        assert.deepEqual(await balances(),[0,0]);
+        assert.equal((await reserve(input)).state,'captured');
+        assert.deepEqual(await balances(),[0,0]);
+      }
+    }
+  }finally{rmSync(dir,{recursive:true,force:true});}
 });

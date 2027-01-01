@@ -11,6 +11,7 @@ import {setTimeout as sleep} from 'node:timers/promises';
 import pg from 'pg';
 import {reserveUploadDev,settleUploadDev} from '../src/uploadReservationDev.js';
 import {pool as unusedPool} from '../src/db.js';
+import {uadBytes,usableUad,unusableUad} from './uploadSettlementFixture.js';
 
 assert.deepEqual(process.argv.slice(2),['--disposable-local-services']);
 const bin=process.env.APPRAISAL_TEST_PG_BIN,share=process.env.APPRAISAL_TEST_PG_SHARE;
@@ -37,7 +38,7 @@ try{
     VALUES($1,'individual',1,600,now()+interval '1 month') RETURNING id`,[userId])).rows[0].id;
   await pool.query("INSERT INTO account_members(account_id,user_id,role) VALUES($1,$2,'owner')",[accountId,userId]);
   const intentKey=randomBytes(32);
-  const params=(requestId=randomUUID())=>({accountId,userId,requestId,fileName:'synthetic.pdf',ingestionPath:'legacy-pdf',bytes:Buffer.from('%PDF-synthetic-only'),policyContext:{gse:'fannieMae'}});
+  const params=(requestId=randomUUID())=>({accountId,userId,requestId,fileName:'synthetic.zip',ingestionPath:'uad36-zip',bytes:uadBytes,policyContext:{gse:'fannieMae'}});
   const reserve=(p)=>reserveUploadDev(pool,p,{intentKey});
   const id=params();
   const duplicates=await Promise.all(Array.from({length:8},()=>reserve(id)));
@@ -54,13 +55,13 @@ try{
   const included=duplicates[0],credit=successful[0].value;
   const balances=async()=>{const {rows:[r]}=await pool.query('SELECT monthly_uploads_used,credits_balance_cents FROM accounts WHERE id=$1',[accountId]);return [r.monthly_uploads_used,Number(r.credits_balance_cents)];};
   assert.deepEqual(await balances(),[0,600]);
-  const settle=(r,outcome)=>settleUploadDev(pool,{analysisId:r.analysis_id,accountId,userId,outcome,
-    result:outcome==='usable'?{resultJson:{flags:[{field:'Actual appraisal discrepancy'}]},qualityScore:90}:null});
+  const settle=(r,outcome)=>settleUploadDev(pool,{analysisId:r.analysis_id,accountId,userId,event:outcome==='terminal_failure'?'terminal_failure':'completed',
+    result:outcome==='usable'?usableUad():outcome==='unusable'?unusableUad():null});
   // Fail the SQL write *after* the debit and transaction insert. A single
   // rollback must restore both balance and pending reservation.
   await pool.query('ALTER TABLE analyses ADD CONSTRAINT synthetic_result_failure CHECK (quality_score <> 99)');
-  await assert.rejects(settleUploadDev(pool,{analysisId:credit.analysis_id,accountId,userId,outcome:'usable',
-    result:{resultJson:{flags:[]},qualityScore:99}}),/synthetic_result_failure/);
+  await assert.rejects(settleUploadDev(pool,{analysisId:credit.analysis_id,accountId,userId,event:'completed',
+    result:{...usableUad(),qualityScore:99}}),/synthetic_result_failure/);
   assert.deepEqual(await balances(),[0,600]);
   assert.equal((await pool.query('SELECT count(*)::int n FROM credit_transactions')).rows[0].n,0);
   assert.equal((await pool.query('SELECT state FROM upload_reservations WHERE analysis_id=$1',[credit.analysis_id])).rows[0].state,'reserved');
@@ -89,6 +90,12 @@ try{
   await settle(next,'usable');
   await assert.rejects(reserve(params()),{name:'InsufficientUploadCapacityError'});
   assert.deepEqual(await balances(),[1,0]);
+  await pool.query("UPDATE accounts SET billing_cycle_reset_at=now()-interval '1 day' WHERE id=$1",[accountId]);
+  const incomplete=await reserve(params());
+  const uncharged=await settle(incomplete,'unusable');
+  assert.equal(uncharged.state,'released');assert.equal(uncharged.reason,'unverified_transaction_amount');
+  assert.equal((await pool.query('SELECT settlement_reason FROM upload_reservations WHERE analysis_id=$1',[incomplete.analysis_id])).rows[0].settlement_reason,uncharged.reason);
+  assert.deepEqual(await balances(),[0,0]);
   console.log('PASS: real PostgreSQL, 8 duplicate submissions, 8 conflicting intents, 8 capacity contenders, 8 captures, 8 releases, one paid debit, atomic rollback, replay status and cycle rollover.');
 }finally{
   await pool?.end();

@@ -482,3 +482,15 @@ databases for the revised development migration; never recreate live tables.
 A corrected lazy cycle rollover stores the future reset date once, preventing
 repeated usage resets. Single PDF/UAD route integration and file-stream
 handling remain pending; bulk/team entitlements are unchanged.
+
+The settlement prototype now takes only a trusted completed-result event or a
+confirmed terminal-failure event. It does not accept a caller-provided
+usable/unusable outcome or ingestion path. The locked reservation records
+the ingestion path, and the server classifier derives and persists the
+settlement outcome, reason and version atomically with the result and debit
+(or release). A replay returns the original persisted decision. A completed
+unusable result remains available for review without consuming capacity.
+The disposable tests use public UAD examples and actual deterministic local
+PDF parser output, including an unreadable scan and a genuine one-cent
+reported arithmetic discrepancy. This still does not activate live routes,
+workers, or a production migration.
