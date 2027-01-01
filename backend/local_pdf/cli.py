@@ -275,9 +275,21 @@ def main():
     args = argparse.ArgumentParser(description=__doc__)
     args.add_argument("path", type=Path)
     args.add_argument("--benchmark", action="store_true")
+    args.add_argument("--independent-gate", action="store_true",
+                      help="Check V2 ACI/TOTAL sample acceptance targets; exit 3 if blocked")
     opts = args.parse_args()
+    if opts.independent_gate and not opts.benchmark:
+        args.error("--independent-gate requires --benchmark")
     try:
-        print(json.dumps(benchmark(opts.path) if opts.benchmark else parse(opts.path), indent=2))
+        result = benchmark(opts.path) if opts.benchmark else parse(opts.path)
+        if opts.independent_gate:
+            from benchmark_v2 import validate_manifest
+            from benchmark_gate import independent_gate
+            reports = validate_manifest(json.loads(opts.path.read_text()))
+            result["independentGate"] = independent_gate(reports, result)
+        print(json.dumps(result, indent=2))
+        if opts.independent_gate and result["independentGate"]["status"] == "blocked":
+            return 3
     except Exception as error:
         print(json.dumps(dict(status="review_required", score=None, error=type(error).__name__, providerCalls=0)))
         return 2

@@ -157,3 +157,39 @@ vendor reports.
   mismatch blocks extraction before parsing.
 - No independent ACI/TOTAL files were available for this pass; no vendor
   accuracy or holdout result is claimed. Production was not changed.
+
+### Optional independent sample acceptance gate
+
+Use the same private manifest with `--benchmark --independent-gate` to
+check the proposed sample targets automatically. Normal benchmark mode is
+unchanged. The gate exits 3 for insufficient coverage or unmet targets;
+exit 2 still means invalid input or extraction failure. A gate result of
+`sample_targets_met` applies only to the annotated sample, never production
+readiness. It does not independently authenticate vendor identity or
+annotation attestations.
+
+Use the exact vendor labels `ACI` and `TOTAL`, two development reports and
+at least one holdout for each, and include `"independentGroundTruth": true`
+only after manual annotation from the source before running extraction.
+Every report must be hash-pinned and include subject GLA, appraised value,
+and comparable order. All applicable expected fields need source page
+and bounds, including conflict sources. Each vendor needs annotated
+positive and negative adjustments, printed zero and blank, a continuation
+comparable, an inspection selection, and an independently reviewed
+inspection abstention. If a layout/case is absent, report insufficient
+coverage rather than manufacturing it. Two reports per vendor still
+support the normal preliminary benchmark.
+
+The gate evaluates development and holdout results separately, checks
+integer counts rather than rounded percentages, and requires 100% critical
+value and source accuracy, at least 99% overall and combined accuracy,
+zero unflagged critical errors, and no failed negative controls, inspection
+selections, or conflicts. It reports aggregate reason codes without PDF
+names or extracted values. Production readiness and independent
+attestation verification remain explicitly false.
+
+Verification: 128 Python, 328 backend Node and 10 frontend tests passed
+(466 total); frontend lint/build passed. A generated certification PDF
+had four exact field/provenance measurements and zero hosted AI calls.
+Normal benchmark mode exited 0; the same synthetic manifest exited 3
+with the independent gate blocked. No real vendor sample was evaluated.
