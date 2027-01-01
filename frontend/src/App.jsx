@@ -1935,7 +1935,7 @@ export default function App() {
                 </div>
                 {!isIndividualPlan ? (
                   <div style={{ textAlign: "center", color: colors.inkMuted, fontSize: 12.5, marginBottom: 24 }}>
-                    Have a ZIP of multiple PDF appraisals? Use{" "}
+                    Have a ZIP containing multiple UAD 3.6 ZIP exports? Use{" "}
                     <span onClick={function () { setMode("bulk"); }} style={{ color: colors.brass, cursor: "pointer", fontWeight: 600, textDecoration: "underline" }}>Bulk Upload</span> instead.
                   </div>
                 ) : null}

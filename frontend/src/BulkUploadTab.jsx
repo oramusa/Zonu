@@ -1,11 +1,7 @@
 // frontend/src/BulkUploadTab.jsx
 //
-// Lets a user upload either multiple raw PDFs or a single .zip of PDFs for
-// bulk analysis via the Anthropic Batch API, and tracks the resulting job's
-// progress. Two explicit, separately-labeled cards (mutually exclusive —
-// picking one clears the other), mirroring Single Upload's PDF/UAD-ZIP
-// layout. Distinct from Single Upload and Batch Mode, which only accept
-// one PDF at a time / process individually in real time, respectively.
+// Allows bulk UAD 3.6 ZIP-of-ZIPs intake and displays historical bulk jobs.
+// Legacy PDF batch submission is disabled; individual PDFs use Batch Mode.
 //
 // Usage in App.jsx:
 //   import BulkUploadTab from "./BulkUploadTab";
@@ -20,11 +16,8 @@ export default function BulkUploadTab(props) {
   var apiFetch = props.apiFetch;
   var subscriptionStatus = props.subscriptionStatus;
 
-  // "file" holds the ZIP selection; "pdfFiles" holds the raw-multi-PDF
-  // selection — mutually exclusive (picking one clears the other) since
-  // a single bulk job is either a ZIP or a set of raw PDFs, not both.
+  // The only supported new bulk submission is a UAD ZIP bundle.
   var [file, setFile] = useState(null);
-  var [pdfFiles, setPdfFiles] = useState([]);
   var [uploading, setUploading] = useState(false);
   var [error, setError] = useState(null);
   // Distinct from `error` above — carries the backend's 402
@@ -32,7 +25,6 @@ export default function BulkUploadTab(props) {
   // reasoning/pattern as App.jsx's runUpload/capacityError.
   var [capacityError, setCapacityError] = useState(null);
   var [dragOver, setDragOver] = useState(false);
-  var [pdfDragOver, setPdfDragOver] = useState(false);
 
   var [jobs, setJobs] = useState([]);
   var [jobsLoading, setJobsLoading] = useState(true);
@@ -85,38 +77,21 @@ export default function BulkUploadTab(props) {
     setCapacityError(null);
     if (!f) return;
     if (!f.name.toLowerCase().endsWith(".zip")) {
-      setError("Please select a .zip file containing PDF forms.");
+      setError("Please select a .zip file containing UAD 3.6 ZIP exports.");
       return;
     }
-    setPdfFiles([]); // mutually exclusive with the raw-PDFs card
     setFile(f);
   }
 
-  function handlePdfFiles(fileList) {
-    setError(null);
-    setCapacityError(null);
-    var arr = Array.from(fileList || []).filter(function (f) { return f.type === "application/pdf"; });
-    if (arr.length === 0) {
-      setError("Please select one or more PDF files.");
-      return;
-    }
-    setFile(null); // mutually exclusive with the ZIP card
-    setPdfFiles(arr);
-  }
-
   function startUpload() {
-    if (!file && pdfFiles.length === 0) return;
+    if (!file) return;
     setUploading(true);
     setError(null);
     setCapacityError(null);
     (async function () {
       try {
         var formData = new FormData();
-        if (file) {
-          formData.append("file", file);
-        } else {
-          pdfFiles.forEach(function (f) { formData.append("files", f); });
-        }
+        formData.append("file", file);
         var resp = await apiFetch("/bulk", { method: "POST", body: formData });
         var data = await resp.json();
         if (!resp.ok) {
@@ -127,7 +102,6 @@ export default function BulkUploadTab(props) {
           throw new Error(data.error || "Bulk upload failed.");
         }
         setFile(null);
-        setPdfFiles([]);
         if (data.mode === "uad-subzips") {
           // Synchronous path (ZIP of UAD 3.6 sub-ZIPs, no BullMQ/AI call) —
           // nothing to poll, results are already computed. Hand off to
@@ -174,7 +148,7 @@ export default function BulkUploadTab(props) {
   return (
     <div>
       <div style={{ background: "rgba(13,148,136,0.08)", border: "1px solid #99E6DD", borderRadius: radius, padding: 14, marginBottom: 18, fontSize: 13, color: "#0D9488" }}>
-        For large batches of forms (dozens to thousands). Upload multiple PDFs directly, or a single <strong>.zip</strong> file containing your PDFs — either way, processing happens in the background via batch analysis and can take up to about an hour to complete, even for small batches. A ZIP containing multiple UAD 3.6 ZIP exports is also supported and processes immediately (no waiting), since UAD mapping needs no AI call.
+        Upload one <strong>.zip</strong> containing multiple UAD 3.6 ZIP exports for local processing. For individual PDF appraisals, use Single Upload or Batch Mode. Bulk PDF ZIP processing is not available; hosted AI is disabled.
       </div>
 
       {hasUadSubZipResults ? (
@@ -187,26 +161,6 @@ export default function BulkUploadTab(props) {
               monitor, just more empty space inside each box. */}
           <div style={{ maxWidth: 900, margin: "0 auto", display: "flex", gap: 20, marginBottom: 18, flexWrap: "wrap" }}>
             <div
-              onDragOver={function (e) { e.preventDefault(); setPdfDragOver(true); }}
-              onDragLeave={function () { setPdfDragOver(false); }}
-              onDrop={function (e) { e.preventDefault(); setPdfDragOver(false); handlePdfFiles(e.dataTransfer.files); }}
-              onClick={function () { document.getElementById("bulkPdfInput").click(); }}
-              style={{ flex: "1 1 300px", border: "1.5px dashed " + (pdfDragOver ? colors.brass : colors.line), borderRadius: radius, background: pdfDragOver ? colors.brassSoft : colors.white, minHeight: 220, display: "flex", flexDirection: "column", alignItems: "center", justifyContent: "center", textAlign: "center", cursor: "pointer", boxSizing: "border-box" }}
-            >
-              <div style={{ width: 44, height: 44, borderRadius: radius, background: colors.paper2, display: "flex", alignItems: "center", justifyContent: "center", margin: "0 auto 14px", fontSize: 18 }}>📄</div>
-              {pdfFiles.length > 0 ? (
-                <div style={{ fontWeight: 600, fontSize: 14, color: colors.ink }}>{pdfFiles.length} PDF{pdfFiles.length === 1 ? "" : "s"} selected</div>
-              ) : (
-                <div>
-                  <div style={{ fontWeight: 700, fontSize: 15, marginBottom: 6, color: colors.ink, fontFamily: fonts.mono }}>Upload PDFs</div>
-                  <div style={{ fontWeight: 600, fontSize: 13.5, marginBottom: 4, color: colors.ink }}>Drop multiple PDF appraisals here</div>
-                  <div style={{ color: colors.inkMuted, fontSize: 12.5 }}>or click to select — no zipping required</div>
-                </div>
-              )}
-              <input id="bulkPdfInput" type="file" accept="application/pdf" multiple style={{ display: "none" }} onChange={function (e) { handlePdfFiles(e.target.files); }} />
-            </div>
-
-            <div
               onDragOver={function (e) { e.preventDefault(); setDragOver(true); }}
               onDragLeave={function () { setDragOver(false); }}
               onDrop={function (e) { e.preventDefault(); setDragOver(false); handleFile(e.dataTransfer.files[0]); }}
@@ -218,8 +172,8 @@ export default function BulkUploadTab(props) {
                 <div style={{ fontWeight: 600, fontSize: 14, color: colors.ink }}>{file.name}</div>
               ) : (
                 <div>
-                  <div style={{ fontWeight: 700, fontSize: 15, marginBottom: 6, color: colors.ink, fontFamily: fonts.mono }}>Upload ZIP</div>
-                  <div style={{ fontWeight: 600, fontSize: 13.5, marginBottom: 4, color: colors.ink }}>Drop a .zip file here</div>
+                  <div style={{ fontWeight: 700, fontSize: 15, marginBottom: 6, color: colors.ink, fontFamily: fonts.mono }}>Upload UAD 3.6 ZIP Bundle</div>
+                  <div style={{ fontWeight: 600, fontSize: 13.5, marginBottom: 4, color: colors.ink }}>Drop a ZIP containing UAD 3.6 ZIP exports here</div>
                   <div style={{ color: colors.inkMuted, fontSize: 12.5 }}>or click to select</div>
                 </div>
               )}
@@ -230,7 +184,7 @@ export default function BulkUploadTab(props) {
           {error ? <div style={{ background: "#fef2f2", border: "1px solid #fecaca", borderRadius: radius, padding: 14, color: "#DC2626", marginBottom: 16, fontSize: 13 }}>{error}</div> : null}
           <CapacityModal capacityError={capacityError} subscriptionStatus={subscriptionStatus} apiFetch={apiFetch} onClose={function () { setCapacityError(null); }} />
 
-          <button onClick={startUpload} disabled={(!file && pdfFiles.length === 0) || uploading} style={{ width: "100%", padding: 12, background: ((!file && pdfFiles.length === 0) || uploading) ? "#D8DEE7" : "#0F1B2E", color: "#fff", border: "none", borderRadius: radius, cursor: ((!file && pdfFiles.length === 0) || uploading) ? "default" : "pointer", fontWeight: 700, fontSize: 14, marginBottom: 28 }}>
+          <button onClick={startUpload} disabled={!file || uploading} style={{ width: "100%", padding: 12, background: (!file || uploading) ? "#D8DEE7" : "#0F1B2E", color: "#fff", border: "none", borderRadius: radius, cursor: (!file || uploading) ? "default" : "pointer", fontWeight: 700, fontSize: 14, marginBottom: 28 }}>
             {uploading ? "Uploading…" : "Start Bulk Analysis"}
           </button>
 

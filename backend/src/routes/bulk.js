@@ -1,9 +1,7 @@
 // backend/src/routes/bulk.js
 //
-// POST /api/bulk      — upload a .zip of PDFs, kicks off batch processing.
-//                       Creates a real `analyses` row per file immediately,
-//                       so bulk results show up in normal History once done,
-//                       exactly like single uploads.
+// POST /api/bulk      — ingest a ZIP containing UAD 3.6 exports locally.
+//                       Legacy hosted PDF batches are disabled.
 // GET  /api/bulk      — list your bulk jobs
 // GET  /api/bulk/:id  — status + item-level breakdown for one job
 //
@@ -15,7 +13,6 @@ import fs from 'fs';
 import path from 'path';
 import os from 'os';
 import { requireAuth } from '../auth.js';
-import { submitBatch, chunkIntoBatches } from '../aiAnalysis.js';
 import { isValidPdfBuffer, isValidZipBuffer } from '../pdfValidation.js';
 import { aiLimiter } from '../middleware/rateLimit.js';
 import { extractZipFile } from '../zipExtract.js';
@@ -24,10 +21,7 @@ import { attachPolicyReview } from '../policyReview.js';
 import { asyncHandler } from '../middleware/asyncHandler.js';
 import { computeScore, buildBiasAnalysis } from '../scoring.js';
 import {
-  createAnalysisRow, createBulkJob, addBulkJobItem, pool,
-  getAccountForUser, debitCredits, ESTIMATED_CENTS_PER_FILE,
-  checkAndConsumeUpload, addCredits, InsufficientUploadCapacityError, OVERAGE_CREDIT_COST_CENTS,
-  markProcessing, saveResult, markError,
+  createAnalysisRow, pool, getAccountForUser, markProcessing, saveResult, markError,
 } from '../db.js';
 
 // A ZIP containing more than this many UAD 3.6 sub-ZIPs is rejected outright
@@ -77,11 +71,8 @@ export function findZipsRecursive(dir) {
   return results;
 }
 
-// Accepts either a single 'file' field (a .zip, existing path) or a 'files'
-// field with multiple entries (raw PDFs selected directly, no zip step —
-// added so the Bulk Upload UI can offer a plain "select several PDFs" card
-// alongside the ZIP card, matching Single Upload's two-explicit-options
-// layout, without requiring the user to zip anything themselves first).
+// Keep the legacy multipart names so older clients receive an explicit PDF
+// rejection rather than silently falling back to the hosted batch pipeline.
 const upload = multer({ dest: os.tmpdir(), limits: { fileSize: 2 * 1024 * 1024 * 1024 } }); // 2GB ceiling, tune as needed
 const uploadFields = upload.fields([{ name: 'file', maxCount: 1 }, { name: 'files', maxCount: 500 }]);
 
@@ -89,104 +80,6 @@ export const bulkRouter = Router();
 // requireAuth is applied per-route below (not router-wide), same reasoning
 // as analyzeRouter — it runs BEFORE aiLimiter on POST /bulk, since
 // aiLimiter's keyGenerator (rateLimit.js) keys by req.user.id.
-
-// Shared by both intake shapes (unzipped .zip contents, or raw uploaded
-// PDFs) once we have a flat list of { path, fileName } pairs on disk —
-// credit enforcement, per-file analyses rows, and Batch API submission are
-// identical either way.
-async function submitBulkFiles(userId, res, fileEntries, skippedCount) {
-  if (fileEntries.length === 0) {
-    return res.status(400).json({ error: 'No valid PDF files found in the upload.' });
-  }
-
-  const bulkJobId = await createBulkJob(userId, fileEntries.length);
-
-  // Prepaid credits enforcement — ONLY for invoiced (Enterprise) accounts.
-  // This is the cash-flow protection: a bank on Net-60/90 invoice terms
-  // pays for credits upfront, and bulk processing draws down from that
-  // balance, so you never advance AI cost you haven't already been paid
-  // for. Self-serve accounts are untouched here.
-  const account = await getAccountForUser(userId);
-  if (account && account.billing_type === 'invoiced') {
-    const estimatedCostCents = fileEntries.length * ESTIMATED_CENTS_PER_FILE;
-    try {
-      await debitCredits(account.id, estimatedCostCents, `Bulk job #${bulkJobId} — ${fileEntries.length} files`, bulkJobId);
-    } catch (creditErr) {
-      await pool.query(`DELETE FROM bulk_jobs WHERE id = $1`, [bulkJobId]); // clean up the job row, nothing was submitted
-      return res.status(402).json({ error: creditErr.message });
-    }
-  }
-
-  // Usage-based enforcement for Individual $19/mo accounts — separate gate
-  // from the invoiced-Enterprise one above (different plan, different
-  // billing model entirely: 5 included uploads/mo + $6/credit overage, not
-  // a prepaid lump-sum balance). checkAndConsumeUpload is a per-UPLOAD gate
-  // (one row-locked transaction per call — see db.js), but a bulk job is N
-  // files, so this loops it once per file rather than one call for the
-  // whole job. If capacity runs out partway through, already-consumed
-  // uploads in THIS job are refunded and the whole job is rejected before
-  // anything is submitted — matching the invoiced path's all-or-nothing
-  // behavior above, just implemented via compensation instead of one atomic
-  // check, since checkAndConsumeUpload's row lock only covers a single call.
-  if (account && account.plan === 'individual') {
-    const consumed = [];
-    let capacityErr = null;
-    for (let i = 0; i < fileEntries.length; i++) {
-      try {
-        const result = await checkAndConsumeUpload(account.id, {
-          reason: `Bulk job #${bulkJobId} — file ${i + 1}/${fileEntries.length}`,
-          bulkJobId,
-        });
-        consumed.push(result);
-      } catch (err) {
-        if (err instanceof InsufficientUploadCapacityError) {
-          capacityErr = err;
-          break;
-        }
-        throw err;
-      }
-    }
-    if (capacityErr) {
-      for (const c of consumed) {
-        if (c.source === 'included') {
-          await pool.query(
-            `UPDATE accounts SET monthly_uploads_used = monthly_uploads_used - 1, updated_at = now() WHERE id = $1`,
-            [account.id]
-          );
-        } else {
-          await addCredits(account.id, OVERAGE_CREDIT_COST_CENTS, `Refund: bulk job #${bulkJobId} rejected mid-batch (insufficient capacity)`);
-        }
-      }
-      await pool.query(`DELETE FROM bulk_jobs WHERE id = $1`, [bulkJobId]); // clean up the job row, nothing was submitted
-      return res.status(402).json({
-        error: 'insufficient_upload_capacity',
-        message: capacityErr.message,
-        creditPackUrl: '/api/billing/checkout/credit-pack',
-      });
-    }
-  }
-
-  // Create a real analyses row per file up front — same as the single-upload
-  // path — so each one is immediately visible in History as "processing"
-  // and gets filled in by the poller exactly like a normal analysis would.
-  const items = [];
-  for (let i = 0; i < fileEntries.length; i++) {
-    const { fullPath, fileName } = fileEntries[i];
-    const base64Pdf = fs.readFileSync(fullPath).toString('base64');
-    const analysisId = await createAnalysisRow({ userId, fileName });
-    items.push({ customId: `bulk${bulkJobId}_item${i}`, fileName, base64Pdf, analysisId });
-  }
-
-  const chunks = chunkIntoBatches(items);
-  for (const chunk of chunks) {
-    const batchId = await submitBatch(chunk.map((c) => ({ customId: c.customId, base64Pdf: c.base64Pdf })));
-    for (const item of chunk) {
-      await addBulkJobItem(bulkJobId, item.fileName, batchId, item.customId, item.analysisId);
-    }
-  }
-
-  res.json({ id: bulkJobId, totalFiles: items.length, batches: chunks.length, skippedInvalidFiles: skippedCount });
-}
 
 function isValidPdfPath(p) {
   const fd = fs.openSync(p, 'r');
@@ -213,6 +106,15 @@ export function isValidZipPath(p) {
 // mirrors the frontend's runConcurrentBatch — avoids a burst of N
 // simultaneous ZIP extractions on the backend if a large batch is uploaded.
 const UAD_SUBZIP_CONCURRENCY = 4;
+
+async function removeTemporaryPath(filePath, recursive = false) {
+  try {
+    await fs.promises.rm(filePath, { recursive, force: true });
+  } catch {
+    // Do not log source paths or report contents, even on cleanup failures.
+    console.error('Bulk upload temporary-file cleanup failed');
+  }
+}
 
 async function processOneUadSubZip(userId, zipPath, fileName) {
   const extractDir = fs.mkdtempSync(path.join(os.tmpdir(), 'uad_'));
@@ -249,14 +151,12 @@ async function processOneUadSubZip(userId, zipPath, fileName) {
     if (analysisId) await markError(analysisId, err.message || 'Could not process UAD ZIP.');
     return { fileName, status: 'error', error: err.message || 'Could not process UAD ZIP.' };
   } finally {
-    fs.rm(extractDir, { recursive: true, force: true }, () => {});
+    await removeTemporaryPath(extractDir, true);
   }
 }
 
-// Distinct response shape from submitBulkFiles's { id, totalFiles, ... }
-// (a bulk_jobs row id meant for async polling) — this path is synchronous
-// and completes within the request, so there's no job to poll. The
-// frontend distinguishes on the presence of `results` vs `id`.
+// UAD bundles complete in the request. Historical async job rows remain
+// readable through GET /bulk, but new requests never submit hosted batches.
 async function submitUadSubZips(userId, res, zipEntries) {
   const results = new Array(zipEntries.length);
   let nextIndex = 0;
@@ -273,22 +173,8 @@ async function submitUadSubZips(userId, res, zipEntries) {
   res.json({ mode: 'uad-subzips', results });
 }
 
-// aiLimiter applies here even though the ZIP-of-UAD-sub-ZIPs branch inside
-// this handler doesn't call the Anthropic API at all — this route branches
-// on file content AFTER multer/upload parsing, so there's no cheap way to
-// apply the limiter only to the PDF/Batch-API path. In practice this is a
-// non-issue: UAD sub-ZIP batches are already capped at 100 sub-ZIPs per
-// upload, so hitting a 50/hour cap on this endpoint would be unusual for
-// legitimate use either way.
-// Hard block for Individual accounts (2026-07-24) — Bulk Upload's Batch API
-// pipeline doesn't match the Individual plan's usage model (5 included
-// uploads/mo + $6/credit overage, metered per file via checkAndConsumeUpload
-// below). Previously nothing rejected this outright — an Individual account
-// with enough included uploads/credits could successfully run a real bulk
-// job via direct API access, bypassing the UI's Bulk Upload tab being hidden
-// for that plan (App.jsx). Applies to BOTH the PDF/Batch-API path and the
-// UAD-sub-ZIPs path below (the whole /bulk endpoint, matching the whole tab
-// being hidden — not just the AI-calling sub-path).
+// Rate-limit the authenticated local upload path too. Retain the existing
+// Individual-plan restriction; reject before accepting any uploaded bytes.
 //
 // Deliberately a separate middleware run BEFORE uploadFields (2026-07-29 fix)
 // — this used to be a check inside the route handler, which ran AFTER
@@ -323,44 +209,35 @@ bulkRouter.post('/bulk', requireAuth, blockIndividualPlanBulk, aiLimiter, upload
   if (zipFile) cleanupPaths.push(zipFile.path);
   for (const f of rawFiles) cleanupPaths.push(f.path);
 
-  const extractDir = zipFile ? path.join(os.tmpdir(), 'bulk_' + Date.now()) : null;
-  if (extractDir) fs.mkdirSync(extractDir, { recursive: true });
-
+  let extractDir = null;
   try {
-    let fileEntries = [];
-    let skippedCount = 0;
+    if (rawFiles.length) {
+      return res.status(503).json({ error: 'Local bulk PDF extraction is not yet available. Use Single Upload or Batch Mode. Hosted AI is disabled. No upload allowance was consumed.' });
+    }
+    // Never share an extraction directory between requests. A timestamp alone
+    // can collide when two users upload in the same millisecond.
+    extractDir = fs.mkdtempSync(path.join(os.tmpdir(), 'bulk_'));
 
     const userId = req.user.id;
 
     if (zipFile) {
-      // Unzip into a temp directory. These PDFs are discarded after submission —
-      // per the product decision, only analysis results are stored long-term.
+      // Unzip into an isolated temp directory. Source files are removed after the request —
+      // only analysis results are stored long-term.
       // extractZipFile, not unzipper.Extract directly — see zipExtract.js
       // for the silent >16-file truncation bug found and fixed here.
       await extractZipFile(zipFile.path, extractDir);
 
-      // findPdfsRecursive only filters by .pdf extension — a renamed non-PDF file
-      // would pass through. Check the actual file signature here, BEFORE credits
-      // are debited below, so invoiced accounts are never charged for files that
-      // aren't really PDFs (each would otherwise fail downstream anyway, but only
-      // after the customer already paid for it).
+      // Check signatures before treating entries as PDFs or nested ZIPs.
       const allPdfPaths = findPdfsRecursive(extractDir);
       const validPdfPaths = allPdfPaths.filter(isValidPdfPath);
 
-      // "ZIP of UAD 3.6 ZIPs" — a fundamentally different bulk shape (each
-      // sub-ZIP is a whole appraisal, mapped deterministically, no AI call)
-      // from "ZIP of PDFs" (each PDF needs AI extraction via the Batch API).
-      // Detected by content, not by a separate upload control — see the
-      // recon note in CLAUDE.md on why auto-detecting PDF-vs-ZIP-of-ZIPs
-      // here is safe where auto-detecting PDF-vs-UAD-ZIP at the UI layer
-      // previously wasn't: there's one entry point either way, and the
-      // distinguishing signal is only knowable after opening the ZIP.
+      // A ZIP of PDFs remains unsupported; reject mixed bundles explicitly.
       const allZipPaths = findZipsRecursive(extractDir);
       const validZipPaths = allZipPaths.filter(isValidZipPath);
 
       if (validPdfPaths.length > 0 && validZipPaths.length > 0) {
         return res.status(400).json({
-          error: 'This ZIP contains both PDF files and nested UAD 3.6 ZIP files — please upload one type at a time: a ZIP of individual PDF appraisals, or a ZIP containing multiple UAD 3.6 ZIP exports.',
+          error: 'This ZIP contains both PDF files and nested UAD 3.6 ZIP files. Upload only UAD 3.6 ZIP exports here. For individual PDFs, use Single Upload or Batch Mode.',
         });
       }
 
@@ -375,21 +252,15 @@ bulkRouter.post('/bulk', requireAuth, blockIndividualPlanBulk, aiLimiter, upload
         return;
       }
 
-      skippedCount = allPdfPaths.length - validPdfPaths.length;
-      fileEntries = validPdfPaths.map((fullPath) => ({ fullPath, fileName: path.relative(extractDir, fullPath) }));
-    } else {
-      // Raw multi-PDF path — same signature check, no unzip step needed.
-      const validRaw = rawFiles.filter((f) => isValidPdfPath(f.path));
-      skippedCount = rawFiles.length - validRaw.length;
-      fileEntries = validRaw.map((f) => ({ fullPath: f.path, fileName: f.originalname }));
+      if (!validPdfPaths.length) return res.status(400).json({ error: 'No valid UAD 3.6 sub-ZIPs or PDF files found.' });
     }
 
-    return res.status(503).json({ error: 'Local bulk PDF extraction is not yet available. Hosted AI is disabled. No upload allowance was consumed.' });
+    return res.status(503).json({ error: 'Local bulk PDF extraction is not yet available. Use Single Upload or Batch Mode. Hosted AI is disabled. No upload allowance was consumed.' });
   } catch (err) {
     next(err);
   } finally {
-    for (const p of cleanupPaths) fs.rm(p, { force: true }, () => {});
-    if (extractDir) fs.rm(extractDir, { recursive: true, force: true }, () => {});
+    await Promise.all(cleanupPaths.map(p => removeTemporaryPath(p)));
+    if (extractDir) await removeTemporaryPath(extractDir, true);
   }
 });
 
