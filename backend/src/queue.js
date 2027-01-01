@@ -14,9 +14,11 @@ import { config } from './config.js';
 import { submitQueueJob } from './queueSubmission.js';
 import { extractLocalPdf } from './localPdf.js';
 import { attachPolicyReview } from './policyReview.js';
-import { beginPdfProcessing, saveResult, markPdfTerminalError, listUnfinishedPdfCandidates } from './db.js';
+import { pool, beginPdfProcessing, saveResult, markPdfTerminalError, listUnfinishedPdfCandidates } from './db.js';
 import { createPdfFailureSweep, reconcileTerminalPdfJob } from './pdfFailureReconciliation.js';
 import { createPdfSourceExpirySweep, PDF_QUEUE_RETENTION_OPTIONS, assertPdfSourceAvailable } from './pdfSourceExpiry.js';
+import { createPdfTombstoneCompactionSweep } from './pdfTombstoneCompaction.js';
+import { createRetentionReaders } from './pdfRetentionAudit.js';
 
 const connection = new IORedis(config.redisUrl, { maxRetriesPerRequest: null });
 const producerConnection = new IORedis(config.redisUrl, {
@@ -89,12 +91,16 @@ const sweep = createPdfFailureSweep({
   markFailed: markPdfTerminalError,
 });
 const expireSources = createPdfSourceExpirySweep(producerConnection);
+const compactTombstones = createPdfTombstoneCompactionSweep(producerConnection,
+  createRetentionReaders(producerConnection, pool).getReportMetadata);
 let sweepTimer;
 function reconcileUnfinishedReports() {
   if (!isPdfQueueReady()) return;
   void sweep().catch(() => console.error('PDF failure sweep unavailable.'));
   // Independent of PostgreSQL availability and new queue traffic.
-  void expireSources().catch(() => console.error('PDF source expiry sweep unavailable.'));
+  // Compact only after the expiry pass; SQL reconciliation remains separate.
+  void expireSources().then(() => compactTombstones())
+    .catch(() => console.error('PDF source retention sweep unavailable.'));
 }
 worker.on('ready', () => {
   if (sweepTimer) return;

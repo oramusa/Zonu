@@ -137,3 +137,15 @@ For actual API/worker timer integration, append `--source-expiry` to
 ages the failed synthetic report, resets only its SQL terminal update,
 and waits for the regular worker timer to strip the source and repair
 the report. The existing 24-hour threshold is not shortened in code.
+
+### Bounded terminal PDF metadata compaction
+
+Run `node validation/realPdfTombstoneCompactionSmoke.mjs --disposable-local-services`
+on fresh dedicated local PostgreSQL and Redis. It uses artificially aged
+synthetic jobs, missing SQL service/read evidence, a dependent job and a
+real retry deliberately interleaved between SQL read and Redis mutation.
+Only verified standalone source-expired terminal metadata may disappear.
+The actual worker timer smoke (`--source-expiry`) now verifies eventual
+compaction after the History error is repaired. The previous direct
+source-expiry fixture remains a separate test of the recoverable
+tombstone phase alone.

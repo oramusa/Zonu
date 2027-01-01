@@ -181,17 +181,18 @@ try {
     await redis.zadd(failedKey,old,failedId);
     await redis.hset(jobKey,'finishedOn',old);
     await db.query("UPDATE analyses SET status='processing',error_message=NULL,completed_at=NULL WHERE id=$1",[failedId]);
-    await eventually(()=>redis.hget(jobKey,'pdfSourceExpired'),v=>v==='1',45000);
-    const retained=JSON.parse(await redis.hget(jobKey,'data'));
-    assert.deepEqual(retained,{analysisId:failedId,sourceExpired:true});
-    assert.ok(await redis.zscore(failedKey,failedId));
     const repaired=await eventually(()=>get(failedId),r=>r.status==='error',45000);
+    // Once SQL is durably terminal, the following timer may remove the
+    // source tombstone altogether. Never require a transient marker to
+    // remain visible after successful compaction.
+    await eventually(()=>redis.exists(jobKey),n=>n===0,75000);
+    assert.equal(await redis.zscore(failedKey,failedId),null);
     assert.equal(repaired.result_json,null);
     assert.equal(repaired.quality_score,null);
     assert.equal((await get(ids[0])).status,'done');
     const after=(await db.query('SELECT monthly_uploads_used,credits_balance_cents FROM accounts WHERE id=$1',[account.id])).rows[0];
     assert.deepEqual(after,before);
-    console.log('PASS: actual worker timer stripped aged PDF source without new failure traffic, preserved reconciliation evidence and restored History error without extra allowance consumption.');
+    console.log('PASS: actual worker timer expired source, restored History error and compacted terminal metadata without new failure traffic or extra allowance consumption.');
   }
   if(process.argv.includes('--worker-crash') || process.argv.includes('--repeated-crash')) {
     await stopApi();

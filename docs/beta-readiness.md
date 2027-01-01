@@ -314,3 +314,47 @@ consume another upload allowance. The concurrent PDF, Redis acknowledgement
 stall, cross-account isolation and single/bulk UAD checks all passed.
 All 378 backend, 162 Python and 15 frontend tests passed (555 total);
 frontend lint and build passed.
+
+## Development checkpoint — 2027-01-01 (bounded terminal metadata compaction)
+
+A separate, bounded compaction pass now removes only aged standalone
+PDF tombstones after a read-only SQL check confirms a complete saved
+result or a consistent unscored terminal error. It never asks Redis
+for an original PDF job payload, never updates/deletes a SQL analysis,
+and keeps raw-source expiry independent of SQL availability. It uses a
+single Redis atomic compare-and-delete with the original terminal
+timestamp, source-expired marker, exact minimal tombstone, job name,
+lock and standalone-job/index checks. It refuses legacy IDs, parent,
+repeat, deduplication and dependency jobs and ambiguous queue membership.
+List checks are capped at 1,000 members each; large backlogs defer
+metadata compaction rather than perform unbounded list scans.
+
+The narrow Redis adapter removes the verified standalone job hash,
+its logs key and its failed sorted-set entry without emitting a new
+queue event. AppraisalIQ History uses PostgreSQL, not that event. This
+adapter assumes the installed BullMQ Redis key structure and must be
+revalidated when BullMQ/Redis is upgraded. It does not attempt generic
+BullMQ job removal or cleanup of historical queues.
+
+Real isolated Redis/PostgreSQL tests showed that an SQL connection
+failure left all tombstones intact; after reconnecting, only two
+consistent standalone terminal records were removed. An actual BullMQ
+retry placed a job in the waiting queue between SQL read and the
+atomic Redis mutation; the compactor refused it. Unresolved,
+dependent, unrelated, fresh, locked, waiting and active jobs survived;
+the saved SQL result and terminal error remained intact. No customer
+files, deployment, retention threshold, retry limits or billing changed.
+
+Old numeric jobs and ambiguous/inconsistent metadata still require a
+reviewed migration, not an indiscriminate purge. The bounded sweeps do
+not guarantee a wall-clock deadline while services are down or during
+large backlogs. Persistent backups, real infrastructure failover,
+vendor accuracy and private staging are open release gates.
+
+The actual API/worker timer run also passed: the aged failed synthetic
+PDF was expired, the History error was restored, and Redis terminal
+metadata disappeared without new failure traffic or another allowance
+consumption. Concurrent PDF uploads, Redis acknowledgement interruption,
+owner isolation, single/nested UAD processing and temporary file cleanup
+also passed. All 381 backend, 162 Python and 15 frontend tests passed
+(558 total); frontend lint and build passed.
