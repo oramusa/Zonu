@@ -17,11 +17,11 @@ import { attachPolicyReview } from './policyReview.js';
 import { pool, beginPdfProcessing, saveResult, markPdfTerminalError, listUnfinishedPdfCandidates } from './db.js';
 import { createPdfFailureSweep, reconcileTerminalPdfJob } from './pdfFailureReconciliation.js';
 import { createPdfSourceExpirySweep, PDF_QUEUE_RETENTION_OPTIONS, assertPdfSourceAvailable } from './pdfSourceExpiry.js';
-import { createPdfTombstoneCompactionSweep } from './pdfTombstoneCompaction.js';
+import { createPdfTombstoneCompactionSweep, createReferenceTombstoneCompactionSweep } from './pdfTombstoneCompaction.js';
 import { createRetentionReaders } from './pdfRetentionAudit.js';
 import { resolvePrivatePdfSource, readPrivatePdfSource, cleanupCommittedPrivatePdfSource,
   sweepCommittedPrivatePdfSources, privatePdfSourcesEnabled, getFailedPrivatePdfSource,
-  expireClaimedPrivatePdfSource, sweepClaimedPrivatePdfSources, sweepAbandonedPrivatePdfStages } from './privatePdfQueueSource.js';
+  expireClaimedPrivatePdfSource, sweepClaimedPrivatePdfSources, sweepAbandonedPrivatePdfStages, getRemovedPrivatePdfSourceMetadata } from './privatePdfQueueSource.js';
 import { createPrivatePdfFailureExpirySweep } from './privatePdfFailureExpiry.js';
 
 const connection = new IORedis(config.redisUrl, { maxRetriesPerRequest: null });
@@ -108,13 +108,17 @@ const compactTombstones = createPdfTombstoneCompactionSweep(producerConnection,
 const expireReferenceSources = privatePdfSourcesEnabled
   ? createPrivatePdfFailureExpirySweep(producerConnection,{getFailedSource:getFailedPrivatePdfSource,expireClaim:expireClaimedPrivatePdfSource})
   : null;
+const compactReferenceTombstones = privatePdfSourcesEnabled
+  ? createReferenceTombstoneCompactionSweep(producerConnection,getRemovedPrivatePdfSourceMetadata)
+  : null;
 let sweepTimer;
 function reconcileUnfinishedReports() {
   // Previously authorized SQL claims can be resumed independently of Redis.
   void sweepAbandonedPrivatePdfStages().catch(() => console.error('Abandoned private PDF stage sweep unavailable.'));
   void sweepClaimedPrivatePdfSources().catch(() => console.error('Claimed private PDF source sweep unavailable.'));
   if (!isPdfQueueReady()) return;
-  if (expireReferenceSources) void expireReferenceSources().catch(() => console.error('Private PDF expiry sweep unavailable.'));
+  if (expireReferenceSources) void expireReferenceSources().then(() => compactReferenceTombstones())
+    .catch(() => console.error('Private PDF expiry or compaction sweep unavailable.'));
   void sweepCommittedPrivatePdfSources().catch(() => console.error('Private PDF source cleanup sweep unavailable.'));
   void sweep().catch(() => console.error('PDF failure sweep unavailable.'));
   // Independent of PostgreSQL availability and new queue traffic.

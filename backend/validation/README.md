@@ -250,3 +250,27 @@ never-ready sources, durable claim retry, fresh/ready sources and
 normal producer operation. For the actual timer append
 `--private-source --private-stage-abandonment` to the disposable
 persistent restart harness. No production settings or real PDFs.
+
+### Reference-only tombstone compaction
+
+The development reference failure finalizer now stores the exact opaque
+source token and Redis finalization time as small metadata fields.
+Compaction requires a further 24-hour eligibility interval after
+finalization, an aged failed queue record, matching SQL source/owner,
+durable and correctly ordered readiness/expiry/removal timestamps, and
+a consistent terminal report. The Redis compare-and-delete checks the
+exact marker, minimal payload, claim index, lock, timestamp, job type,
+dependencies and conflicting queue memberships atomically. Legacy
+inline compaction refuses reference markers; older reference tombstones
+without the new evidence are deliberately retained. Only the queue
+hash, logs and failed membership are compacted; the SQL ledger and
+History remain.
+
+Run `NODE_ENV=test node validation/realReferenceTombstoneCompactionSmoke.mjs --disposable-local-services`
+on dedicated empty PostgreSQL/Redis. The fixture creates actual failed
+reference jobs, runs the real expiry lifecycle, tests fresh/aged
+finalization, wrong/missing reference, owner, report and removal
+evidence, pending claim, dependency, mixed membership, SQL outage,
+actual retry and concurrent marker change. For the ordinary worker
+timer append `--private-source --private-reference-compaction` to the
+disposable persistent restart harness. Both require synthetic data only.

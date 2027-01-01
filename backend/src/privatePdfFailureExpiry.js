@@ -15,7 +15,7 @@ if tonumber(score)>now-tonumber(ARGV[3]) then return 0 end
 if redis.call('EXISTS',KEYS[3])~=0 then return 0 end
 if redis.call('HGET',KEYS[2],'name')~='analyze-reference' then return 0 end
 if tonumber(redis.call('HGET',KEYS[2],'finishedOn'))~=tonumber(score) then return 0 end
-if redis.call('HGET',KEYS[2],'pdfSourceExpired')=='1' then return 0 end
+if redis.call('HGET',KEYS[2],'pdfSourceExpired')=='1' or redis.call('HEXISTS',KEYS[2],'pdfSourceExpiredRef')==1 then return 0 end
 local payload=redis.call('HGET',KEYS[2],'data')
 if not payload or string.len(payload)>131072 then return 0 end
 local ok,data=pcall(cjson.decode,payload)
@@ -37,7 +37,10 @@ if redis.call('EXISTS',KEYS[1])==1 then
   if redis.call('HGET',KEYS[1],'name')~='analyze-reference' or
      redis.call('HGET',KEYS[1],'data')~=ARGV[2] or
      redis.call('HGET',KEYS[1],'pdfSourceExpiryClaim')~='1' then return 0 end
-  redis.call('HSET',KEYS[1],'data',ARGV[3],'pdfSourceExpired','1')
+  local clock=redis.call('TIME')
+  local finalizedAt=tonumber(clock[1])*1000+math.floor(tonumber(clock[2])/1000)
+  redis.call('HSET',KEYS[1],'data',ARGV[3],'pdfSourceExpired','1',
+    'pdfSourceExpiredRef',ARGV[4],'pdfSourceExpiredAt',string.format('%.0f',finalizedAt))
   redis.call('HDEL',KEYS[1],'pdfSourceExpiryClaim')
 end
 redis.call('ZREM',KEYS[2],ARGV[1])
@@ -85,7 +88,7 @@ export function createPrivatePdfFailureExpirySweep(redis,{getFailedSource,expire
         try {
           if(!await expireClaim(candidate))continue;
           finalized+=Number(await redis.eval(FINALIZE,2,prefix+':'+analysisId,claims,
-            member,claimPayload(analysisId,sourceRef),JSON.stringify({analysisId,sourceExpired:true})));
+            member,claimPayload(analysisId,sourceRef),JSON.stringify({analysisId,sourceExpired:true}),sourceRef));
         } catch {console.error('Private PDF expiry claim will be retried.');}
       }
       claimOffset=pending.length===RETENTION_AUDIT_BATCH_SIZE?claimOffset+pending.length-finalized:0;

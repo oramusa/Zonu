@@ -100,6 +100,11 @@ test('development reference ledger enforces ownership, preserves uncertain/faile
   assert.ok(expired.expiry_claimed_at && expired.removed_at);
   await assert.rejects(api.resolvePrivatePdfSource({id:expiryId,name:'analyze-reference',data:{analysisId:expiryId,...expiry}}),/association is unavailable/);
   assert.equal(await api.expireClaimedPrivatePdfSource({analysisId:expiryId,...expiry}),true);
+  assert.equal((await api.getRemovedPrivatePdfSourceMetadata(expiryId,expiry.sourceRef)).status,'error');
+  assert.equal(await api.getRemovedPrivatePdfSourceMetadata(expiryId,randomUUID()),null);
+  assert.equal(await api.getRemovedPrivatePdfSourceMetadata(otherId,alternate.sourceRef),null);
+  await db.query('UPDATE analyses SET user_id=$2 WHERE id=$1',[expiryId,other]);
+  assert.equal(await api.getRemovedPrivatePdfSourceMetadata(expiryId,expiry.sourceRef),null);
 
 });
 

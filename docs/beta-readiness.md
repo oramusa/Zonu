@@ -608,3 +608,41 @@ unassociated files and empty-barrier/ledger capacity, reference
 tombstone compaction, managed storage/backup lifecycle, other upload
 paths, real ACI/TOTAL benchmark and production approval. No production
 schema, deployment, billing or real appraisal data changed.
+
+## Development checkpoint — 2027-01-01 (reference tombstone compaction)
+
+The development reference expiry finalizer now records its exact opaque
+source token and Redis finalization timestamp as small metadata fields.
+After a further 24-hour eligibility interval, a bounded compactor may
+remove a standalone failed queue tombstone only when the exact
+reference and terminal report owner match independently durable SQL
+readiness, expiry authorization and confirmed source removal evidence.
+The timestamps must be ordered; the report must have consistent
+terminal metadata. Atomic Redis checks compare the exact finalization
+markers, failed timestamp, minimal payload, absent outstanding claim,
+lock, dependencies and conflicting active/waiting membership. The
+legacy compactor refuses reference-specific markers. Historic reference
+tombstones without the new marker and time deliberately remain; no
+binding is inferred from their minimal payload.
+
+A real disposable PostgreSQL/Redis/BullMQ fixture finalized actual
+failed reference jobs and compacted only an eligible, aged matching
+record. Fresh markers, historic markerless records, wrong references
+or owners, missing reports/removal evidence, dependencies, a pending
+expiry claim, mixed queue membership, a SQL outage, an actual
+concurrent retry, and a changed marker were all preserved. The SQL
+ledger and terminal History row remained. Both original inline
+compaction and reference failure-expiry fixtures passed. The actual
+worker timer in the durable restart harness expired a synthetic failed
+reference, rejected a retry before parser access, then compacted its
+artificially aged finalization while preserving History, SQL removal
+evidence and allowance. A waiting report recovered in about 2 seconds;
+no paid AI calls or exact source PDF bytes appeared in plain AOF.
+
+All 395 backend, 162 Python and 16 frontend tests passed (573 total);
+frontend lint and build passed. Still open: ready-but-unconfirmed queue
+submissions, deletion of History after readiness, historic markerless
+tombstones, ledger and empty-barrier capacity, unassociated files,
+managed storage/backup lifecycle, other upload paths, real independent
+ACI/TOTAL benchmark and production approval. No production schema,
+deployment, billing or real appraisal data changed.

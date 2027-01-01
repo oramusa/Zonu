@@ -15,7 +15,7 @@ import { Queue } from 'bullmq';
 import jwt from 'jsonwebtoken';
 
 assert.ok(process.argv.includes('--disposable-local-services'));
-assert.ok(process.argv.slice(2).every(arg=>['--disposable-local-services','--active-crash','--private-source','--private-source-failure','--private-stage-abandonment'].includes(arg)));
+assert.ok(process.argv.slice(2).every(arg=>['--disposable-local-services','--active-crash','--private-source','--private-source-failure','--private-stage-abandonment','--private-reference-compaction'].includes(arg)));
 const pgBin=process.env.APPRAISAL_TEST_PG_BIN;
 const pgShare=process.env.APPRAISAL_TEST_PG_SHARE;
 const redisBin=process.env.APPRAISAL_TEST_REDIS_SERVER;
@@ -23,7 +23,8 @@ for(const path of [pgBin,pgShare,redisBin]) assert.ok(path&&isAbsolute(path),'Ex
 const dir=await mkdtemp(join(tmpdir(),'appraisal-persistent-smoke-'));
 const pgData=join(dir,'pgdata'), redisData=join(dir,'redis');
 const privateMode=process.argv.includes('--private-source');
-const failureMode=process.argv.includes('--private-source-failure');
+const compactionMode=process.argv.includes('--private-reference-compaction');
+const failureMode=process.argv.includes('--private-source-failure')||compactionMode;
 const abandonmentMode=process.argv.includes('--private-stage-abandonment');
 assert.ok(!(failureMode||abandonmentMode)||privateMode);
 const sourceDirectory=join(dir,'source-store');
@@ -267,6 +268,23 @@ try{
     assert.deepEqual(await allowance(),allowanceBeforeRetry);
     assert.equal((await get(owner,failed)).status,'error');
     console.log('PASS: actual worker timer expired the aged failed reference source, retained terminal report, rejected subsequent retry and consumed no additional allowance.');
+    if(compactionMode) {
+      const key='bull:appraisal-analysis:'+failed;
+      assert.equal(await redis.hget(key,'pdfSourceExpiredRef'),failedLedger.source_ref);
+      const finalized=Number(await redis.hget(key,'pdfSourceExpiredAt'));
+      assert.ok(finalized>timestamp);
+      // Age the synthetic failure and its finalization only, leaving the
+      // SQL proof intact. Ordinary worker scheduling must compact it.
+      await redis.zadd('bull:appraisal-analysis:failed',timestamp,failed);
+      await redis.hset(key,'finishedOn',timestamp,'pdfSourceExpiredAt',timestamp);
+      await eventually(()=>queue.getJobState(failed),v=>v==='unknown',40000);
+      const retainedLedger=await sourceRow(failed);
+      assert.ok(retainedLedger.removed_at&&retainedLedger.expiry_claimed_at);
+      assert.equal(retainedLedger.source_ref,failedLedger.source_ref);
+      assert.equal((await get(owner,failed)).status,'error');
+      assert.deepEqual(await allowance(),allowanceBeforeRetry);
+      console.log('PASS: actual worker timer compacted a finalized aged reference tombstone, retained History and SQL removal evidence, and preserved allowance.');
+    }
   }
   const expectedBarriers=[];
   if(abandonmentMode) {

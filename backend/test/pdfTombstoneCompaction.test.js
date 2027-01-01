@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
-import { createPdfTombstoneCompactionSweep, hasSafeTerminalReport } from '../src/pdfTombstoneCompaction.js';
+import { createPdfTombstoneCompactionSweep, createReferenceTombstoneCompactionSweep, hasSafeTerminalReport } from '../src/pdfTombstoneCompaction.js';
 
 const error={status:'error',hasResult:false,hasCompletion:true,hasError:true,hasScoreOrRecommendation:false};
 const done={status:'done',hasResult:true,hasCompletion:true,hasError:false};
@@ -49,4 +49,36 @@ test('SQL interruption or a concurrent Redis state change cannot authorize compa
   fail=false;
   assert.deepEqual(await compact(),{checked:1,compacted:0,busy:false});
   assert.equal(mutations,1);
+});
+
+
+test('reference compaction requires aged exact finalization markers and durable SQL proof',async()=>{
+  const ids=Array.from({length:5},()=>randomUUID()), ref=randomUUID();
+  const old='1999900000000', fresh='1999999999999';
+  const looked=[], mutated=[];
+  const redis={time:async()=>['2000000000','0'],
+    zrangebyscore:async()=>ids.flatMap(id=>[id,old]),
+    hget:async(key,field)=>{
+      const i=ids.indexOf(key.split(':').at(-1));
+      if(field==='name')return i===0?'analyze':'analyze-reference';
+      if(field==='pdfSourceExpired')return '1';
+      if(field==='pdfSourceExpiredRef')return i===1?null:ref;
+      if(field==='pdfSourceExpiredAt')return i===2?fresh:old;
+      throw Error('Unexpected metadata read');
+    },
+    eval:async(script,count,...args)=>{
+      assert.equal(count,16);
+      assert.match(script,/pdfSourceExpiredRef/);
+      assert.match(script,/pdfSourceExpiredAt/);
+      assert.match(script,/pdfSourceExpiryClaim/);
+      assert.equal(args[15],'bull:appraisal-analysis:private-source-expiry-claims');
+      assert.deepEqual(args.slice(16),[ids[4],Number(old),86400000,JSON.stringify({analysisId:ids[4],sourceExpired:true}),'analyze-reference',ref,old,JSON.stringify({analysisId:ids[4],sourceRef:ref})]);
+      mutated.push(args[16]);return 1;
+    }};
+  const compact=createReferenceTombstoneCompactionSweep(redis,async(id,sourceRef)=>{
+    looked.push([id,sourceRef]);return id===ids[3]?null:error;
+  });
+  assert.deepEqual(await compact(),{checked:5,compacted:1,busy:false});
+  assert.deepEqual(looked,[[ids[3],ref],[ids[4],ref]]);
+  assert.deepEqual(mutated,[ids[4]]);
 });

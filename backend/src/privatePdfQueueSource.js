@@ -241,3 +241,20 @@ export async function sweepAbandonedPrivatePdfStages() {
     }
   } finally { stagingSweeping = false; }
 }
+
+
+// Compaction requires both the exact finalized reference marker and
+// independently durable removal evidence for the current report owner.
+// The ledger remains after Redis compaction; no bytes are read here.
+export async function getRemovedPrivatePdfSourceMetadata(analysisId, sourceRef) {
+  if (!store) return null;
+  return (await pool.query(
+    `SELECT a.status, a.result_json IS NOT NULL AS "hasResult",
+       a.completed_at IS NOT NULL AS "hasCompletion", a.error_message IS NOT NULL AS "hasError",
+       (a.quality_score IS NOT NULL OR a.recommendation IS NOT NULL) AS "hasScoreOrRecommendation"
+     FROM private_pdf_sources s JOIN analyses a ON a.id=s.analysis_id AND a.user_id=s.owner_id
+     WHERE s.analysis_id=$1 AND s.source_ref=$2 AND s.ready_at IS NOT NULL
+       AND s.expiry_claimed_at IS NOT NULL AND s.removed_at IS NOT NULL
+       AND s.expiry_claimed_at >= s.ready_at AND s.removed_at >= s.expiry_claimed_at
+       AND s.staging_abandoned_at IS NULL`, [analysisId, sourceRef])).rows[0] ?? null;
+}

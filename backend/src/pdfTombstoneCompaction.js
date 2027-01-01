@@ -14,10 +14,21 @@ local clock = redis.call('TIME')
 local cutoff = tonumber(clock[1]) * 1000 + math.floor(tonumber(clock[2]) / 1000) - tonumber(ARGV[3])
 if tonumber(score) > cutoff then return 0 end
 if redis.call('EXISTS', KEYS[3]) ~= 0 then return 0 end
-if redis.call('HGET', KEYS[2], 'name') ~= 'analyze' then return 0 end
+if redis.call('HGET', KEYS[2], 'name') ~= ARGV[5] then return 0 end
 if tonumber(redis.call('HGET', KEYS[2], 'finishedOn')) ~= tonumber(score) then return 0 end
 if redis.call('HGET', KEYS[2], 'pdfSourceExpired') ~= '1' then return 0 end
 if redis.call('HGET', KEYS[2], 'data') ~= ARGV[4] then return 0 end
+if ARGV[5] == 'analyze-reference' then
+  if redis.call('HGET', KEYS[2], 'pdfSourceExpiredRef') ~= ARGV[6] or
+     redis.call('HGET', KEYS[2], 'pdfSourceExpiredAt') ~= ARGV[7] or
+     not tonumber(ARGV[7]) or tonumber(ARGV[7]) > cutoff or
+     redis.call('HEXISTS', KEYS[2], 'pdfSourceExpiryClaim') == 1 or
+     redis.call('ZSCORE', KEYS[16], ARGV[8]) then return 0 end
+else
+  if redis.call('HEXISTS', KEYS[2], 'pdfSourceExpiredRef') == 1 or
+     redis.call('HEXISTS', KEYS[2], 'pdfSourceExpiredAt') == 1 or
+     redis.call('HEXISTS', KEYS[2], 'pdfSourceExpiryClaim') == 1 then return 0 end
+end
 if redis.call('HEXISTS', KEYS[2], 'parentKey') == 1 or
    redis.call('HEXISTS', KEYS[2], 'parent') == 1 or
    redis.call('HEXISTS', KEYS[2], 'deid') == 1 or
@@ -46,9 +57,9 @@ export function hasSafeTerminalReport(row) {
      row.hasError === true && row.hasScoreOrRecommendation === false);
 }
 
-// SQL is read-only; expiry of raw bytes must remain independent of SQL.
+// Compaction only reads SQL; legacy inline expiry stays independent of SQL.
 // Failed SQL reads leave the Redis tombstone intact for a future scan.
-export function createPdfTombstoneCompactionSweep(redis, getReportMetadata, queuePrefix = 'bull:appraisal-analysis') {
+function createTombstoneSweep(redis, getReportMetadata, queuePrefix, referenceMode) {
   const failed = queuePrefix + ':failed';
   const age = FAILED_PDF_RETENTION_SECONDS * 1000;
   let offset = 0;
@@ -65,16 +76,33 @@ export function createPdfTombstoneCompactionSweep(redis, getReportMetadata, queu
         const id = entries[i], finishedAt = Number(entries[i + 1]);
         if (!UUID.test(id) || !Number.isFinite(finishedAt)) continue;
         const job = queuePrefix + ':' + id;
-        // Only read the one small marker. Do not fetch a job or its data.
+        // Read only small metadata fields. Never fetch a job or its data.
         if (await redis.hget(job, 'pdfSourceExpired') !== '1') continue;
-        if (!hasSafeTerminalReport(await getReportMetadata(id))) continue;
+        let reference, finalizedAt, claimMember;
+        if (referenceMode) {
+          if (await redis.hget(job, 'name') !== 'analyze-reference') continue;
+          reference = await redis.hget(job, 'pdfSourceExpiredRef');
+          finalizedAt = await redis.hget(job, 'pdfSourceExpiredAt');
+          // Old reference tombstones without the exact finalization
+          // evidence are intentionally retained. Retain new tombstones
+          // for a full additional 24 hours after finalization.
+          if (!UUID.test(reference ?? '') || !/^\d{1,16}$/.test(finalizedAt ?? '') ||
+              !Number.isSafeInteger(Number(finalizedAt)) || Number(finalizedAt) <= 0 ||
+              Number(finalizedAt) > cutoff) continue;
+          claimMember = JSON.stringify({analysisId:id,sourceRef:reference});
+        }
+        if (!hasSafeTerminalReport(await getReportMetadata(id, reference))) continue;
         const replacement = JSON.stringify({ analysisId: id, sourceExpired: true });
-        compacted += Number(await redis.eval(COMPACT_TOMBSTONE, 15,
-          failed, job, job + ':lock', job + ':logs',
+        const keys = [failed, job, job + ':lock', job + ':logs',
           job + ':dependencies', job + ':processed', job + ':failed', job + ':unsuccessful',
           queuePrefix + ':completed', queuePrefix + ':delayed', queuePrefix + ':prioritized', queuePrefix + ':waiting-children',
-          queuePrefix + ':active', queuePrefix + ':wait', queuePrefix + ':paused',
-          id, finishedAt, age, replacement));
+          queuePrefix + ':active', queuePrefix + ':wait', queuePrefix + ':paused'];
+        const args = [id, finishedAt, age, replacement, referenceMode ? 'analyze-reference' : 'analyze'];
+        if (referenceMode) {
+          keys.push(queuePrefix + ':private-source-expiry-claims');
+          args.push(reference, finalizedAt, claimMember);
+        }
+        compacted += Number(await redis.eval(COMPACT_TOMBSTONE, keys.length, ...keys, ...args));
       }
       const checked = entries.length / 2;
       // Removed entries no longer occupy a sorted-set rank.
@@ -84,4 +112,13 @@ export function createPdfTombstoneCompactionSweep(redis, getReportMetadata, queu
       running = false;
     }
   };
+}
+
+
+export function createPdfTombstoneCompactionSweep(redis, getReportMetadata, queuePrefix = 'bull:appraisal-analysis') {
+  return createTombstoneSweep(redis, getReportMetadata, queuePrefix, false);
+}
+
+export function createReferenceTombstoneCompactionSweep(redis, getRemovedSourceMetadata, queuePrefix = 'bull:appraisal-analysis') {
+  return createTombstoneSweep(redis, getRemovedSourceMetadata, queuePrefix, true);
 }
