@@ -29,10 +29,28 @@ const {bulkRouter} = await import('../src/routes/bulk.js');
 const {requireTrustedOrigin} = await import('../src/sessionCookie.js');
 const db = new PGlite();
 const originalQuery = pool.query;
-let server, revokeAfterLookup=null, lookupCount=0, failInsert=false, downgradeAfterLookup=false, failSave=false;
+let server, revokeAfterLookup=null, lookupCount=0, failInsert=false, downgradeAfterLookup=false, failSave=false, inspectWorkspace=false, inspectedFiles=0;
 try {
   await db.exec(await fs.readFile(new URL('../db/schema.sql', import.meta.url), 'utf8'));
   pool.query = async (sql, params) => {
+    if(inspectWorkspace && /INSERT INTO analyses/.test(sql)){
+      const dirs=(await fs.readdir(root)).filter(name=>name!==inputs.split('/').at(-1));
+      assert.equal(dirs.length,1);assert.match(dirs[0],/^appraisaliq-zip-/);
+      async function inspect(dir){
+        assert.equal((await fs.lstat(dir)).mode&0o777,0o700);
+        for(const entry of await fs.readdir(dir,{withFileTypes:true})){
+          const name=join(dir,entry.name);
+          if(entry.isDirectory())await inspect(name);
+          else {assert.ok(entry.isFile());assert.equal((await fs.lstat(name)).mode&0o777,0o600);inspectedFiles++;}
+        }
+      }
+      const workspace=join(root,dirs[0]);
+      const children=await fs.readdir(workspace);
+      assert.ok(children.some(name=>name.startsWith('bulk_')));
+      assert.ok(children.some(name=>name.startsWith('uad_')));
+      await inspect(workspace);
+    }
+
     if(failInsert && /INSERT INTO analyses/.test(sql)) throw new Error('Synthetic SQL error /tmp/PRIVATE_MARKER');
     if(failSave && /SET status = 'done', result_json/.test(sql)) {
       const row=(await db.query('SELECT file_name FROM analyses WHERE id=$1',[params[0]])).rows[0];
@@ -143,6 +161,15 @@ with zipfile.ZipFile(os.path.join(root,'large-total.zip'),'w',compression=zipfil
     assert.doesNotMatch(JSON.stringify(failed),/PRIVATE_MARKER|Synthetic SQL error/);
   } finally { failInsert=false; }
   for (let i=0;i<50 && (await fs.readdir(root)).length!==1;i++) await new Promise(r=>setTimeout(r,20));
+  assert.deepEqual(await fs.readdir(root),[inputs.split('/').at(-1)]);
+  inspectWorkspace=true;
+  try {
+    const inspected=await upload(alice,await oneZip('a.zip'));
+    assert.equal(inspected.status,200,JSON.stringify(inspected));
+    assert.equal(inspected.body.results[0].status,'done');
+    assert.ok(inspectedFiles>=3);
+  } finally {inspectWorkspace=false;}
+  for(let i=0;i<50&&(await fs.readdir(root)).length!==1;i++)await new Promise(r=>setTimeout(r,20));
   assert.deepEqual(await fs.readdir(root),[inputs.split('/').at(-1)]);
   // Same nested filename in simultaneous uploads; distinct payloads and owners.
   const [a,b]=await Promise.all([upload(alice,await oneZip('a.zip')),upload(bob,await oneZip('b.zip'))]);

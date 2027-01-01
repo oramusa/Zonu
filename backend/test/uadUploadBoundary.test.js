@@ -14,7 +14,7 @@ import { PGlite } from '@electric-sql/pglite';
 let root, db, server, base, pool, owner, orphan, individual, zip, signToken;
 let originalQuery, originalConnect;
 const previousTmp = process.env.TMPDIR;
-let injectedFailure = null, revokeAfterLookup = null, lookupCount = 0;
+let injectedFailure = null, revokeAfterLookup = null, lookupCount = 0, inspectWorkspace=false, inspectedFiles=0;
 
 before(async () => {
   root = await fs.mkdtemp(join(tmpdir(),'uad-upload-boundary-'));
@@ -34,6 +34,21 @@ before(async () => {
   db = new PGlite();
   await db.exec(await fs.readFile(new URL('../db/schema.sql',import.meta.url),'utf8'));
   pool.query = async (sql, params) => {
+    if(inspectWorkspace && /INSERT INTO analyses/.test(sql)){
+      const dirs=await fs.readdir(root);
+      assert.equal(dirs.length,1);
+      assert.match(dirs[0],/^appraisaliq-zip-/);
+      async function inspect(dir){
+        assert.equal((await fs.lstat(dir)).mode&0o777,0o700);
+        for(const entry of await fs.readdir(dir,{withFileTypes:true})){
+          const name=join(dir,entry.name);
+          if(entry.isDirectory())await inspect(name);
+          else {assert.ok(entry.isFile());assert.equal((await fs.lstat(name)).mode&0o777,0o600);inspectedFiles++;}
+        }
+      }
+      await inspect(join(root,dirs[0]));
+    }
+
     if (injectedFailure === 'account' && /FROM account_members am/.test(sql)) throw new Error('Synthetic account lookup failure');
     if (injectedFailure === 'insert' && /INSERT INTO analyses/.test(sql)) throw new Error('Synthetic insert failure /tmp/PRIVATE_MARKER');
     const result=await db.query(sql,params);
@@ -173,8 +188,11 @@ test('single UAD revalidates membership after upload and immediately before resu
   }
 });
 
-test('single UAD still saves a deterministic result and clears source files', async () => {
-  const response=await upload(owner);
+test('single UAD still saves a deterministic result and clears private source files', async () => {
+  inspectWorkspace=true;
+  let response;
+  try{response=await upload(owner);}finally{inspectWorkspace=false;}
+  assert.ok(inspectedFiles>=2);
   assert.equal(response.status,200,JSON.stringify(response));
   const row=(await db.query('SELECT user_id,status,result_json FROM analyses WHERE id=$1',[response.data.id])).rows[0];
   assert.equal(row.user_id,owner.id);

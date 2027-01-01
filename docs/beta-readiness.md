@@ -759,3 +759,32 @@ or paid AI.
 
 All 400 backend, 162 Python and 16 frontend regression tests passed
 (578 total); frontend lint and build passed.
+
+## Development checkpoint — 2027-01-01 (private UAD ZIP workspaces)
+
+Authenticated and authorized single-UAD and bulk uploads now create
+one opaque, mode-0700 temporary workspace per admitted multipart
+request. Multer retains its existing bounded disk-stream behavior,
+but its archive is precreated exclusively with mode 0600 under that
+workspace; client file names never determine disk locations. Outer
+and nested extraction directories remain inside the same request
+boundary, and archive extraction creates directories with mode 0700
+and files with mode 0600. Nested item cleanup does not affect other
+items or simultaneous uploads. The multipart failure path and all
+route handler outcomes (including no file) remove only their own
+workspace; no directory-wide age-based deletion was added.
+
+Real HTTP tests on isolated local services exercise simultaneous
+uploads with different bytes, explicit permissions and opaque names,
+malformed, missing, unexpected and oversized input, and a deliberate
+client disconnect during streaming. The actual single UAD route and
+bulk PGlite harness verify archive/extraction permissions, isolated
+nested files/results, and cleanup. Existing account, size limits,
+policy review, allowance and no-hosted-AI behavior are unchanged.
+This does not claim secure erasure or cleanup after process/host
+termination. Staging disk capacity, durable crash residue handling,
+privacy/backup policies, and real independent report benchmarks
+remain beta release gates. No production deployment or billing change.
+
+All 403 backend, 162 Python and 16 frontend regression tests passed
+(581 total); frontend lint and build passed.

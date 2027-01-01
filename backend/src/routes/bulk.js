@@ -11,10 +11,9 @@ import { Router } from 'express';
 import multer from 'multer';
 import fs from 'fs';
 import path from 'path';
-import os from 'os';
 import { requireAuth } from '../auth.js';
 import { config } from '../config.js';
-import { uploadBoundary } from '../middleware/uploadBoundary.js';
+import { privateZipStorage, privateZipUploadBoundary, privateZipWorkspace, cleanupPrivateZipUpload } from '../middleware/privateZipUpload.js';
 import { isValidPdfBuffer, isValidZipBuffer } from '../pdfValidation.js';
 import { aiLimiter } from '../middleware/rateLimit.js';
 import { extractZipFile } from '../zipExtract.js';
@@ -77,7 +76,7 @@ export function findZipsRecursive(dir) {
 // Only one outer ZIP can reach disk. Reject legacy raw-file streams before
 // storage, instead of accepting up to 500 individual 2 GB files.
 const upload = multer({
-  dest: os.tmpdir(),
+  storage: privateZipStorage,
   limits: { fileSize: config.maxBulkZipSizeMb * 1024 ** 2, files: 2, fields: 0, parts: 3 },
   fileFilter: (req, file, callback) => {
     if (file.fieldname === 'files') {
@@ -86,7 +85,7 @@ const upload = multer({
     callback(null, true);
   },
 });
-const uploadFields = uploadBoundary(
+const uploadFields = privateZipUploadBoundary(
   upload.fields([{ name: 'file', maxCount: 1 }, { name: 'files', maxCount: 1 }]),
   config.maxBulkZipSizeMb,
 );
@@ -137,12 +136,12 @@ async function canProcessBulk(userId, accountId) {
   return !!account && account.id === accountId && account.plan !== 'individual';
 }
 
-async function processOneUadSubZip(userId, accountId, zipPath, fileName) {
+async function processOneUadSubZip(userId, accountId, zipPath, fileName, workspace) {
   let extractDir = null;
   let analysisId = null;
   try {
     if (!await canProcessBulk(userId, accountId)) return {fileName,status:'error',error:ACCOUNT_CHANGED};
-    extractDir = fs.mkdtempSync(path.join(os.tmpdir(), 'uad_'));
+    extractDir = fs.mkdtempSync(path.join(workspace, 'uad_'));
     if (fs.statSync(zipPath).size > config.maxUadZipSizeMb * 1024 ** 2) {
       return { fileName, status: 'error', error: 'Nested UAD ZIP exceeds the local file size limit.' };
     }
@@ -189,13 +188,13 @@ async function processOneUadSubZip(userId, accountId, zipPath, fileName) {
 
 // UAD bundles complete in the request. Historical async job rows remain
 // readable through GET /bulk, but new requests never submit hosted batches.
-async function submitUadSubZips(userId, accountId, res, zipEntries) {
+async function submitUadSubZips(userId, accountId, res, zipEntries, workspace) {
   const results = new Array(zipEntries.length);
   let nextIndex = 0;
   async function worker() {
     while (nextIndex < zipEntries.length) {
       const i = nextIndex++;
-      results[i] = await processOneUadSubZip(userId, accountId, zipEntries[i].fullPath, zipEntries[i].fileName);
+      results[i] = await processOneUadSubZip(userId, accountId, zipEntries[i].fullPath, zipEntries[i].fileName, workspace);
     }
   }
   const workers = [];
@@ -235,16 +234,11 @@ bulkRouter.post('/bulk', requireAuth, blockIndividualPlanBulk, aiLimiter, upload
   const zipFile = req.files && req.files.file && req.files.file[0];
   const rawFiles = (req.files && req.files.files) || [];
 
-  if (!zipFile && rawFiles.length === 0) {
-    return res.status(400).json({ error: 'No file uploaded.' });
-  }
-
-  const cleanupPaths = [];
-  if (zipFile) cleanupPaths.push(zipFile.path);
-  for (const f of rawFiles) cleanupPaths.push(f.path);
-
   let extractDir = null;
   try {
+    if (!zipFile && rawFiles.length === 0) {
+      return res.status(400).json({ error: 'No file uploaded.' });
+    }
     if (!await canProcessBulk(req.user.id, req.uploadAccountId)) {
       return res.status(403).json({error:ACCOUNT_CHANGED});
     }
@@ -256,7 +250,7 @@ bulkRouter.post('/bulk', requireAuth, blockIndividualPlanBulk, aiLimiter, upload
     }
     // Never share an extraction directory between requests. A timestamp alone
     // can collide when two users upload in the same millisecond.
-    extractDir = fs.mkdtempSync(path.join(os.tmpdir(), 'bulk_'));
+    extractDir = fs.mkdtempSync(path.join(privateZipWorkspace(req), 'bulk_'));
 
     const userId = req.user.id;
 
@@ -295,7 +289,7 @@ bulkRouter.post('/bulk', requireAuth, blockIndividualPlanBulk, aiLimiter, upload
         if (!await canProcessBulk(userId, req.uploadAccountId)) {
           return res.status(403).json({error:ACCOUNT_CHANGED});
         }
-        await submitUadSubZips(userId, req.uploadAccountId, res, zipEntries);
+        await submitUadSubZips(userId, req.uploadAccountId, res, zipEntries, privateZipWorkspace(req));
         return;
       }
 
@@ -308,8 +302,7 @@ bulkRouter.post('/bulk', requireAuth, blockIndividualPlanBulk, aiLimiter, upload
     if (failure.status === 500) console.error('Bulk UAD upload processing failed');
     return res.status(failure.status).json({error:failure.message});
   } finally {
-    await Promise.all(cleanupPaths.map(p => removeTemporaryPath(p)));
-    if (extractDir) await removeTemporaryPath(extractDir, true);
+    await cleanupPrivateZipUpload(req);
   }
 });
 

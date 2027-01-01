@@ -57,7 +57,7 @@ function safeDestination(root, name) {
 async function extractDirectory(directory, extractDir, options = {}) {
   const limits = { ...ZIP_LIMITS, ...options };
   const root = path.resolve(extractDir);
-  fs.mkdirSync(root, { recursive: true });
+  fs.mkdirSync(root, { recursive: true, mode: 0o700 });
   if (fs.lstatSync(root).isSymbolicLink()) throw new Error('ZIP destination must not be a symbolic link');
   if (directory.files.length > limits.maxEntries) throw resourceLimit('ZIP has too many entries');
   const targets = new Set();
@@ -81,7 +81,7 @@ async function extractDirectory(directory, extractDir, options = {}) {
     let current = root;
     for (const part of path.relative(root, path.dirname(dest)).split(path.sep).filter(Boolean)) {
       current = path.join(current, part);
-      if (!fs.existsSync(current)) fs.mkdirSync(current);
+      if (!fs.existsSync(current)) fs.mkdirSync(current, { mode: 0o700 });
       if (fs.lstatSync(current).isSymbolicLink() || !fs.lstatSync(current).isDirectory()) throw new Error('Unsafe ZIP destination directory');
     }
     let fileBytes = 0;
@@ -92,7 +92,7 @@ async function extractDirectory(directory, extractDir, options = {}) {
       else callback(null, chunk);
     } });
     // Exclusive create also rejects existing files and symlinks.
-    const handle = await fs.promises.open(dest, 'wx');
+    const handle = await fs.promises.open(dest, 'wx', 0o600);
     try {
       await pipeline(entry.stream(), counter, handle.createWriteStream());
     } catch (err) {

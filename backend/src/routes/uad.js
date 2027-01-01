@@ -28,10 +28,9 @@ import { Router } from 'express';
 import multer from 'multer';
 import fs from 'fs';
 import path from 'path';
-import os from 'os';
 import { config } from '../config.js';
 import { requireAuth } from '../auth.js';
-import { uploadBoundary } from '../middleware/uploadBoundary.js';
+import { privateZipStorage, privateZipUploadBoundary, privateZipWorkspace, cleanupPrivateZipUpload } from '../middleware/privateZipUpload.js';
 import { isValidZipBuffer } from '../pdfValidation.js';
 import { ingestUadZip } from '../uadIngestion.js';
 import { computeScore, buildBiasAnalysis } from '../scoring.js';
@@ -45,10 +44,10 @@ import { publicUadUploadError } from '../uadUploadErrors.js';
 // ZIP shouldn't be buffered in RAM per concurrent upload the way
 // analyze.js's small single-PDF memory storage is fine to do.
 const upload = multer({
-  dest: os.tmpdir(),
+  storage: privateZipStorage,
   limits: { fileSize: config.maxUadZipSizeMb * 1024 ** 2, files: 1, fields: 1, fieldSize: 64 * 1024, parts: 3 },
 });
-const uploadSingle = uploadBoundary(upload.single('file'), config.maxUadZipSizeMb);
+const uploadSingle = privateZipUploadBoundary(upload.single('file'), config.maxUadZipSizeMb);
 
 export const uadRouter = Router();
 uadRouter.use(requireAuth);
@@ -62,23 +61,13 @@ const requireUadAccount = asyncHandler(async (req, res, next) => {
   next();
 });
 
-async function removeTemporaryPath(filePath, recursive = false) {
-  if (!filePath) return;
-  try {
-    await fs.promises.rm(filePath, { recursive, force: true });
-  } catch {
-    // Do not expose source paths or report contents in logs.
-    console.error('UAD upload temporary-file cleanup failed');
-  }
-}
-
 uadRouter.post('/uad', requireUadAccount, uploadSingle, asyncHandler(async (req, res, next) => {
-  if (!req.file) return res.status(400).json({ error: 'No file uploaded.' });
   let extractDir = null;
   let analysisId = null;
   // The handler owns the uploaded temporary file immediately. All returns
   // and errors, including failures before extraction, must reach finally.
   try {
+    if (!req.file) return res.status(400).json({ error: 'No file uploaded.' });
     const fields = req.body ?? {};
     if (Object.keys(fields).some(key => key !== 'policyContext') ||
         (Object.hasOwn(fields, 'policyContext') && typeof fields.policyContext !== 'string')) {
@@ -119,7 +108,7 @@ uadRouter.post('/uad', requireUadAccount, uploadSingle, asyncHandler(async (req,
     }
 
     // Request-private extraction directory; never reuse a timestamp path.
-    extractDir = fs.mkdtempSync(path.join(os.tmpdir(), 'uad_'));
+    extractDir = fs.mkdtempSync(path.join(privateZipWorkspace(req), 'uad_'));
     const buffer = fs.readFileSync(req.file.path);
     const result = await ingestUadZip(buffer, extractDir);
 
@@ -183,9 +172,6 @@ uadRouter.post('/uad', requireUadAccount, uploadSingle, asyncHandler(async (req,
     if (failure.status === 500) console.error('UAD upload processing failed');
     return res.status(failure.status).json({error:failure.message});
   } finally {
-    await Promise.all([
-      removeTemporaryPath(req.file.path),
-      removeTemporaryPath(extractDir, true),
-    ]);
+    await cleanupPrivateZipUpload(req);
   }
 }));
