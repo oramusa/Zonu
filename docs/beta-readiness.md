@@ -60,3 +60,25 @@ processing, or failed records. It shows a status without a score, report view,
 or sharing action; a Refresh control and a fresh fetch when returning to History
 allow the user to check for a recovered result. Browser checks use the built
 frontend and isolated synthetic account and verify these states.
+
+## Development checkpoint — 2027-01-01 (single PDF upload boundary)
+
+The existing 15 MB legacy PDF limit is unchanged. The route now authenticates
+and checks account membership before accepting multipart report bytes, then
+revalidates the same account after parsing and before consuming allowance.
+Multipart intake permits one file and at most one 64 KiB JSON `policyContext`
+form field. Invalid MIME/signature, unsupported or repeated fields, malformed
+multipart framing, and oversized files return actionable HTTP 400/413 responses;
+missing or changed account membership returns 403. Inputs rejected at this
+boundary do not create an analysis row, consume allowance, or enter the queue. This does not
+change pricing, credit rules, or the worker's actual PDF parser limits.
+
+The isolated HTTP/PGlite regression harness uses a scaled-down 64 KiB cap to
+exercise oversize and near-limit cases, tests a membership revocation between
+checks, verifies zero rejected-input row/allowance/queue mutation, and verifies
+a valid PDF queue payload and existing allowance exhaustion behavior. Actual
+Redis, concurrent host memory budgets, and production staging are separate
+release gates; signature validation alone does not prove a PDF is well-formed.
+
+Single Upload and Batch Mode display the existing PDF size limit; the server
+continues to be the enforcement authority.

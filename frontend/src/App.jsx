@@ -1924,7 +1924,7 @@ export default function App() {
                     onClick={function () { document.getElementById("fileInput").click(); }}>
                     <div style={{ width: 48, height: 48, borderRadius: radius, background: colors.paper2, display: "flex", alignItems: "center", justifyContent: "center", margin: "0 auto 16px", fontSize: 20 }}>📄</div>
                     <div style={headingMono({ fontSize: 16, marginBottom: 6 })}>Upload PDF</div>
-                    <div style={{ color: colors.inkMuted, marginBottom: 18, fontSize: 13.5 }}>Drag and drop, or click to select a single PDF appraisal report</div>
+                    <div style={{ color: colors.inkMuted, marginBottom: 18, fontSize: 13.5 }}>Drag and drop, or click to select a single PDF appraisal report (15 MB limit)</div>
                     <div style={btnPrimary({ display: "inline-block", padding: "10px 24px" })}>Select PDF</div>
                     <input id="fileInput" type="file" accept="application/pdf" style={{ display: "none" }} onChange={function (e) { if (e.target.files[0]) processFile(e.target.files[0]); }} />
                   </div>
@@ -1980,7 +1980,7 @@ export default function App() {
                   onClick={function () { document.getElementById("batchInput").click(); }}>
                   <div style={{ width: 48, height: 48, borderRadius: radius, background: colors.paper2, display: "flex", alignItems: "center", justifyContent: "center", margin: "0 auto 16px", fontSize: 20 }}>📁</div>
                   <div style={headingMono({ fontSize: 16, marginBottom: 6 })}>Upload Multiple 1004 Forms</div>
-                  <div style={{ color: colors.inkMuted, marginBottom: 18, fontSize: 13.5 }}>Drag & drop several PDFs, or click to select multiple files</div>
+                  <div style={{ color: colors.inkMuted, marginBottom: 18, fontSize: 13.5 }}>Drag & drop several PDFs, or click to select multiple files (15 MB per PDF)</div>
                   <div style={btnPrimary({ display: "inline-block", padding: "10px 24px" })}>Select PDFs</div>
                   <input id="batchInput" type="file" accept="application/pdf" multiple style={{ display: "none" }} onChange={function (e) { var fs = Array.from(e.target.files || []); if (fs.length) processBatch(fs); }} />
                 </div>

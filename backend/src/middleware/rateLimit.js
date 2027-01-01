@@ -29,9 +29,9 @@ export const signupLimiter = rateLimit({
   message: { error: 'Too many attempts. Please try again in 15 minutes.' },
 });
 
-// Looser but still bounded limit for routes that call the Anthropic API
-// (routes/analyze.js, routes/bulk.js's PDF/Batch-API path) — protects
-// against runaway API spend from a single account, not just abuse.
+// Historical export name retained for compatibility. The upload limiter
+// protects local PDF/UAD processing resources and queue capacity; it does
+// not imply an external AI call.
 // Keyed by user id, not IP: requireAuth runs BEFORE aiLimiter on these
 // routes specifically (see route definitions), so req.user is always
 // populated by the time this fires — the IP fallback below only matters
@@ -41,7 +41,7 @@ export const aiLimiter = rateLimit({
   max: 50, // 50 requests per hour — tune against real usage patterns
   standardHeaders: true,
   legacyHeaders: false,
-  message: { error: 'Rate limit exceeded for AI-powered endpoints.' },
+  message: { error: 'Upload request limit exceeded. Please try again later.' },
   // Real bug found 2026-07-16, fixed here: a raw `req.ip` fallback throws
   // express-rate-limit v8's ERR_ERL_KEY_GEN_IPV6 validation error at startup
   // — different string representations of the same IPv6 address (or

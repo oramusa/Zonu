@@ -10,9 +10,15 @@ export function uploadBoundary(middleware, sizeMb) {
     }
     if (err instanceof multer.MulterError) {
       if (err.code === 'LIMIT_FILE_SIZE') {
-        return res.status(413).json({ error: `Upload exceeds the ${sizeMb} MB file size limit. Please split the bundle or use a smaller file.` });
+        return res.status(413).json({ error: `Upload exceeds the ${sizeMb} MB file size limit. Please use a smaller file.` });
       }
       return res.status(400).json({ error: 'Upload contains unsupported or too many multipart fields. Select one supported file.' });
+    }
+    // Busboy reports malformed multipart framing as ordinary Error objects,
+    // not MulterError. Match only known parser errors; do not mask I/O or
+    // database failures as invalid client input.
+    if (['Multipart: Boundary not found', 'Unexpected end of form', 'Unexpected end of file', 'Malformed part header'].includes(err.message)) {
+      return res.status(400).json({ error: 'Invalid or incomplete multipart upload. Select the file again.' });
     }
     next(err);
   });

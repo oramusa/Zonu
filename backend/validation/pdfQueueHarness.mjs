@@ -173,6 +173,9 @@ try {
     await page.type('input[type=password]', password);
     await click('Sign In');
     await contains(owner.email);
+    await contains('15 MB limit');
+    await click('Batch Mode');
+    await contains('15 MB per PDF');
     await click('History');
     await contains('synthetic.pdf');
     await contains('Not Scored');

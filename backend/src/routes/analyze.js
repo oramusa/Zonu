@@ -6,16 +6,29 @@ import { analysisQueue } from '../queue.js';
 import { requireAuth } from '../auth.js';
 import { isValidPdfBuffer } from '../pdfValidation.js';
 import { aiLimiter } from '../middleware/rateLimit.js';
+import { uploadBoundary } from '../middleware/uploadBoundary.js';
 import { asyncHandler } from '../middleware/asyncHandler.js';
 import { normalizePolicyContext } from '../submissionPolicy.js';
 
 import { validateRiskThresholds } from '../localRiskProfile.js';
 
-const upload = multer({ limits: { fileSize: config.maxFileSizeMb * 1024 * 1024 } });
+// The PDF path uses memory storage. Bound both files and metadata so a
+// signed-in caller cannot bypass the file cap with arbitrary form fields.
+const upload = multer({
+  limits: { fileSize: config.maxFileSizeMb * 1024 ** 2, files: 1, fields: 1, fieldSize: 64 * 1024, parts: 3 },
+});
+const uploadSingle = uploadBoundary(upload.single('file'), config.maxFileSizeMb);
 export const analyzeRouter = Router();
 // requireAuth is applied per-route below (not router-wide), and runs BEFORE
 // aiLimiter on the POST route — aiLimiter's keyGenerator (rateLimit.js)
 // keys by req.user.id, which only exists once requireAuth has populated it.
+
+const requirePdfAccount = asyncHandler(async (req, res, next) => {
+  const account = await getAccountForUser(req.user.id);
+  if (!account) return res.status(403).json({ error: 'Account required' });
+  req.uploadAccountId = account.id;
+  next();
+});
 
 async function analyzeHandler(req, res, next) {
   try {
@@ -29,18 +42,23 @@ async function analyzeHandler(req, res, next) {
     }
 
     const userId = req.user.id;
+    const fields = req.body ?? {};
+    if (Object.keys(fields).some(key => key !== 'policyContext') ||
+        (Object.hasOwn(fields, 'policyContext') && typeof fields.policyContext !== 'string')) {
+      return res.status(400).json({ error: 'Only the policyContext JSON text field is supported.' });
+    }
     let policyContext;
-    try { policyContext = normalizePolicyContext(req.body?.policyContext || {}); }
+    try { policyContext = normalizePolicyContext(fields.policyContext ?? {}); }
     catch (err) { return res.status(400).json({ error: err.message }); }
 
-    // Usage-based enforcement for Individual $19/mo accounts — same gate as
-    // bulk.js's per-file loop, but this path is naturally 1 upload : 1
-    // check, no loop/refund complexity needed. Checked before creating the
-    // analyses row / enqueueing, matching bulk.js's "check before
-    // submitting to Anthropic" ordering. Team/Enterprise accounts are
-    // untouched (this billing model is Individual-plan-specific).
+    // Preserve the existing PDF allowance gate. Invalid input is rejected
+    // before allowance consumption, row creation, or queue submission.
+    // A slow upload may outlive the user's membership. Revalidate the same
+    // account before consuming capacity or reading its risk profile.
     const account = await getAccountForUser(userId);
-    if (!account) return res.status(403).json({ error: 'Account required' });
+    if (!account || account.id !== req.uploadAccountId) {
+      return res.status(403).json({ error: 'Upload account changed. Please sign in again.' });
+    }
     const { rows: profiles } = await pool.query('SELECT thresholds FROM account_risk_profiles WHERE account_id = $1', [account.id]);
     const riskThresholds = validateRiskThresholds(profiles[0]?.thresholds ?? {});
     {
@@ -94,7 +112,7 @@ const getAnalysisHandler = asyncHandler(async (req, res) => {
 // aiLimiter only, not the GET poll route below — that's hit every 3s per
 // in-flight analysis by the frontend's poll loop and would blow through
 // any reasonable request budget if limited the same way.
-analyzeRouter.post('/analyze', requireAuth, aiLimiter, upload.single('file'), analyzeHandler);
+analyzeRouter.post('/analyze', requireAuth, aiLimiter, requirePdfAccount, uploadSingle, analyzeHandler);
 
 // GET /api/analyze/:id — poll for status/result
 analyzeRouter.get('/analyze/:id', requireAuth, getAnalysisHandler);
