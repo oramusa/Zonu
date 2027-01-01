@@ -233,15 +233,41 @@ def description_fields(lines, ws, page_no, vertical_edges, chars, centers, ac, a
     return result
 
 
+COORDINATE_HEADER = re.compile(
+    r"FEATURE\s+SUBJECT\s+COMPARABLE SALE #\s*(\d{1,3})\s+COMPARABLE SALE #\s*(\d{1,3})\s+COMPARABLE SALE #\s*(\d{1,3})", re.I)
+UNNUMBERED_COORDINATE_HEADER = re.compile(
+    r"FEATURE\s+SUBJECT(?:\s+COMPARABLE SALE #){3}", re.I)
+
+
+def coordinate_headers(lines, ws):
+    """Recover explicit header numbers on the same physical row as printed labels."""
+    result = []
+    for i, line in enumerate(lines):
+        raw = clean(line["text"])
+        if COORDINATE_HEADER.fullmatch(raw):
+            result.append((i, COORDINATE_HEADER.fullmatch(raw), raw,
+                           [line[k] for k in ("x0","top","x1","bottom")]))
+        elif UNNUMBERED_COORDINATE_HEADER.fullmatch(raw):
+            # Some text layers split digits from static labels by font/baseline.
+            # Require all words on the actual header row, in horizontal order.
+            selected = sorted(words(ws, (line["x0"]-2, line["top"]-1,
+                                         line["x1"]+20, line["bottom"]+1)),
+                              key=lambda w:w["x0"])
+            joined = clean(" ".join(w["text"] for w in selected))
+            match = COORDINATE_HEADER.fullmatch(joined)
+            if match:
+                result.append((i, match, joined,
+                    [min(w["x0"] for w in selected), min(w["top"] for w in selected),
+                     max(w["x1"] for w in selected), max(w["bottom"] for w in selected)]))
+    return result
+
+
 def coordinate_grid(lines, ws, page_no, edges=(), vertical_edges=(), chars=()):
-    """Conservative partial extraction for a complex three-comparable main grid."""
-    header_pattern = re.compile(
-        r"FEATURE\s+SUBJECT\s+COMPARABLE SALE #\s*(\d{1,3})\s+COMPARABLE SALE #\s*(\d{1,3})\s+COMPARABLE SALE #\s*(\d{1,3})", re.I)
-    headers = [(i, m) for i, line in enumerate(lines)
-               if (m := header_pattern.fullmatch(clean(line["text"])))]
+    """Conservative partial extraction of a three-slot main or continuation grid."""
+    headers = coordinate_headers(lines, ws)
     if len(headers) != 1:
         return None
-    start, match = headers[0]
+    start, match, header_raw, header_bbox = headers[0]
     numbers = [int(n) for n in match.groups()]
     if numbers[0] < 1 or numbers != list(range(numbers[0], numbers[0]+3)):
         return None
@@ -281,6 +307,8 @@ def coordinate_grid(lines, ws, page_no, edges=(), vertical_edges=(), chars=()):
         group = sw[j+1:starts[i+1] if i < 3 else len(sw)]
         if i == 0 and (not group or clean(" ".join(w["text"] for w in group)).upper() in ("N/A", "NA", "N / A")):
             amounts.append(None)
+        elif i > 0 and numbers[0] > 1 and not group:
+            amounts.append(None)
         elif len(group) == 1 and re.fullmatch(NUMBER, group[0]["text"]):
             amounts.append(group[0])
         else:
@@ -311,6 +339,10 @@ def coordinate_grid(lines, ws, page_no, edges=(), vertical_edges=(), chars=()):
         raw = clean(" ".join(w["text"] for w in selected))
         match = re.fullmatch(rf"({NUMBER})\s*sq\.?\s*ft\.?", raw, re.I)
         if not match or not selected:
+            if i > 0 and numbers[0] > 1 and amounts[i] is None and re.fullmatch(r"sq\.?\s*ft\.?", raw, re.I):
+                areas.append(dict(raw="", value=None, status="missing", page=page_no,
+                                  bbox=[left,gla["top"],right,gla["bottom"]]))
+                continue
             return None
         box = [min(w["x0"] for w in selected), min(w["top"] for w in selected),
                max(w["x1"] for w in selected), max(w["bottom"] for w in selected)]
@@ -525,8 +557,33 @@ def coordinate_grid(lines, ws, page_no, edges=(), vertical_edges=(), chars=()):
     comps = []
     for i in range(3):
         ne, ve, gross = totals(i)
-        comps.append(dict(number=numbers[i], numberEvidence=dict(raw=lines[start]["text"], value=numbers[i],
-            status="extracted", page=page_no, bbox=[lines[start][k] for k in ("x0","top","x1","bottom")]),
+        if numbers[0] > 1 and amounts[i+1] is None and areas[i+1]["status"] == "missing":
+            # Do not fabricate a comparable from a template-only text layer.
+            # A blank sale price is not enough: scan the entire printed grid
+            # column for content beyond the known template tokens.
+            # Currency markers are interior to each slot. Require actual
+            # vertical grid borders before excluding any source slot.
+            y = (sale["top"]+sale["bottom"])/2
+            borders = sorted(e["x0"] for e in vertical_edges if e["top"] <= y <= e["bottom"])
+            before = [x for x in borders if x < centers[i+1]]
+            after = [x for x in borders if x > ac[i]]
+            if not before or not after or adjusted is None:
+                return None
+            left, right = max(before), min(after)
+            if not 100 <= right-left <= 160:
+                return None
+            slot_words = words(ws, (left, header_bbox[3]+1, right, adjusted["bottom"]+2))
+            template_words = {"DESCRIPTION", "+(-)", "$", "Adjustment", "sq.ft.", "Total", "Bdrms.",
+                              "Baths", "+", "-", "Net", "Gross", "Adj.", "%"}
+            # In the upper identity and price block only currency/unit tokens
+            # are printed in an empty comparable slot.
+            if any(w["text"] not in template_words
+                   or (w["top"] < adj["top"]-2 and w["text"] not in {"$", "sq.ft."})
+                   for w in slot_words):
+                return None
+            continue
+        comps.append(dict(number=numbers[i], numberEvidence=dict(raw=header_raw, value=numbers[i],
+            status="extracted", page=page_no, bbox=header_bbox),
             fields=dict(salePrice=from_word(amounts[i+1]), grossLivingArea=areas[i+1],
                         netAdjustment=ne, adjustedValue=ve, pricePerSqFt=printed[i+1]), descriptions=descriptions[i+1], adjustments=individual(i), grossAdjustmentPercent=gross))
     return dict(subject=areas[0], subjectDescriptions=descriptions[0], comps=comps, partial=True, subjectSalePrice=from_word(amounts[0]), subjectPricePerSqFt=printed[0])
@@ -1930,7 +1987,7 @@ def parse(path):
                     out["comparables"].extend(g["comps"])
                 elif found or (
                     any(re.search(r"\bFEATURE\b", line["text"], re.I)
-                        and COMP.search(line["text"]) for line in lines)
+                        and (COMP.search(line["text"]) or UNNUMBERED_COORDINATE_HEADER.fullmatch(clean(line["text"]))) for line in lines)
                     or (COMP.search(page_text)
                         and re.search(r"\bVALUE ADJUSTMENTS\b", page_text, re.I)
                         and re.search(r"\b(?:DESCRIPTION|Net Adjustment)\b", page_text, re.I))
