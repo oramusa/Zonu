@@ -28,9 +28,9 @@ function dispatch() {
     }).catch(err=>failed.set(task.data.analysisId,err)).finally(()=>{running--;dispatch();});
   }
 }
-mock.module('ioredis',{defaultExport:class Redis{}});
+mock.module('ioredis',{defaultExport:class Redis{status='ready';}});
 mock.module('bullmq',{namedExports:{
-  Queue:class Queue{async add(name,data){queued.push({name,data,enqueued:performance.now()});setImmediate(dispatch);return {id:data.analysisId};}},
+  Queue:class Queue{on(){};async add(name,data){queued.push({name,data,enqueued:performance.now()});setImmediate(dispatch);return {id:data.analysisId};}},
   Worker:class Worker{constructor(name,fn,options){processor=fn;workerConcurrency=options.concurrency;}on(){}}
 }});
 mock.module('@anthropic-ai/sdk',{defaultExport:class Anthropic{constructor(){providerCalls++;throw new Error('Hosted AI forbidden');}}});

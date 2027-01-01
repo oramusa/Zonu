@@ -56,3 +56,30 @@ production services or real appraisal reports. The benchmark covers
 1/2/4 simultaneous uploads with a simulated two-worker limit, actual
 local parse and persistence, owner isolation, and temporary-file cleanup.
 See [measured results and limitations](../../docs/upload-throughput.md).
+
+## Real Redis/PostgreSQL queue smoke (disposable local services only)
+
+This is opt-in. Do not point it at existing development or production data.
+With Docker available, create fresh loopback-only containers (no volumes):
+
+```sh
+docker run --rm -d --name appraisal-smoke-pg -p 127.0.0.1:55432:5432 \
+  -e POSTGRES_DB=appraisal_smoke -e POSTGRES_USER=appraisal_smoke \
+  -e POSTGRES_PASSWORD=appraisal_smoke postgres:16
+docker run --rm -d --name appraisal-smoke-redis -p 127.0.0.1:56379:6379 \
+  redis:7 redis-server --save '' --appendonly no
+# From backend, after PostgreSQL and Redis report ready:
+node validation/realQueueSmoke.mjs --disposable-local-services
+# Always remove the disposable services after testing:
+docker stop appraisal-smoke-pg appraisal-smoke-redis
+```
+
+Install the existing Node and local Python test dependencies first. The script
+refuses a non-empty test database or Redis logical DB, uses fixed loopback
+ports and test-only credentials, ignores production connection settings, and
+starts the real API/worker with a clean environment. It checks synthetic
+concurrent uploads, ownership, completed-job payload removal, failed retries,
+and parser temporary-file cleanup. No hosted AI calls are expected. The script
+leaves synthetic records only in the disposable containers for inspection;
+stop them after the run. A passing result is not a production failover,
+load-capacity, retention-after-crash, or vendor-accuracy certification.

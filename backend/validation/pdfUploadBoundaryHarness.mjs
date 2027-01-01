@@ -8,9 +8,10 @@ import fs from 'node:fs/promises';
 // transport. No external service, real report or hosted AI is used.
 const jobs = [];
 let providerCalls = 0;
-mock.module('ioredis', { defaultExport: class Redis {} });
+mock.module('ioredis', { defaultExport: class Redis { status = 'ready'; } });
 mock.module('bullmq', { namedExports: {
-  Queue: class Queue { async add(name, data, options) { jobs.push({name,data,options}); return {id:String(jobs.length)}; } },
+  Queue: class Queue {
+    on() {} async add(name, data, options) { jobs.push({name,data,options}); return {id:String(jobs.length)}; } },
   Worker: class Worker { on() {} },
 } });
 mock.module('@anthropic-ai/sdk', { defaultExport: class Anthropic { constructor(){providerCalls++;throw new Error('Hosted AI forbidden');} } });

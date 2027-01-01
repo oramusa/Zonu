@@ -13,9 +13,11 @@ import { PGlite } from '@electric-sql/pglite';
 // This is not a live Redis/BullMQ scheduling or provider-accuracy test.
 const jobs = [];
 let processor, providerCalls = 0, enqueueFailure = null;
-mock.module('ioredis', { defaultExport: class Redis {} });
+const redisClients = [];
+mock.module('ioredis', { defaultExport: class Redis { status = 'ready'; constructor(url, options) { this.options = options; redisClients.push(this); } } });
 mock.module('bullmq', { namedExports: {
   Queue: class Queue {
+    on() {}
     constructor(name, options) { this.options = options; }
     async add(name, data, options) {
       const job = { name, data, options, opts: options, attemptsMade: 0 };
@@ -496,6 +498,21 @@ try {
   assert.equal(jobs.length, 6);
   // Restore test-only capacity for independent transport-failure scenarios.
   await db.query('UPDATE accounts SET monthly_uploads_included=12 WHERE id=$1',[account.id]);
+  const producer = redisClients.find(c => c.options.enableOfflineQueue === false);
+  const consumer = redisClients.find(c => c.options.maxRetriesPerRequest === null);
+  assert.ok(producer && consumer && producer !== consumer);
+  assert.equal(producer.options.maxRetriesPerRequest, 1);
+  assert.equal(producer.options.commandTimeout, 5000);
+  const beforeUnavailable = (await db.query('SELECT count(*)::int AS count FROM analyses')).rows[0].count;
+  const allowanceBefore = (await db.query('SELECT * FROM accounts WHERE id=$1',[account.id])).rows[0];
+  producer.status = 'reconnecting';
+  const unavailable = await upload({},owner,pdf,'queue-unavailable.pdf');
+  assert.equal(unavailable.status,503);
+  assert.match((await unavailable.json()).error,/temporarily unavailable/);
+  assert.equal(jobs.length,6);
+  assert.equal((await db.query('SELECT count(*)::int AS count FROM analyses')).rows[0].count,beforeUnavailable);
+  assert.deepEqual((await db.query('SELECT * FROM accounts WHERE id=$1',[account.id])).rows[0],allowanceBefore);
+  producer.status = 'ready';
   for (const failure of ['before', 'after', 'completed']) {
     enqueueFailure = failure;
     const response = await upload({}, owner, pdf, 'queue-' + failure + '.pdf');

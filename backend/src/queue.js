@@ -11,11 +11,18 @@
 import { Queue, Worker } from 'bullmq';
 import IORedis from 'ioredis';
 import { config } from './config.js';
+import { submitQueueJob } from './queueSubmission.js';
 import { extractLocalPdf } from './localPdf.js';
 import { attachPolicyReview } from './policyReview.js';
 import { markProcessing, saveResult, markError } from './db.js';
 
 const connection = new IORedis(config.redisUrl, { maxRetriesPerRequest: null });
+const producerConnection = new IORedis(config.redisUrl, {
+  maxRetriesPerRequest: 1,
+  enableOfflineQueue: false,
+  connectTimeout: 5000,
+  commandTimeout: 5000,
+});
 
 // removeOnComplete/removeOnFail (2026-07-29 fix) — set here at the Queue
 // level (defaultJobOptions), not on the individual .add() call in
@@ -68,12 +75,18 @@ const connection = new IORedis(config.redisUrl, { maxRetriesPerRequest: null });
 //     failed jobs, that's the one number to change — reconsider before
 //     relying on this as the final word for a compliance-sensitive claim.
 export const analysisQueue = new Queue('appraisal-analysis', {
-  connection,
+  connection: producerConnection,
   defaultJobOptions: {
     removeOnComplete: true,                   // instant — see reasoning above
     removeOnFail: { age: 24 * 60 * 60 },      // 24 hours
   },
 });
+
+// Do not log Redis connection URLs, credentials, or report payloads.
+analysisQueue.on('error', () => console.error('PDF queue producer unavailable.'));
+export const isPdfQueueReady = () => producerConnection.status === 'ready';
+export const submitPdfJob = (name, data, options) =>
+  submitQueueJob(analysisQueue, producerConnection, name, data, options);
 
 // Worker process — pulls jobs off the queue at controlled concurrency.
 export const worker = new Worker(
@@ -105,6 +118,7 @@ export const worker = new Worker(
   { connection, concurrency: Math.min(config.queueConcurrency, 2) }
 );
 
-worker.on('failed', (job, err) => {
-  console.error(`Job ${job.id} failed:`, err.message);
+worker.on('error', () => console.error('PDF queue worker unavailable.'));
+worker.on('failed', (job) => {
+  console.error(job ? `PDF job ${job.id} failed.` : 'PDF job failed.');
 });

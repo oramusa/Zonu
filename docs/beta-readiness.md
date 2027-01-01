@@ -108,3 +108,29 @@ while a sibling succeeds. They use public demo UAD packages and synthetic
 accounts/SQL, not actual client reports. Real infrastructure failover,
 transaction-level membership races, temporary-file cleanup after process death,
 and independent vendor accuracy remain open staging and beta gates.
+
+## Development checkpoint — 2027-01-01 (queue outage boundary)
+
+The PDF producer now uses a separate Redis connection with a finite retry
+budget, disabled offline command buffering, and a five-second command timeout.
+A six-second acknowledgement deadline bounds the submission step; worker
+connections retain their reconnect behavior. A producer already known to be
+unavailable returns HTTP 503 before creating a report or consuming existing
+allowance. A connection failure after the preflight check may still represent
+an accepted job: the existing uncertain-submission History behavior applies.
+No pricing, entitlement, refund, or retention configuration changed. Queue
+and worker errors no longer print raw transport or processing messages.
+
+The regression harness verifies the known-disconnected HTTP path, unmodified
+account state, bounded acknowledgement and late completion/rejection. A new
+opt-in [real-service smoke](../backend/validation/README.md) is provided for
+fresh loopback PostgreSQL and Redis instances. Those service binaries and Docker
+were unavailable in the cloud execution environment; the real-service run is
+not verified yet. Actual failover, worker process death, expired failed-job
+retention and production-like concurrency remain separate release gates.
+
+Local checkpoint: 368 Node backend, 159 Python parser, and 15 frontend tests
+passed (542 total); frontend lint/build passed. The 42-report small-fixture
+throughput rerun and two warm-ups completed with zero hosted AI calls using
+mocked queue transport. The real-service smoke's opt-in guard was verified;
+the isolated PostgreSQL connection was refused because no service was running.

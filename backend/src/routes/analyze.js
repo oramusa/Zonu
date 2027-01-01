@@ -2,7 +2,7 @@ import { Router } from 'express';
 import multer from 'multer';
 import { config } from '../config.js';
 import { pool, createAnalysisRow, markEnqueueUnconfirmed, getAnalysis, getAccountForUser, checkAndConsumeUpload, InsufficientUploadCapacityError } from '../db.js';
-import { analysisQueue } from '../queue.js';
+import { isPdfQueueReady, submitPdfJob } from '../queue.js';
 import { requireAuth } from '../auth.js';
 import { isValidPdfBuffer } from '../pdfValidation.js';
 import { aiLimiter } from '../middleware/rateLimit.js';
@@ -59,6 +59,11 @@ async function analyzeHandler(req, res, next) {
     if (!account || account.id !== req.uploadAccountId) {
       return res.status(403).json({ error: 'Upload account changed. Please sign in again.' });
     }
+    // Known unavailability is different from a lost acknowledgement. Do not
+    // consume existing allowance or create a report when Redis is already down.
+    if (!isPdfQueueReady()) {
+      return res.status(503).json({ error: 'PDF processing is temporarily unavailable. Please try again later.' });
+    }
     const { rows: profiles } = await pool.query('SELECT thresholds FROM account_risk_profiles WHERE account_id = $1', [account.id]);
     const riskThresholds = validateRiskThresholds(profiles[0]?.thresholds ?? {});
     {
@@ -80,7 +85,7 @@ async function analyzeHandler(req, res, next) {
     const base64Pdf = req.file.buffer.toString('base64');
 
     try {
-      await analysisQueue.add('analyze', { analysisId, base64Pdf, policyContext, riskThresholds }, {
+      await submitPdfJob('analyze', { analysisId, base64Pdf, policyContext, riskThresholds }, {
         attempts: 3,
         backoff: { type: 'exponential', delay: 5000 },
       });
