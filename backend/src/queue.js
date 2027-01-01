@@ -21,8 +21,9 @@ import { createPdfTombstoneCompactionSweep, createReferenceTombstoneCompactionSw
 import { createRetentionReaders } from './pdfRetentionAudit.js';
 import { resolvePrivatePdfSource, readPrivatePdfSource, cleanupCommittedPrivatePdfSource,
   sweepCommittedPrivatePdfSources, privatePdfSourcesEnabled, getFailedPrivatePdfSource,
-  expireClaimedPrivatePdfSource, sweepClaimedPrivatePdfSources, sweepAbandonedPrivatePdfStages, getRemovedPrivatePdfSourceMetadata } from './privatePdfQueueSource.js';
+  expireClaimedPrivatePdfSource, sweepClaimedPrivatePdfSources, sweepAbandonedPrivatePdfStages, getRemovedPrivatePdfSourceMetadata, claimPrivatePdfSubmission, confirmPrivatePdfSubmission, listUnconfirmedPrivatePdfSubmissions, recordPrivatePdfSubmissionUnconfirmed } from './privatePdfQueueSource.js';
 import { createPrivatePdfFailureExpirySweep } from './privatePdfFailureExpiry.js';
+import { createPrivatePdfSubmissionRecovery } from './privatePdfSubmission.js';
 
 const connection = new IORedis(config.redisUrl, { maxRetriesPerRequest: null });
 const producerConnection = new IORedis(config.redisUrl, {
@@ -48,6 +49,13 @@ analysisQueue.on('error', () => console.error('PDF queue producer unavailable.')
 export const isPdfQueueReady = () => producerConnection.status === 'ready';
 export const submitPdfJob = (name, data, options) =>
   submitQueueJob(analysisQueue, producerConnection, name, data, options);
+const referenceSubmission = privatePdfSourcesEnabled
+  ? createPrivatePdfSubmissionRecovery(producerConnection,{
+      claim:claimPrivatePdfSubmission,confirm:confirmPrivatePdfSubmission,
+      list:listUnconfirmedPrivatePdfSubmissions,unconfirmed:recordPrivatePdfSubmissionUnconfirmed,
+    },submitPdfJob)
+  : null;
+export const submitPrivatePdfReference = reference => referenceSubmission.submitOnce(reference);
 
 // Worker process — pulls jobs off the queue at controlled concurrency.
 export const worker = new Worker(
@@ -117,6 +125,7 @@ function reconcileUnfinishedReports() {
   void sweepAbandonedPrivatePdfStages().catch(() => console.error('Abandoned private PDF stage sweep unavailable.'));
   void sweepClaimedPrivatePdfSources().catch(() => console.error('Claimed private PDF source sweep unavailable.'));
   if (!isPdfQueueReady()) return;
+  if (referenceSubmission) void referenceSubmission.sweep().catch(() => console.error('Private PDF submission sweep unavailable.'));
   if (expireReferenceSources) void expireReferenceSources().then(() => compactReferenceTombstones())
     .catch(() => console.error('Private PDF expiry or compaction sweep unavailable.'));
   void sweepCommittedPrivatePdfSources().catch(() => console.error('Private PDF source cleanup sweep unavailable.'));

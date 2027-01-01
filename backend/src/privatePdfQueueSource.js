@@ -1,27 +1,41 @@
 // Development-only integration. Explicit opt-in and a separate ledger
 // migration are required; neither is applied automatically in production.
-import { randomUUID } from 'node:crypto';
+import { randomUUID, createHash } from 'node:crypto';
 import { createPrivatePdfSourceStore } from './privatePdfSourceStore.js';
 import { pool } from './db.js';
+import { normalizePolicyContext } from './submissionPolicy.js';
+import { validateRiskThresholds } from './localRiskProfile.js';
 
 const directory = process.env.LOCAL_PDF_SOURCE_DIR;
 const store = directory === undefined ? null : await createPrivatePdfSourceStore(directory);
 // Fail startup before accepting an upload if the explicitly opted-in
 // development ledger has not been migrated.
-if (store) await pool.query('SELECT analysis_id, owner_id, source_ref, ready_at, removed_at, expiry_claimed_at, staging_abandoned_at FROM private_pdf_sources LIMIT 0');
+if (store) await pool.query('SELECT analysis_id, owner_id, source_ref, ready_at, removed_at, expiry_claimed_at, staging_abandoned_at, submission_token, submission_context, submission_started_at, submission_confirmed_at, submission_context_digest FROM private_pdf_sources LIMIT 0');
 const invalid = () => new Error('Private PDF source association is unavailable.');
 
 export const privatePdfSourcesEnabled = Boolean(store);
+export const PRIVATE_STAGE_UNCONFIRMED = 'PDF source could not be staged. Check History before uploading again.';
+export const PDF_SUBMISSION_UNCONFIRMED = 'Could not confirm that PDF processing was queued. Check History before uploading again.';
 
-export async function stagePrivatePdfSource(analysisId, ownerId, bytes) {
+function validatedSubmission(input) {
+  if (!input || typeof input!=='object' || !Object.hasOwn(input,'policyContext') || !Object.hasOwn(input,'riskThresholds')) throw invalid();
+  return { policyContext:normalizePolicyContext(input.policyContext), riskThresholds:validateRiskThresholds(input.riskThresholds) };
+}
+export function privatePdfSubmissionDigest(context) {
+  return createHash('sha256').update(JSON.stringify(validatedSubmission(context))).digest('hex');
+}
+
+export async function stagePrivatePdfSource(analysisId, ownerId, bytes, submission = null) {
   if (!store) throw invalid();
   const sourceRef = randomUUID();
+  const submissionToken = submission === null ? null : randomUUID();
+  const context = submission === null ? null : validatedSubmission(submission);
   // Reserve a durable association before writing bytes. An interrupted
   // stage is discoverable, and cannot be consumed until ready_at is recorded.
   const inserted = await pool.query(
-    `INSERT INTO private_pdf_sources (analysis_id, owner_id, source_ref)
-     SELECT id, user_id, $3 FROM analyses WHERE id=$1 AND user_id=$2 AND status='pending'
-     RETURNING analysis_id`, [analysisId, ownerId, sourceRef]);
+    `INSERT INTO private_pdf_sources (analysis_id, owner_id, source_ref, submission_token, submission_context, submission_context_digest)
+     SELECT id, user_id, $3, $4, $5, $6 FROM analyses WHERE id=$1 AND user_id=$2 AND status='pending'
+     RETURNING analysis_id`, [analysisId, ownerId, sourceRef, submissionToken, context, context===null?null:privatePdfSubmissionDigest(context)]);
   if (inserted.rowCount !== 1) throw invalid();
   // Hold the row lock through publication and the ready transition. A
   // sweeper skips an active transaction; a durable abandonment claim also
@@ -69,7 +83,7 @@ export async function resolvePrivatePdfSource(job) {
     return null;
   }
   const row = (await pool.query(
-    `SELECT s.analysis_id, s.owner_id, s.source_ref, s.ready_at, s.removed_at, s.expiry_claimed_at, s.staging_abandoned_at,
+    `SELECT s.analysis_id, s.owner_id, s.source_ref, s.ready_at, s.removed_at, s.expiry_claimed_at, s.staging_abandoned_at, s.submission_token, s.submission_started_at, s.submission_context_digest,
             a.status, a.result_json IS NOT NULL AS has_result
      FROM private_pdf_sources s LEFT JOIN analyses a
        ON a.id=s.analysis_id AND a.user_id=s.owner_id
@@ -78,6 +92,16 @@ export async function resolvePrivatePdfSource(job) {
   if (!row || job.name !== 'analyze-reference' || job.id !== data.analysisId || row.source_ref !== data.sourceRef ||
       !row.ready_at || !row.status || 'base64Pdf' in data) throw invalid();
   if (row.staging_abandoned_at || row.expiry_claimed_at || (row.removed_at && !(row.status === 'done' && row.has_result))) throw invalid();
+  if (row.submission_token) {
+    if (!row.submission_started_at || data.submissionToken !== row.submission_token ||
+        data.submissionDigest !== row.submission_context_digest ||
+        privatePdfSubmissionDigest(data) !== row.submission_context_digest) throw invalid();
+    // Worker evidence is stronger than a producer acknowledgement. The
+    // queue already holds the original normalized context; clear the
+    // temporary SQL copy now, even if the API never received its ack.
+    if (!await confirmPrivatePdfSubmission({analysisId:row.analysis_id,ownerId:row.owner_id,
+      sourceRef:row.source_ref,submissionToken:row.submission_token,submissionDigest:row.submission_context_digest})) throw invalid();
+  } else if ('submissionToken' in data || 'submissionDigest' in data) throw invalid();
   return { analysisId: row.analysis_id, ownerId: row.owner_id, sourceRef: row.source_ref };
 }
 export async function readPrivatePdfSource(source) {
@@ -99,7 +123,7 @@ async function removeCommittedSource(source) {
   if (!row || row.removed_at) return false;
   await store.remove(source.sourceRef, source);
   await pool.query(
-    `UPDATE private_pdf_sources SET removed_at=now()
+    `UPDATE private_pdf_sources SET removed_at=now(), submission_context=NULL
       WHERE analysis_id=$1 AND owner_id=$2 AND source_ref=$3 AND removed_at IS NULL`,
     [source.analysisId, source.ownerId, source.sourceRef]);
   return true;
@@ -152,7 +176,7 @@ export async function getFailedPrivatePdfSource(analysisId) {
 export async function expireClaimedPrivatePdfSource({analysisId,sourceRef}) {
   if (!store) return false;
   await pool.query(
-    `UPDATE private_pdf_sources s SET expiry_claimed_at=now()
+    `UPDATE private_pdf_sources s SET expiry_claimed_at=now(), submission_context=NULL
      FROM analyses a WHERE s.analysis_id=$1 AND s.source_ref=$2
        AND a.id=s.analysis_id AND a.user_id=s.owner_id AND s.ready_at IS NOT NULL
        AND s.expiry_claimed_at IS NULL AND s.removed_at IS NULL
@@ -220,7 +244,7 @@ export async function sweepAbandonedPrivatePdfStages() {
                AND (staging_abandoned_at IS NOT NULL OR created_at <= now()-interval '24 hours')
              FOR UPDATE SKIP LOCKED
            ), claimed AS (
-             UPDATE private_pdf_sources s SET staging_abandoned_at=COALESCE(s.staging_abandoned_at,now())
+             UPDATE private_pdf_sources s SET staging_abandoned_at=COALESCE(s.staging_abandoned_at,now()), submission_context=NULL
              FROM candidate c WHERE s.analysis_id=c.analysis_id
              RETURNING s.analysis_id, s.owner_id, s.source_ref
            ), history AS (
@@ -257,4 +281,72 @@ export async function getRemovedPrivatePdfSourceMetadata(analysisId, sourceRef) 
        AND s.expiry_claimed_at IS NOT NULL AND s.removed_at IS NOT NULL
        AND s.expiry_claimed_at >= s.ready_at AND s.removed_at >= s.expiry_claimed_at
        AND s.staging_abandoned_at IS NULL`, [analysisId, sourceRef])).rows[0] ?? null;
+}
+
+
+// Only the first compare-and-set winner may invoke queue.add. This is a
+// deliberate at-most-once submission fence, not a retry lease: once a
+// Redis command may have been attempted, absence of a job is not proof
+// that another submission is safe (e.g. a lost acknowledgement/restart).
+export async function claimPrivatePdfSubmission({analysisId,ownerId,sourceRef}) {
+  if (!store) return null;
+  const row=(await pool.query(
+    `UPDATE private_pdf_sources s SET submission_started_at=now()
+     FROM analyses a WHERE s.analysis_id=$1 AND s.owner_id=$2 AND s.source_ref=$3
+       AND s.ready_at IS NOT NULL AND s.removed_at IS NULL AND s.expiry_claimed_at IS NULL
+       AND s.staging_abandoned_at IS NULL AND s.submission_token IS NOT NULL
+       AND s.submission_context IS NOT NULL AND s.submission_started_at IS NULL
+       AND s.submission_confirmed_at IS NULL AND a.id=s.analysis_id AND a.user_id=s.owner_id
+       AND a.result_json IS NULL AND (a.status='pending' OR
+           (a.status='error' AND a.error_message IN ($4,$5)))
+     RETURNING s.submission_token AS "submissionToken",s.submission_context AS context,s.submission_context_digest AS "submissionDigest"`,
+    [analysisId,ownerId,sourceRef,PRIVATE_STAGE_UNCONFIRMED,PDF_SUBMISSION_UNCONFIRMED])).rows[0];
+  if (!row) return null;
+  if (privatePdfSubmissionDigest(row.context)!==row.submissionDigest) throw invalid();
+  return {analysisId,ownerId,sourceRef,submissionToken:row.submissionToken,submissionDigest:row.submissionDigest,
+    ...validatedSubmission(row.context)};
+}
+
+export async function confirmPrivatePdfSubmission({analysisId,ownerId,sourceRef,submissionToken,submissionDigest}) {
+  if (!store) return false;
+  // The report association must still match; SQL evidence is not
+  // inferred from absence, elapsed time, or an unbound job ID.
+  const result=await pool.query(
+    `UPDATE private_pdf_sources s SET submission_confirmed_at=COALESCE(s.submission_confirmed_at,now()),
+       submission_context=NULL FROM analyses a
+     WHERE s.analysis_id=$1 AND s.owner_id=$2 AND s.source_ref=$3 AND s.submission_token=$4 AND s.submission_context_digest=$5
+       AND s.ready_at IS NOT NULL AND s.submission_started_at IS NOT NULL
+       AND s.staging_abandoned_at IS NULL AND s.expiry_claimed_at IS NULL
+       AND a.id=s.analysis_id AND a.user_id=s.owner_id
+     RETURNING s.analysis_id`, [analysisId,ownerId,sourceRef,submissionToken,submissionDigest]);
+  return result.rowCount===1;
+}
+
+export async function listUnconfirmedPrivatePdfSubmissions(cursor,limit) {
+  if (!store) return [];
+  return (await pool.query(
+    `SELECT s.analysis_id AS "analysisId",s.owner_id AS "ownerId",s.source_ref AS "sourceRef",
+       s.submission_token AS "submissionToken",s.submission_context_digest AS "submissionDigest",s.submission_started_at IS NOT NULL AS started
+     FROM private_pdf_sources s JOIN analyses a ON a.id=s.analysis_id AND a.user_id=s.owner_id
+     WHERE s.ready_at <= now()-interval '30 seconds' AND s.submission_token IS NOT NULL
+       AND s.submission_confirmed_at IS NULL AND s.removed_at IS NULL AND s.expiry_claimed_at IS NULL
+       AND s.staging_abandoned_at IS NULL AND a.result_json IS NULL
+       AND (s.submission_started_at IS NOT NULL OR (s.submission_context IS NOT NULL AND
+         (a.status='pending' OR (a.status='error' AND a.error_message IN ($3,$4)))))
+       AND ($1::uuid IS NULL OR s.analysis_id>$1::uuid)
+     ORDER BY s.analysis_id LIMIT $2`,[cursor,limit,PRIVATE_STAGE_UNCONFIRMED,PDF_SUBMISSION_UNCONFIRMED])).rows;
+}
+
+export async function recordPrivatePdfSubmissionUnconfirmed({analysisId,ownerId,sourceRef}) {
+  if (!store) return false;
+  const result=await pool.query(
+    `UPDATE analyses a SET status='error',error_message=$4,completed_at=now()
+     FROM private_pdf_sources s WHERE a.id=$1 AND a.user_id=$2 AND s.analysis_id=a.id
+       AND s.owner_id=a.user_id AND s.source_ref=$3
+       AND s.submission_token IS NOT NULL AND s.submission_started_at IS NOT NULL
+       AND s.submission_confirmed_at IS NULL AND s.ready_at IS NOT NULL
+       AND s.removed_at IS NULL AND s.expiry_claimed_at IS NULL
+       AND a.status='pending' AND a.result_json IS NULL RETURNING a.id`,
+    [analysisId,ownerId,sourceRef,PDF_SUBMISSION_UNCONFIRMED]);
+  return result.rowCount===1;
 }

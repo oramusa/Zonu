@@ -646,3 +646,61 @@ tombstones, ledger and empty-barrier capacity, unassociated files,
 managed storage/backup lifecycle, other upload paths, real independent
 ACI/TOTAL benchmark and production approval. No production schema,
 deployment, billing or real appraisal data changed.
+
+## Development checkpoint — 2027-01-01 (reference submission recovery)
+
+A new development reference upload persists the original validated
+policy/risk settings and opaque submission token alongside its source
+reservation before readiness. The normalized-settings SHA-256 digest
+binds the input across later acknowledgement and cleanup. A durable
+compare-and-set attempt marker is recorded before any application queue
+add. The API and bounded worker recovery sweep use the same marker:
+after a 30-second eligibility threshold, a ready reservation with
+matching report owner and eligible History state can receive its
+first submission only if no attempt has been recorded. The original
+stable job ID and retry options remain; no second allowance is charged.
+The worker verifies source, submission token and normalized settings
+digest before parsing. A temporary SQL copy of the policy/risk
+context is cleared upon exact queue/worker acknowledgement or
+authorized source cleanup; no original PDF bytes enter queue data.
+
+A lost acknowledgement can be resolved by an exact matching reference
+job, token, settings digest marker and actual queue membership, or
+by worker verification. The Redis check reads bounded reference-job
+metadata and list prefixes, never inline PDF payloads; a hash with
+no queue membership is not treated as admission. The worker verifies
+the actual normalized context digest, not only its marker.
+Previously attempted jobs with missing/ambiguous evidence are **not**
+automatically resubmitted (including the crash gap after recording
+the attempt but before issuing the queue command). Historic rows
+without an intent, deleted/mismatched ownership, arbitrary terminal
+errors, and fresh reservations are also retained, not guessed.
+This is a conservative application-level submission fence, not an
+exactly-once distributed-processing guarantee.
+
+The disposable real PostgreSQL/Redis/BullMQ fixture passed concurrent
+first-attempt claims, lost acknowledgements, missing/mismatched and
+orphan-hash evidence, original policy/risk settings, and conservative
+retention. A worker rejected changed effective settings before
+source access. The ordinary real API/worker timer recovered an aged
+ready-but-never-attempted synthetic reservation and produced a local
+report, left an already attempted missing job alone, and consumed
+no additional allowance. The durable restart harness recovered a
+waiting upload in about 3 seconds with exact source bytes absent
+from plain AOF and zero hosted AI calls. The existing private stage,
+failure expiry and reference compaction fixtures passed.
+
+The transient submission metadata contains potentially sensitive
+policy identifiers; clearing its live SQL column is not erasure from
+WAL, backups or historical queue persistence. Remaining: bounded
+operational handling of genuinely uncertain attempted submissions,
+History deletion after readiness, old markerless records, ledger and
+empty-barrier capacity, unassociated files, managed storage/backup
+lifecycle, other upload paths, independent real ACI/TOTAL benchmark
+and explicit production approval. No production schema, deployment,
+billing or real appraisal data changed.
+
+All 396 backend, 162 Python and 16 frontend regressions passed
+(574 total); frontend lint/build passed. The final owner-bound
+uncertain-History update was additionally verified by focused unit
+and real submission fixtures.

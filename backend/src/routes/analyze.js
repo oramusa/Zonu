@@ -2,7 +2,7 @@ import { Router } from 'express';
 import multer from 'multer';
 import { config } from '../config.js';
 import { pool, createAnalysisRow, markEnqueueUnconfirmed, getAnalysis, getAccountForUser, checkAndConsumeUpload, InsufficientUploadCapacityError } from '../db.js';
-import { isPdfQueueReady, submitPdfJob } from '../queue.js';
+import { isPdfQueueReady, submitPdfJob, submitPrivatePdfReference } from '../queue.js';
 import { requireAuth } from '../auth.js';
 import { isValidPdfBuffer } from '../pdfValidation.js';
 import { aiLimiter } from '../middleware/rateLimit.js';
@@ -11,7 +11,7 @@ import { asyncHandler } from '../middleware/asyncHandler.js';
 import { normalizePolicyContext } from '../submissionPolicy.js';
 
 import { validateRiskThresholds } from '../localRiskProfile.js';
-import { privatePdfSourcesEnabled, stagePrivatePdfSource } from '../privatePdfQueueSource.js';
+import { privatePdfSourcesEnabled, stagePrivatePdfSource, PRIVATE_STAGE_UNCONFIRMED, PDF_SUBMISSION_UNCONFIRMED } from '../privatePdfQueueSource.js';
 
 // The PDF path uses memory storage. Bound both files and metadata so a
 // signed-in caller cannot bypass the file cap with arbitrary form fields.
@@ -86,18 +86,19 @@ async function analyzeHandler(req, res, next) {
     let source;
     try {
       source = privatePdfSourcesEnabled
-        ? await stagePrivatePdfSource(analysisId, userId, req.file.buffer)
+        ? await stagePrivatePdfSource(analysisId, userId, req.file.buffer, {policyContext,riskThresholds})
         : { base64Pdf: req.file.buffer.toString('base64') };
     } catch {
       // No queue command was attempted. Do not fall back to inline bytes
       // when reference mode is configured, and do not consume again.
-      const message = 'PDF source could not be staged. Check History before uploading again.';
+      const message = PRIVATE_STAGE_UNCONFIRMED;
       await markEnqueueUnconfirmed(analysisId, message);
       return res.status(503).json({ id: analysisId, error: message });
     }
 
     try {
-      await submitPdfJob(privatePdfSourcesEnabled ? 'analyze-reference' : 'analyze', { analysisId, ...source, policyContext, riskThresholds }, {
+      if (privatePdfSourcesEnabled) await submitPrivatePdfReference({analysisId,ownerId:userId,sourceRef:source.sourceRef});
+      else await submitPdfJob('analyze', { analysisId, ...source, policyContext, riskThresholds }, {
         jobId: analysisId,
         attempts: 3,
         backoff: { type: 'exponential', delay: 5000 },
@@ -106,7 +107,7 @@ async function analyzeHandler(req, res, next) {
       // Redis may have accepted the job even if its acknowledgement was lost.
       // Record an uncertain submission only while it is still pending; a
       // subsequent worker can recover it without leaving stale error metadata.
-      const message = 'Could not confirm that PDF processing was queued. Check History before uploading again.';
+      const message = PDF_SUBMISSION_UNCONFIRMED;
       if (await markEnqueueUnconfirmed(analysisId, message)) {
         return res.status(503).json({ id: analysisId, error: message });
       }

@@ -16,3 +16,13 @@ ALTER TABLE private_pdf_sources ADD COLUMN IF NOT EXISTS expiry_claimed_at TIMES
 
 -- Incomplete reservations cannot be reopened after an abandonment claim.
 ALTER TABLE private_pdf_sources ADD COLUMN IF NOT EXISTS staging_abandoned_at TIMESTAMPTZ;
+
+-- A new reference upload records its original, validated submission
+-- context before readiness. The token is never reused; old rows have
+-- no intent and must not be guessed/replayed. Clear the context when
+-- the exact queue job or a worker acknowledges it.
+ALTER TABLE private_pdf_sources ADD COLUMN IF NOT EXISTS submission_token UUID;
+ALTER TABLE private_pdf_sources ADD COLUMN IF NOT EXISTS submission_context JSONB;
+ALTER TABLE private_pdf_sources ADD COLUMN IF NOT EXISTS submission_started_at TIMESTAMPTZ;
+ALTER TABLE private_pdf_sources ADD COLUMN IF NOT EXISTS submission_confirmed_at TIMESTAMPTZ;
+ALTER TABLE private_pdf_sources ADD COLUMN IF NOT EXISTS submission_context_digest TEXT;

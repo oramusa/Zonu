@@ -274,3 +274,35 @@ evidence, pending claim, dependency, mixed membership, SQL outage,
 actual retry and concurrent marker change. For the ordinary worker
 timer append `--private-source --private-reference-compaction` to the
 disposable persistent restart harness. Both require synthetic data only.
+
+### Reference submission intents and acknowledgement recovery
+
+New development reference uploads reserve a submission token and the
+original validated policy/risk settings alongside the source association.
+The SHA-256 digest binds those settings even after the temporary SQL
+context is cleared. Before any application queue add, a compare-and-set
+records the sole durable attempt. The API and periodic worker sweep
+share this fence. After 30 seconds, the worker may submit a ready,
+never-attempted reservation with authoritative owner and eligible
+History state. A lost acknowledgement is reconciled only using matching
+reference/token/digest and actual queue membership (bounded list
+searches), or a worker that verifies the normalized context digest
+before processing. An orphan job hash is not admission evidence.
+The queue retains the stable analysis ID and existing retry options; the
+recovery path never consumes another allowance.
+
+Once an attempt is recorded, missing or mismatched queue state is
+**not** permission to submit again. Old rows without the new intent
+are not guessed/replayed. Temporary validated context (which may
+contain submission identifiers) is cleared on confirmation or
+authorized source cleanup; SQL/WAL/backup retention and indefinitely
+uncertain attempted submissions require further privacy review.
+
+Run `NODE_ENV=test node validation/realPrivatePdfSubmissionSmoke.mjs --disposable-local-services`
+against dedicated empty PostgreSQL/Redis. It checks concurrent first
+submission, lost acknowledgement, known never-attempted recovery,
+missing/mismatched/orphan queue evidence, old/fresh/deleted/terminal
+records, worker binding and unchanged policy/risk inputs. For the real
+API/worker timer and local parser append
+`--private-source --private-submission-recovery` to
+`realPersistentRestartSmoke.mjs --disposable-local-services`.

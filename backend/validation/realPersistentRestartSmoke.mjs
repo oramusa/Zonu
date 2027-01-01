@@ -13,9 +13,13 @@ import pg from 'pg';
 import IORedis from 'ioredis';
 import { Queue } from 'bullmq';
 import jwt from 'jsonwebtoken';
+import { createPrivatePdfSourceStore } from '../src/privatePdfSourceStore.js';
+import { normalizePolicyContext } from '../src/submissionPolicy.js';
+import { validateRiskThresholds } from '../src/localRiskProfile.js';
+import { createHash } from 'node:crypto';
 
 assert.ok(process.argv.includes('--disposable-local-services'));
-assert.ok(process.argv.slice(2).every(arg=>['--disposable-local-services','--active-crash','--private-source','--private-source-failure','--private-stage-abandonment','--private-reference-compaction'].includes(arg)));
+assert.ok(process.argv.slice(2).every(arg=>['--disposable-local-services','--active-crash','--private-source','--private-source-failure','--private-stage-abandonment','--private-reference-compaction','--private-submission-recovery'].includes(arg)));
 const pgBin=process.env.APPRAISAL_TEST_PG_BIN;
 const pgShare=process.env.APPRAISAL_TEST_PG_SHARE;
 const redisBin=process.env.APPRAISAL_TEST_REDIS_SERVER;
@@ -26,7 +30,8 @@ const privateMode=process.argv.includes('--private-source');
 const compactionMode=process.argv.includes('--private-reference-compaction');
 const failureMode=process.argv.includes('--private-source-failure')||compactionMode;
 const abandonmentMode=process.argv.includes('--private-stage-abandonment');
-assert.ok(!(failureMode||abandonmentMode)||privateMode);
+const submissionMode=process.argv.includes('--private-submission-recovery');
+assert.ok(!(failureMode||abandonmentMode||submissionMode)||privateMode);
 const sourceDirectory=join(dir,'source-store');
 const secret=randomUUID()+randomUUID();
 const role='appraisal_restart';
@@ -179,6 +184,10 @@ try{
     const job=await queue.getJob(pending);
     assert.equal(job.name,'analyze-reference');
     assert.equal(job.data.sourceRef,row.source_ref);
+    assert.equal(job.data.submissionToken,row.submission_token);
+    assert.equal(job.data.submissionDigest,row.submission_context_digest);
+    assert.ok(row.submission_started_at && row.submission_confirmed_at);
+    assert.equal(row.submission_context,null);
     assert.equal(Object.hasOwn(job.data,'base64Pdf'),false);
     assert.equal(await aofContains(Buffer.from(row.source_ref)),true);
     assert.equal(await aofContains(pdf),false);
@@ -287,6 +296,39 @@ try{
     }
   }
   const expectedBarriers=[];
+  if(submissionMode) {
+    // Simulate a crash immediately after ready commit, before any attempt,
+    // using an authorized synthetic source and original validated context.
+    // A second reservation has a durable attempt marker but no visible
+    // job: absence must never authorize automatic resubmission.
+    const store=await createPrivatePdfSourceStore(sourceDirectory);
+    const before=await allowance();
+    const refs=[];
+    for(const attempted of [false,true]){
+      const analysisId=randomUUID(),sourceRef=randomUUID(),token=randomUUID();
+      await store.put(pdf,{analysisId,ownerId:owner.id},sourceRef);
+      await db.query("INSERT INTO analyses(id,user_id,file_name,status,error_message,completed_at) VALUES($1,$2,'uncertain-submission.pdf','error','PDF source could not be staged. Check History before uploading again.',now())",[analysisId,owner.id]);
+      const context={policyContext:normalizePolicyContext({gse:'fannieMae',reportFormat:'2.6',currentSubmissionDate:'2026-10-10'}),riskThresholds:validateRiskThresholds({salePrice:{minor:7,major:12}})};
+      const digest=createHash('sha256').update(JSON.stringify(context)).digest('hex');
+      await db.query(`INSERT INTO private_pdf_sources(analysis_id,owner_id,source_ref,ready_at,submission_token,submission_context,submission_started_at,submission_context_digest)
+        VALUES($1,$2,$3,now()-interval '1 minute',$4,$5,CASE WHEN $6 THEN now()-interval '1 minute' ELSE NULL END,$7)`,
+        [analysisId,owner.id,sourceRef,token,context,attempted,digest]);
+      refs.push({analysisId,sourceRef,token});
+    }
+    const recovered=await eventually(()=>get(owner,refs[0].analysisId),r=>r.status==='done',60000);
+    assert.equal(recovered.result_json.extractionAudit.providerCalls,0);
+    assert.equal(recovered.result_json.salesComparison.appraisedValue,'305000');
+    const ledger=await sourceRow(refs[0].analysisId);
+    assert.ok(ledger.submission_started_at&&ledger.submission_confirmed_at);
+    assert.equal(ledger.submission_context,null);
+    await assertCleaned(refs[0].analysisId);
+    assert.equal((await sourceRow(refs[1].analysisId)).submission_confirmed_at,null);
+    assert.equal(await queue.getJobState(refs[1].analysisId),'unknown');
+    assert.equal((await get(owner,refs[1].analysisId)).status,'error');
+    expectedBarriers.push(refs[1].sourceRef+'.source');
+    assert.deepEqual(await allowance(),before);
+    console.log('PASS: ordinary worker timer recovered an aged ready but never-attempted reference, parsed it locally exactly once, did not resubmit a missing uncertain attempt, and preserved allowance.');
+  }
   if(abandonmentMode) {
     // Simulate a crash before publication readiness using only a synthetic
     // reservation. The normal worker's timer must claim and fence it.
