@@ -34,7 +34,7 @@ export function FannieMaeComparableReviewPanel({review,print=false}) {
   if (!review) return null;
   return <section aria-label="Fannie Mae comparable policy review" style={box}>
     <h3 style={{marginTop:0}}>Fannie Mae Policy Review — Comparable Sales</h3>
-    <p style={{fontSize:12}}>Selling Guide reference: {review.sourceDate}. Selected legacy Form 1004 rules only. {review.applicability==='selected'?'Fannie Mae context supplied by user.':'Applicable Fannie Mae workflow not confirmed.'} Separate from internal risk indicators and data consistency. No compliance certification or loan decision.</p>
+    <p style={{fontSize:12}}>Selling Guide reference: {review.sourceDate}. {review.coverage==='uad36-xml'?'UAD 3.6 XML reported status only; other comparable rules not assessed.':'Selected legacy Form 1004 rules only.'} {review.applicability==='selected'?'Fannie Mae context supplied by user.':'Applicable Fannie Mae workflow not confirmed.'} Separate from internal risk indicators and data consistency. No compliance certification or loan decision.</p>
     {(review.rules||[]).map(rule=><div key={rule.code} style={{borderTop:'1px solid #D8DEE7',padding:'10px 0',breakInside:'avoid'}} data-fannie-rule={rule.code}>
       <strong>{rule.label}</strong> <span style={{fontSize:12,color:rule.status==='review_required'?'#92400e':'#475569'}}>· {comparableStatuses[rule.status]||'Not assessed'}</span>
       <p style={{margin:'4px 0',fontSize:13}}>{rule.message}</p>
@@ -49,7 +49,7 @@ export function FannieMaeComparableReviewPanel({review,print=false}) {
       <a href={rule.source} style={{fontSize:12}}>{rule.section} — Fannie Mae Selling Guide</a>
       {rule.formatSource && <> · <a href={rule.formatSource} style={{fontSize:12}}>UAD Date of Sale/Time format</a></>}
       {!!rule.evidence?.length && <details open={print||undefined}><summary style={{fontSize:12,cursor:'pointer'}}>Supporting source fields</summary>
-        <ul style={{fontSize:12}}>{rule.evidence.map((e,i)=><li key={i}>{e.compNumber!=null?'Comp #'+e.compNumber+' · ':''}{e.field}: {e.format==='text'?String(e.value):reportedMoney(e.value)} · Page {e.page}{Array.isArray(e.bbox)?' · Bounds: '+e.bbox.map(n=>Number(n).toFixed(2)).join(', '):''}</li>)}</ul>
+        <ul style={{fontSize:12}}>{rule.evidence.map((e,i)=><li key={i}>{e.compNumber!=null?'Comp #'+e.compNumber+' · ':''}{e.field}: {e.format==='text'?String(e.value):reportedMoney(e.value)} · {e.xmlPath?'XML: '+e.xmlPath:'Page '+e.page}{Array.isArray(e.bbox)?' · Bounds: '+e.bbox.map(n=>Number(n).toFixed(2)).join(', '):''}</li>)}</ul>
       </details>}
     </div>)}
   </section>;

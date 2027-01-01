@@ -171,8 +171,59 @@ function verificationReview(numbered) {
     {reportedSources:reported,sourceReview:review,unverified,nonclosed,evidence});
 }
 
-export function evaluateFannieMaeComparablePolicy(parsed,context) {
+// UAD 3.6 Selling Guide supplement, pinned to the December 2026 edition.
+const UAD36_REFERENCE='2026-12-09';
+const UAD36_COMPARABLES='https://singlefamily.fanniemae.com/media/42571/display#page=109';
+
+function evaluateUad36ComparablePolicy(parsed, context) {
+  const applicable=context.gse==='fannieMae' && context.reportFormat==='3.6' &&
+    typeof context.currentSubmissionDate==='string' && context.currentSubmissionDate>=UAD36_REFERENCE;
+  const base={version:'fannie-mae-uad36-comparables-2026-12-09-v1',sourceDate:UAD36_REFERENCE,
+    coverage:'uad36-xml',applicability:applicable?'selected':'unconfirmed',
+    scoringImpact:'none',advisoryOnly:true,humanReviewRequired:true};
+  const closed=(status,message,extra={})=>rule('FN-CLOSED-COMPS','Minimum closed comparable sales',
+    'SB4-1.3-08',UAD36_COMPARABLES,status,message,extra);
+  const rules=[closed('not_assessed','Confirm the selected Fannie Mae workflow and applicable reference date. Generally three closed comparables are required, subject to exceptions. Listings are supporting data only.')];
+  const comps=parsed.salesComparison?.comps;
+  if (applicable) {
+    const evidence=Array.isArray(comps)?comps.map(c=>c.uadComparableEvidence).sort((a,b)=>(a?.ordinal??0)-(b?.ordinal??0)):[];
+    const valid=evidence.length>0 && evidence.every((e,i)=>e?.ordinal===i+1 && /^VALUATION_ANALYSIS\/PROPERTIES\/PROPERTY\[[1-9][0-9]*\]$/.test(e.propertyPath))
+      && new Set(evidence.map(e=>e.propertyPath)).size===evidence.length;
+    if (!valid) {
+      rules[0]=closed('not_assessed','Explicit XML comparable ordinals or source identities are missing or ambiguous. Do not infer the closed count from array order.');
+    } else {
+      let reportedClosed=0,reportedNonclosed=0,unverified=0;
+      const sources=[];
+      for(const e of evidence){
+        if(e.listingStatus==='SettledSale') reportedClosed++;
+        else if(['Active','Pending'].includes(e.listingStatus)) reportedNonclosed++;
+        else {unverified++;continue;}
+        sources.push({compNumber:e.ordinal,field:'Reported listing status',value:e.listingStatus,format:'text',
+          xmlPath:e.propertyPath+'/LISTING_INFORMATIONS/LISTING_INFORMATION/LISTING_INFORMATION_DETAIL/ListingStatusType'});
+        sources.push({compNumber:e.ordinal,field:'Reported comparable ordinal',value:String(e.ordinal),format:'text',
+          xmlPath:e.propertyPath+'/COMPARABLE/COMPARABLE_DETAIL/PropertyOrdinalNumber'});
+      }
+      const status=unverified?'not_assessed':reportedClosed>=3?'observed_minimum':'review_required';
+      rules[0]=closed(status,status==='observed_minimum'?
+        'At least three entries explicitly report SettledSale status. Listings are excluded. Distinct transactions, actual settlement, eligibility, and project exceptions are not independently verified. This is not a compliance determination.':
+        status==='review_required'?'Fewer than three entries report settled sales. Check report completeness, eligibility and applicable project exceptions before reaching a conclusion.':
+        'One or more listing statuses are missing, ambiguous or unsupported. The closed count is not assessed.',
+        {reportedClosed,reportedNonclosed,unverified,evidence:sources});
+    }
+  }
+  for(const [code,label] of [
+    ['FN-COMP-AGE','Age of comparable sales'],['FN-PROXIMITY','Comparable proximity reporting'],
+    ['FN-SOURCES','Comparable data and verification sources'],['FN-ADJUSTMENTS','Net and gross adjustments'],
+    ['FN-SCA-RANGE','Indicated sales comparison value range']]){
+    rules.push(rule(code,label,'UAD 3.6 supplement', 'https://singlefamily.fanniemae.com/media/42571/display',
+      'not_assessed','This XML rule has not been implemented or independently verified. No legacy PDF rule is applied.'));
+  }
+  return {...base,rules};
+}
+
+export function evaluateFannieMaeComparablePolicy(parsed,context,{ingestionPath='legacy-pdf'}={}) {
   if (context.programProfile==='fha' || (context.gse && context.gse!=='fannieMae')) return null;
+  if (ingestionPath.includes('uad36-zip') && parsed.reportMetadata?.reportFormat==='3.6') return evaluateUad36ComparablePolicy(parsed,context);
   const raw=parsed.extractionAudit?.evidence;
   const local=parsed.extractionAudit?.method==='local-pdfplumber';
   if (!local) return null;

@@ -935,6 +935,16 @@ export function mapUadToInternalSchema(parsedXml) {
     const structure = extractStructure(property);
     const ratings = readConditionQuality(unit.detail, structure);
     const detail = firstComparable(property).COMPARABLE_DETAIL || {};
+    // Explicit XML fields, not inferred from position, price, or a sale date.
+    const ordinalText = arr(property.COMPARABLE).length === 1 ? text(detail.PropertyOrdinalNumber) : '';
+    const listings = arr(property.LISTING_INFORMATIONS?.LISTING_INFORMATION);
+    const listing = listings.length === 1 ? listings[0].LISTING_INFORMATION_DETAIL : null;
+    const uadComparableEvidence = {
+      ordinal: /^[1-9][0-9]{0,5}$/.test(ordinalText) ? Number(ordinalText) : null,
+      listingStatus: text(listing?.ListingStatusType) || null,
+      listPrice: text(listing?.FinalListPriceAmount) || null,
+      propertyPath: `VALUATION_ANALYSIS/PROPERTIES/PROPERTY[${properties.indexOf(property)+1}]`,
+    };
     const grossAdjustment = computeGrossAdjustment(property);
     const salePrice = findCurrentSalePrice(property);
     const netAdjustment = text(detail.SalePriceNetTotalAdjustmentAmount);
@@ -955,6 +965,7 @@ export function mapUadToInternalSchema(parsedXml) {
 
     return {
       compNumber: i + 1,
+      uadComparableEvidence,
       page: '',
       address: text(address.AddressLineText),
       proximity: text(detail.ProximityToSubjectDistanceLinearMeasure)

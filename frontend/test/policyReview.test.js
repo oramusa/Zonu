@@ -60,3 +60,21 @@ test('separate Fannie Mae comparable review shows source and abstention in scree
     }
   } finally {await server.close();}
 });
+
+test('UAD 3.6 policy panel labels XML provenance and never invents a PDF page',async()=>{
+  const server=await createServer({server:{middlewareMode:true,hmr:false},appType:'custom',optimizeDeps:{noDiscovery:true,include:[]}});
+  try {
+    const {FannieMaeComparableReviewPanel}=await server.ssrLoadModule('/src/PolicyReview.jsx');
+    const review={coverage:'uad36-xml',sourceDate:'2026-12-09',applicability:'selected',rules:[
+      {code:'FN-CLOSED-COMPS',label:'Minimum closed comparable sales',status:'observed_minimum',message:'Reported only.',source:'https://singlefamily.fanniemae.com/media/42571/display#page=109',section:'SB4-1.3-08',reportedClosed:3,reportedNonclosed:1,unverified:0,evidence:[{compNumber:4,field:'Reported listing status',format:'text',value:'Active',xmlPath:'VALUATION_ANALYSIS/PROPERTIES/PROPERTY[5]/LISTING_INFORMATIONS/LISTING_INFORMATION/LISTING_INFORMATION_DETAIL/ListingStatusType'}]}
+    ]};
+    for(const print of [false,true]){
+      const html=renderToStaticMarkup(React.createElement(FannieMaeComparableReviewPanel,{review,print}));
+      assert.match(html,/UAD 3.6 XML reported status only/);
+      assert.match(html,/Comp #4 · Reported listing status: Active · XML:/);
+      assert.ok(!html.includes('Page undefined'));
+      assert.ok(!html.includes('Selected legacy Form 1004'));
+      assert.equal(html.includes('<details open=""'),print);
+    }
+  } finally {await server.close();}
+});

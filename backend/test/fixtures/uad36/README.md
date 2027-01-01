@@ -36,3 +36,15 @@ Used by `backend/src/uadMapping.js` and its tests
 mapping against real xPaths rather than guessed ones.
 
 Source: https://singlefamily.fanniemae.com/delivering/uniform-mortgage-data-program/uniform-appraisal-dataset
+
+## Condo1 reported comparable status review
+Appendix D-1 Condo1 explicitly reports ordinals 1–4: three SettledSale
+entries ($778,000, $794,000, $765,000 transaction amounts) and one Active
+listing ($769,000 final list price, $20,000 net adjustment, $789,000 adjusted
+amount). The active listing has no current sale price. The additional
+analyzed-but-not-used properties are not comparison-grid entries.
+The official [combined scenario PDF](https://sf.freddiemac.com/docs/pdf/uad-sample-scenarios-combined.pdf#page=75)
+shows the same listing distinction. The review uses explicit XML fields
+and reports only the observed count, not independent settlement, appraisal
+eligibility, PDF/XML agreement, or full compliance.
+Policy reference: [December 9, 2026 UAD 3.6 Supplement, SB4-1.3-08](https://singlefamily.fanniemae.com/media/42571/display#page=109).

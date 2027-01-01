@@ -40,7 +40,7 @@ export function attachPolicyReview(parsed, input = {}, { ingestionPath = 'legacy
   // XML detection takes precedence over a user-supplied format claim.
   const detectedMetadata = ingestionPath.includes('uad36-zip') ? parsed.reportMetadata : null;
   if (detectedMetadata?.reportFormat) context.reportFormat = detectedMetadata.reportFormat;
-  const fannieMaeComparableReview = evaluateFannieMaeComparablePolicy(parsed,context);
+  const fannieMaeComparableReview = evaluateFannieMaeComparablePolicy(parsed,context,{ingestionPath});
   parsed.complianceReview = {
     ...evaluateSubmissionPolicy(context),
     propertyFindings: context.programProfile === 'fha' ? [] : evaluateHighestAndBestUse(detectedMetadata ? parsed.highestAndBestUse : null, context.reportFormat),
