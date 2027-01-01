@@ -334,3 +334,37 @@ regression: 139 Python, 328 backend Node, 10 frontend tests passed
 (477 total); frontend lint/build passed. No source PDF, manifest,
 customer data, deployment, or main-branch changes. Independent
 ACI/TOTAL acceptance remains blocked on further authorized reports.
+
+### ACI neighborhood and site verification — 2027-01-01
+
+On the same hash-pinned ACI development report, checked 38 printed
+first-page values: 11 existing subject identification fields, 16
+selected neighborhood/site controls, and 11 housing-age, housing-price
+and land-use numeric fields. Independently annotated 27 checkbox or
+numeric source boxes on physical page 3 before the full baseline run.
+The alley ownership checkbox group was separately verified as unmarked,
+not assumed to be public or private.
+
+Baseline: 14/38 exact values, 16 ambiguous, seven missing and one
+incorrect. In particular, the high housing age was printed as 10 but
+extracted as 1 because the digit extended past the AGE heading-based
+boundary. The reader now uses the first printed land-use row as the
+column boundary. The terminal, separately positioned percentage in
+the Other land-use cell can be extracted without its description.
+Neighborhood and site groups opt into verified rounded outlines with
+a narrowly scoped label alignment tolerance; unsupported marks still
+cause abstention.
+
+After changes: 38/38 exact values and combined checks, 27/27 annotated
+pages and source boxes, zero unflagged critical errors and zero hosted
+AI calls. On the separate hash-pinned REALVALS development sample,
+all 28 existing neighborhood/site checkbox and neighborhood numeric
+results (values, states and source bounds) remained unchanged from
+the previous revision. Three generated regression tests cover rounded
+group selection and uncertainty, blank alley ownership, right-aligned
+ages and described land-use percentages.
+
+Full local regression: 142 Python, 328 backend Node, 10 frontend tests
+passed (480 total); frontend lint/build passed. No original PDF,
+manifest or property data was committed. This is further development
+coverage, not independent vendor acceptance or a production release.

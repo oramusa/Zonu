@@ -852,9 +852,10 @@ def first_page_neighborhood(page, page_no):
             if len(matches) != 1:
                 break
             m = matches[0]
-            rects = [r for r in checkbox_rectangles(page) if not r.get("fill")
+            rects = [r for r in checkbox_rectangles(page, include_rounded=True) if not r.get("fill")
                      and 5 <= r["width"] <= 12 and 5 <= r["height"] <= 12
-                     and abs(r["top"]-m["top"]) <= 2 and 0 <= m["x0"]-r["x1"] <= 6]
+                     and abs(r["top"]-m["top"]) <= (3 if rounded_checkbox_border(r) else 2)
+                     and 0 <= m["x0"]-r["x1"] <= 6]
             if len(rects) != 1:
                 break
             r = rects[0]
@@ -895,12 +896,28 @@ def first_page_neighborhood_numbers(page, page_no):
     land = anchor("Present Land Use", -2, 2, page.width*.75)
     if not all((price, age, units, land)):
         return {}
+    # The actual first land-use row is the boundary, not the AGE header.
+    # Right-aligned ages can extend beyond the header (e.g. 10).
+    land_first = anchor("One-Unit", 8, 16, age["x1"])
+    if not land_first:
+        return {}
     result = {}
     def read(key, row, left, right, kind):
         chars = sorted((c for c in page.chars
                         if c["x0"] >= left-.1 and c["x1"] <= right+.1
                         and abs(c["top"]-row["top"]) <= 3.5
                         and c["text"].strip()), key=lambda c:c["x0"])
+        if key == "landUseOther" and chars:
+            # A free-text land-use description can precede the percentage.
+            # Only a separately positioned terminal percent token is evidence.
+            groups = [[chars[0]]]
+            for char in chars[1:]:
+                if char["x0"] - groups[-1][-1]["x1"] > 8:
+                    groups.append([])
+                groups[-1].append(char)
+            last = "".join(c["text"] for c in groups[-1])
+            if len(groups) > 1 and re.fullmatch(r"(?:\d+|[-—]{1,3})%", last):
+                chars = groups[-1]
         raw = "".join(c["text"] for c in chars)
         box = [min(c["x0"] for c in chars), min(c["top"] for c in chars),
                max(c["x1"] for c in chars), max(c["bottom"] for c in chars)] if chars else None
@@ -917,10 +934,10 @@ def first_page_neighborhood_numbers(page, page_no):
         row = anchor(label, 30, 65, price["x1"]-3)
         if row:
             read("housingPrice"+suffix, row, price["x0"]-5, row["x0"], "price")
-            read("housingAge"+suffix, row, row["x1"], age["x1"]+9, "age")
+            read("housingAge"+suffix, row, row["x1"], land_first["x0"], "age")
     for key, label in (("OneUnit","One-Unit"),("TwoToFourUnit","2-4 Unit"),
                        ("Multifamily","Multi-Family"),("Commercial","Commercial"),("Other","Other")):
-        row = anchor(label, 8, 65, land["x0"]-10)
+        row = anchor(label, 8, 65, land_first["x0"]-1)
         if row:
             read("landUse"+key, row, row["x1"], page.width-15, "percent")
     return result
@@ -1021,9 +1038,9 @@ def first_page_site_checkboxes(page, page_no):
         if len(rows) != 1:
             continue
         row = rows[0]
-        rects = sorted((r for r in checkbox_rectangles(page) if not r.get("fill")
+        rects = sorted((r for r in checkbox_rectangles(page, include_rounded=True) if not r.get("fill")
                         and 5 <= r["width"] <= 12 and 5 <= r["height"] <= 12
-                        and abs(r["top"]-row["top"]) <= 2
+                        and abs(r["top"]-row["top"]) <= (3 if rounded_checkbox_border(r) else 2)
                         and r["x0"] > row["x1"]), key=lambda r:r["x0"])
         expected = sum(len(options) for _, options in groups)
         if len(rects) != expected:
