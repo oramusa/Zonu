@@ -29,10 +29,25 @@ const {bulkRouter} = await import('../src/routes/bulk.js');
 const {requireTrustedOrigin} = await import('../src/sessionCookie.js');
 const db = new PGlite();
 const originalQuery = pool.query;
-let server;
+let server, revokeAfterLookup=null, lookupCount=0, failInsert=false, downgradeAfterLookup=false, failSave=false;
 try {
   await db.exec(await fs.readFile(new URL('../db/schema.sql', import.meta.url), 'utf8'));
-  pool.query = (sql, params) => db.query(sql, params);
+  pool.query = async (sql, params) => {
+    if(failInsert && /INSERT INTO analyses/.test(sql)) throw new Error('Synthetic SQL error /tmp/PRIVATE_MARKER');
+    if(failSave && /SET status = 'done', result_json/.test(sql)) {
+      const row=(await db.query('SELECT file_name FROM analyses WHERE id=$1',[params[0]])).rows[0];
+      if(row?.file_name==='failure.zip') throw new Error('Synthetic SQL save failure /tmp/PRIVATE_MARKER');
+    }
+    const result=await db.query(sql,params);
+    if(downgradeAfterLookup && /FROM account_members am/.test(sql)) {
+      downgradeAfterLookup=false;
+      await db.query("UPDATE accounts SET plan='individual' WHERE owner_id=$1",[params[0]]);
+    }
+    if(revokeAfterLookup && /FROM account_members am/.test(sql) && ++lookupCount===revokeAfterLookup) {
+      await db.query('DELETE FROM account_members WHERE user_id=$1',[params[0]]);
+    }
+    return result;
+  };
   async function account(email, plan) {
     const user = (await db.query("INSERT INTO users(email,password_hash) VALUES ($1,'unused') RETURNING *",[email])).rows[0];
     const {id} = (await db.query('INSERT INTO accounts(owner_id,plan,credits_balance_cents,monthly_uploads_included) VALUES ($1,$2,1500,6) RETURNING id',[user.id,plan])).rows[0];
@@ -52,8 +67,12 @@ with zipfile.ZipFile(fixture) as src:
   with zipfile.ZipFile(os.path.join(root,filename),'w') as out:
    out.writestr('report.zip',src.read(source))
    if filename=='mixed.zip': out.writestr('report.pdf',pdf)
+ with zipfile.ZipFile(os.path.join(root,'two.zip'),'w') as out:
+  out.writestr('failure.zip',src.read('SF1.zip'))
+  out.writestr('success.zip',src.read('Condo1.zip'))
 with zipfile.ZipFile(os.path.join(root,'pdf.zip'),'w') as out: out.writestr('report.pdf',pdf)
 with zipfile.ZipFile(os.path.join(root,'empty.zip'),'w') as out: out.writestr('readme.txt','unsupported')
+with zipfile.ZipFile(os.path.join(root,'unsafe.zip'),'w') as out: out.writestr('../escape.zip','synthetic')
 with zipfile.ZipFile(os.path.join(root,'large-nested.zip'),'w',compression=zipfile.ZIP_DEFLATED) as out: out.writestr('report.zip',b'PK'+b'x'*65536)
 with zipfile.ZipFile(os.path.join(root,'large-total.zip'),'w',compression=zipfile.ZIP_DEFLATED) as out:
  for i in range(4): out.writestr(f'{i}.zip',b'PK'+b'x'*60000)
@@ -85,7 +104,9 @@ with zipfile.ZipFile(os.path.join(root,'large-total.zip'),'w',compression=zipfil
     assert.match(result.body.error,/Single Upload or Batch Mode.*Hosted AI is disabled/);
   }
   assert.equal((await upload(alice,await oneZip('empty.zip'))).status,400);
+  assert.equal((await upload(alice,[['file',pdf,'not-a-zip.zip']])).status,400);
   assert.equal((await upload(alice,await oneZip('mixed.zip'))).status,400);
+  assert.match((await upload(alice,await oneZip('unsafe.zip'))).body.error,/unsafe or duplicate/);
   assert.equal((await upload(alice,[['file',Buffer.alloc(262145),'oversized.zip']])).status,413);
   for (const file of ['large-nested.zip','large-total.zip']) {
     const rejected=await upload(alice,await oneZip(file));
@@ -99,6 +120,30 @@ with zipfile.ZipFile(os.path.join(root,'large-total.zip'),'w',compression=zipfil
 
   assert.equal((await db.query('SELECT id FROM analyses')).rows.length,0);
   assert.equal((await db.query('SELECT id FROM bulk_jobs')).rows.length,0);
+  const aliceAccount=(await db.query('SELECT id FROM accounts WHERE owner_id=$1',[alice.id])).rows[0];
+  for(const stage of [1,2,3,4]) {
+    revokeAfterLookup=stage;lookupCount=0;
+    try {
+      const denied=await upload(alice,await oneZip('a.zip'));
+      if(stage<=2) {assert.equal(denied.status,403,JSON.stringify(denied));assert.match(denied.body.error,/Upload account changed/);}
+      else {assert.equal(denied.status,200,JSON.stringify(denied));assert.equal(denied.body.results[0].status,'error');assert.match(denied.body.results[0].error,/Upload account changed/);}
+    } finally {
+      revokeAfterLookup=null;
+      await db.query("INSERT INTO account_members(account_id,user_id,role) VALUES ($1,$2,'owner')",[aliceAccount.id,alice.id]);
+    }
+    assert.equal((await db.query('SELECT id FROM analyses')).rows.length,0);
+  }
+  downgradeAfterLookup=true;
+  try { assert.equal((await upload(alice,await oneZip('a.zip'))).status,403); }
+  finally { downgradeAfterLookup=false;await db.query("UPDATE accounts SET plan='team' WHERE id=$1",[aliceAccount.id]); }
+  failInsert=true;
+  try {
+    const failed=await upload(alice,await oneZip('a.zip'));
+    assert.equal(failed.status,200);assert.equal(failed.body.results[0].status,'error');
+    assert.doesNotMatch(JSON.stringify(failed),/PRIVATE_MARKER|Synthetic SQL error/);
+  } finally { failInsert=false; }
+  for (let i=0;i<50 && (await fs.readdir(root)).length!==1;i++) await new Promise(r=>setTimeout(r,20));
+  assert.deepEqual(await fs.readdir(root),[inputs.split('/').at(-1)]);
   // Same nested filename in simultaneous uploads; distinct payloads and owners.
   const [a,b]=await Promise.all([upload(alice,await oneZip('a.zip')),upload(bob,await oneZip('b.zip'))]);
   for(const response of [a,b]) {
@@ -114,6 +159,20 @@ with zipfile.ZipFile(os.path.join(root,'large-total.zip'),'w',compression=zipfil
   assert.equal(rows[0].rows[0].user_id,alice.id);
   assert.equal(rows[1].rows[0].user_id,bob.id);
   assert.notDeepEqual(rows[0].rows[0].result_json.salesComparison,rows[1].rows[0].result_json.salesComparison);
+  // A failed save in one nested item cannot leak internal details, fabricate
+  // an analysis, abort the other item, or remove its source prematurely.
+  failSave=true;
+  try {
+    const mixedResult=await upload(alice,await oneZip('two.zip'));
+    assert.equal(mixedResult.status,200,JSON.stringify(mixedResult));
+    const failed=mixedResult.body.results.find(item=>item.fileName==='failure.zip');
+    const succeeded=mixedResult.body.results.find(item=>item.fileName==='success.zip');
+    assert.equal(failed.status,'error');assert.equal(succeeded.status,'done');
+    assert.doesNotMatch(JSON.stringify(mixedResult),/PRIVATE_MARKER|Synthetic SQL save failure/);
+    const saved=(await db.query("SELECT status,result_json,error_message FROM analyses WHERE user_id=$1 AND file_name='failure.zip'",[alice.id])).rows[0];
+    assert.equal(saved.status,'error');assert.equal(saved.result_json,null);assert.doesNotMatch(saved.error_message,/PRIVATE_MARKER/);
+    assert.equal((await db.query('SELECT status FROM analyses WHERE id=$1',[succeeded.analysisId])).rows[0].status,'done');
+  } finally {failSave=false;}
   assert.deepEqual((await db.query('SELECT credits_balance_cents,monthly_uploads_used FROM accounts ORDER BY id')).rows,[alice,bob,individual].map(()=>({credits_balance_cents:1500,monthly_uploads_used:0})));
   assert.equal(providerCalls,0);
   for (let i=0;i<30 && (await fs.readdir(root)).length!==1;i++) await new Promise(r=>setTimeout(r,50));

@@ -20,6 +20,7 @@ import { aiLimiter } from '../middleware/rateLimit.js';
 import { extractZipFile } from '../zipExtract.js';
 import { ingestUadZip } from '../uadIngestion.js';
 import { attachPolicyReview } from '../policyReview.js';
+import { publicUadUploadError } from '../uadUploadErrors.js';
 import { asyncHandler } from '../middleware/asyncHandler.js';
 import { computeScore, buildBiasAnalysis } from '../scoring.js';
 import {
@@ -98,16 +99,16 @@ export const bulkRouter = Router();
 function isValidPdfPath(p) {
   const fd = fs.openSync(p, 'r');
   const header = Buffer.alloc(5);
-  fs.readSync(fd, header, 0, 5, 0);
-  fs.closeSync(fd);
+  try { fs.readSync(fd, header, 0, 5, 0); }
+  finally { fs.closeSync(fd); }
   return isValidPdfBuffer(header);
 }
 
 export function isValidZipPath(p) {
   const fd = fs.openSync(p, 'r');
   const header = Buffer.alloc(4);
-  fs.readSync(fd, header, 0, 4, 0);
-  fs.closeSync(fd);
+  try { fs.readSync(fd, header, 0, 4, 0); }
+  finally { fs.closeSync(fd); }
   return isValidZipBuffer(header);
 }
 
@@ -123,17 +124,25 @@ const UAD_SUBZIP_CONCURRENCY = 4;
 
 async function removeTemporaryPath(filePath, recursive = false) {
   try {
-    await fs.promises.rm(filePath, { recursive, force: true });
+    if (filePath) await fs.promises.rm(filePath, { recursive, force: true });
   } catch {
     // Do not log source paths or report contents, even on cleanup failures.
     console.error('Bulk upload temporary-file cleanup failed');
   }
 }
 
-async function processOneUadSubZip(userId, zipPath, fileName) {
-  const extractDir = fs.mkdtempSync(path.join(os.tmpdir(), 'uad_'));
+const ACCOUNT_CHANGED = 'Upload account changed or Bulk Upload is no longer available. Please sign in again.';
+async function canProcessBulk(userId, accountId) {
+  const account = await getAccountForUser(userId);
+  return !!account && account.id === accountId && account.plan !== 'individual';
+}
+
+async function processOneUadSubZip(userId, accountId, zipPath, fileName) {
+  let extractDir = null;
   let analysisId = null;
   try {
+    if (!await canProcessBulk(userId, accountId)) return {fileName,status:'error',error:ACCOUNT_CHANGED};
+    extractDir = fs.mkdtempSync(path.join(os.tmpdir(), 'uad_'));
     if (fs.statSync(zipPath).size > config.maxUadZipSizeMb * 1024 ** 2) {
       return { fileName, status: 'error', error: 'Nested UAD ZIP exceeds the local file size limit.' };
     }
@@ -144,6 +153,7 @@ async function processOneUadSubZip(userId, zipPath, fileName) {
       return { fileName, status: 'error', error: result.warnings.join(' ') || 'Could not map this ZIP to a scoreable appraisal.' };
     }
 
+    if (!await canProcessBulk(userId, accountId)) return {fileName,status:'error',error:ACCOUNT_CHANGED};
     analysisId = await createAnalysisRow({ userId, fileName });
     await markProcessing(analysisId);
 
@@ -165,8 +175,13 @@ async function processOneUadSubZip(userId, zipPath, fileName) {
 
     return { fileName, status: 'done', analysisId };
   } catch (err) {
-    if (analysisId) await markError(analysisId, err.message || 'Could not process UAD ZIP.');
-    return { fileName, status: 'error', error: err.message || 'Could not process UAD ZIP.' };
+    const failure = publicUadUploadError(err);
+    if (analysisId) {
+      try { await markError(analysisId, failure.message); }
+      catch { console.error('Bulk UAD analysis error state could not be saved'); }
+    }
+    if (failure.status === 500) console.error('Bulk UAD item processing failed');
+    return { fileName, status: 'error', error: failure.message };
   } finally {
     await removeTemporaryPath(extractDir, true);
   }
@@ -174,13 +189,13 @@ async function processOneUadSubZip(userId, zipPath, fileName) {
 
 // UAD bundles complete in the request. Historical async job rows remain
 // readable through GET /bulk, but new requests never submit hosted batches.
-async function submitUadSubZips(userId, res, zipEntries) {
+async function submitUadSubZips(userId, accountId, res, zipEntries) {
   const results = new Array(zipEntries.length);
   let nextIndex = 0;
   async function worker() {
     while (nextIndex < zipEntries.length) {
       const i = nextIndex++;
-      results[i] = await processOneUadSubZip(userId, zipEntries[i].fullPath, zipEntries[i].fileName);
+      results[i] = await processOneUadSubZip(userId, accountId, zipEntries[i].fullPath, zipEntries[i].fileName);
     }
   }
   const workers = [];
@@ -209,6 +224,7 @@ async function blockIndividualPlanBulk(req, res, next) {
     if (account.plan === 'individual') {
       return res.status(403).json({ error: 'Bulk Upload is not available on the Individual plan. Use Single Upload or Batch Mode instead.' });
     }
+    req.uploadAccountId = account.id;
     next();
   } catch (err) {
     next(err);
@@ -229,8 +245,14 @@ bulkRouter.post('/bulk', requireAuth, blockIndividualPlanBulk, aiLimiter, upload
 
   let extractDir = null;
   try {
+    if (!await canProcessBulk(req.user.id, req.uploadAccountId)) {
+      return res.status(403).json({error:ACCOUNT_CHANGED});
+    }
     if (rawFiles.length) {
       return res.status(503).json({ error: 'Local bulk PDF extraction is not yet available. Use Single Upload or Batch Mode. Hosted AI is disabled. No upload allowance was consumed.' });
+    }
+    if (zipFile && !isValidZipPath(zipFile.path)) {
+      return res.status(400).json({error:'File does not appear to be a valid ZIP.'});
     }
     // Never share an extraction directory between requests. A timestamp alone
     // can collide when two users upload in the same millisecond.
@@ -270,7 +292,10 @@ bulkRouter.post('/bulk', requireAuth, blockIndividualPlanBulk, aiLimiter, upload
           });
         }
         const zipEntries = validZipPaths.map((fullPath) => ({ fullPath, fileName: path.relative(extractDir, fullPath) }));
-        await submitUadSubZips(userId, res, zipEntries);
+        if (!await canProcessBulk(userId, req.uploadAccountId)) {
+          return res.status(403).json({error:ACCOUNT_CHANGED});
+        }
+        await submitUadSubZips(userId, req.uploadAccountId, res, zipEntries);
         return;
       }
 
@@ -279,7 +304,9 @@ bulkRouter.post('/bulk', requireAuth, blockIndividualPlanBulk, aiLimiter, upload
 
     return res.status(503).json({ error: 'Local bulk PDF extraction is not yet available. Use Single Upload or Batch Mode. Hosted AI is disabled. No upload allowance was consumed.' });
   } catch (err) {
-    next(err);
+    const failure = publicUadUploadError(err);
+    if (failure.status === 500) console.error('Bulk UAD upload processing failed');
+    return res.status(failure.status).json({error:failure.message});
   } finally {
     await Promise.all(cleanupPaths.map(p => removeTemporaryPath(p)));
     if (extractDir) await removeTemporaryPath(extractDir, true);

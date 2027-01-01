@@ -124,9 +124,9 @@ export async function ingestUadZip(buffer, extractDir) {
   review('SCHEMA_NOT_VALIDATED', 'Official UAD 3.6 subschema is absent from this repository. Mapping success does not establish UCDP schema compliance.');
 
   if (xmlPaths.length === 0) warnings.push('No XML file found in the ZIP — this may not be a valid UAD 3.6 delivery.');
-  if (xmlPaths.length > 1) warnings.push(`Found ${xmlPaths.length} XML files — expected exactly 1. Using the first: ${xmlPaths[0]}`);
+  if (xmlPaths.length > 1) warnings.push(`Found ${xmlPaths.length} XML files — expected exactly 1. No XML source was selected.`);
   if (pdfPaths.length === 0) warnings.push('No human-readable PDF found in the ZIP.');
-  if (pdfPaths.length > 1) warnings.push(`Found ${pdfPaths.length} PDF files — expected exactly 1. Using the first: ${pdfPaths[0]}`);
+  if (pdfPaths.length > 1) warnings.push(`Found ${pdfPaths.length} PDF files — expected exactly 1. Verify the human-readable report.`);
 
   // Ambiguous XML cannot be safely selected as the appraisal source.
   const xmlPath = xmlPaths.length === 1 ? xmlPaths[0] : null;
@@ -146,7 +146,11 @@ export async function ingestUadZip(buffer, extractDir) {
       if (detectUadReportMetadata(parsedXml).reportFormat !== '3.6') throw new Error('XML is not a supported UAD 3.6 subject valuation message.');
       normalized = mapUadToInternalSchema(parsedXml);
     } catch (err) {
-      warnings.push(`Could not map XML to internal schema: ${err.message}`);
+      // Only stable user-facing categories are returned. Validator/parser
+      // exception strings may contain raw XML content or local paths.
+      if (err?.message === 'XML is not a supported UAD 3.6 subject valuation message.') warnings.push(err.message);
+      else if (err?.message === 'XML document type/entity declarations are not supported.') warnings.push(err.message);
+      else warnings.push('Could not map the XML. Verify that it is a well-formed UAD 3.6 subject valuation report.');
     }
   }
 

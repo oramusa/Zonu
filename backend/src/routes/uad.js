@@ -39,6 +39,7 @@ import { createAnalysisRow, markProcessing, saveResult, markError, getAccountFor
 import { asyncHandler } from '../middleware/asyncHandler.js';
 import { normalizePolicyContext } from '../submissionPolicy.js';
 import { attachPolicyReview } from '../policyReview.js';
+import { publicUadUploadError } from '../uadUploadErrors.js';
 
 // Disk storage, not memory — matches routes/bulk.js's reasoning: a 60MB+
 // ZIP shouldn't be buffered in RAM per concurrent upload the way
@@ -57,7 +58,7 @@ uadRouter.use(requireAuth);
 const requireUadAccount = asyncHandler(async (req, res, next) => {
   const account = await getAccountForUser(req.user.id);
   if (!account) return res.status(403).json({ error: 'Account required' });
-  req.uploadAccount = account;
+  req.uploadAccountId = account.id;
   next();
 });
 
@@ -78,8 +79,13 @@ uadRouter.post('/uad', requireUadAccount, uploadSingle, asyncHandler(async (req,
   // The handler owns the uploaded temporary file immediately. All returns
   // and errors, including failures before extraction, must reach finally.
   try {
+    const fields = req.body ?? {};
+    if (Object.keys(fields).some(key => key !== 'policyContext') ||
+        (Object.hasOwn(fields, 'policyContext') && typeof fields.policyContext !== 'string')) {
+      return res.status(400).json({ error: 'Only the policyContext JSON text field is supported.' });
+    }
     let policyContext;
-    try { policyContext = normalizePolicyContext(req.body?.policyContext || {}); }
+    try { policyContext = normalizePolicyContext(fields.policyContext ?? {}); }
     catch (err) { return res.status(400).json({ error: err.message }); }
 
     // Validate file content rather than the client-supplied MIME type.
@@ -93,7 +99,10 @@ uadRouter.post('/uad', requireUadAccount, uploadSingle, asyncHandler(async (req,
 
     // Preserve the existing usage model for Individual accounts. Team and
     // Enterprise behavior is unchanged; there is no new charge or credit rule.
-    const account = req.uploadAccount;
+    const account = await getAccountForUser(req.user.id);
+    if (!account || account.id !== req.uploadAccountId) {
+      return res.status(403).json({error:'Upload account changed. Please sign in again.'});
+    }
     if (account.plan === 'individual') {
       try {
         await checkAndConsumeUpload(account.id, { reason: 'UAD 3.6 ZIP upload' });
@@ -123,6 +132,13 @@ uadRouter.post('/uad', requireUadAccount, uploadSingle, asyncHandler(async (req,
     }
 
     const userId = req.user.id;
+    // Recheck after decompression in case membership or the plan changed
+    // while the ZIP was being processed. Do not create a report under stale
+    // account permissions. Existing allowance/refund behavior is unchanged.
+    const currentAccount = await getAccountForUser(userId);
+    if (!currentAccount || currentAccount.id !== account.id || currentAccount.plan !== account.plan) {
+      return res.status(403).json({error:'Upload account changed. Please sign in again.'});
+    }
     analysisId = await createAnalysisRow({ userId, fileName: req.file.originalname });
     await markProcessing(analysisId);
 
@@ -159,10 +175,13 @@ uadRouter.post('/uad', requireUadAccount, uploadSingle, asyncHandler(async (req,
     // poll-based flow works against this endpoint with zero changes.
     res.json({ id: analysisId, status: 'pending' });
   } catch (err) {
+    const failure = publicUadUploadError(err);
     if (analysisId) {
-      await markError(analysisId, err.message || 'Could not process UAD ZIP.');
+      try { await markError(analysisId, failure.message); }
+      catch { console.error('UAD analysis error state could not be saved'); }
     }
-    next(err);
+    if (failure.status === 500) console.error('UAD upload processing failed');
+    return res.status(failure.status).json({error:failure.message});
   } finally {
     await Promise.all([
       removeTemporaryPath(req.file.path),

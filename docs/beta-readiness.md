@@ -82,3 +82,29 @@ release gates; signature validation alone does not prove a PDF is well-formed.
 
 Single Upload and Batch Mode display the existing PDF size limit; the server
 continues to be the enforcement authority.
+
+## Development checkpoint — 2027-01-01 (UAD ZIP and bulk access revalidation)
+
+Single UAD uploads now recheck the same account after multipart intake and
+again before creating an analysis, rejecting stale account or plan permissions.
+The bulk route rechecks eligible membership after intake, before dispatch, and
+before and after each nested ZIP is processed. A revoked member or a downgrade
+to Individual cannot start or continue new nested analysis rows at these
+checks. Previously completed reports remain intact. These are application-level
+checks, not transactional cancellation of a job already being persisted.
+
+Ambiguous XML packages are explicitly refused without claiming the first XML
+was selected. ZIP and XML failure responses use fixed public messages rather
+than raw database, filesystem or parser details. The bulk worker isolates item
+failures and attempts cleanup even if an error-state database write fails;
+remaining items can finish normally. No credit, pricing, refund, or retention
+settings changed. In particular, the existing single-UAD Individual allowance
+is still checked before decompression; later failures may consume that existing
+allowance and require an owner decision before a paid launch.
+
+Tests inject upload-time and extraction-time membership revocation, a bulk
+plan downgrade, unsafe archive paths, malformed XML, and a nested save failure
+while a sibling succeeds. They use public demo UAD packages and synthetic
+accounts/SQL, not actual client reports. Real infrastructure failover,
+transaction-level membership races, temporary-file cleanup after process death,
+and independent vendor accuracy remain open staging and beta gates.

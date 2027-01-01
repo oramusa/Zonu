@@ -14,7 +14,7 @@ import { PGlite } from '@electric-sql/pglite';
 let root, db, server, base, pool, owner, orphan, individual, zip, signToken;
 let originalQuery, originalConnect;
 const previousTmp = process.env.TMPDIR;
-let injectedFailure = null;
+let injectedFailure = null, revokeAfterLookup = null, lookupCount = 0;
 
 before(async () => {
   root = await fs.mkdtemp(join(tmpdir(),'uad-upload-boundary-'));
@@ -33,10 +33,14 @@ before(async () => {
   originalConnect = pool.connect;
   db = new PGlite();
   await db.exec(await fs.readFile(new URL('../db/schema.sql',import.meta.url),'utf8'));
-  pool.query = (sql, params) => {
+  pool.query = async (sql, params) => {
     if (injectedFailure === 'account' && /FROM account_members am/.test(sql)) throw new Error('Synthetic account lookup failure');
-    if (injectedFailure === 'insert' && /INSERT INTO analyses/.test(sql)) throw new Error('Synthetic insert failure');
-    return db.query(sql,params);
+    if (injectedFailure === 'insert' && /INSERT INTO analyses/.test(sql)) throw new Error('Synthetic insert failure /tmp/PRIVATE_MARKER');
+    const result=await db.query(sql,params);
+    if (revokeAfterLookup && /FROM account_members am/.test(sql) && ++lookupCount === revokeAfterLookup) {
+      await db.query('DELETE FROM account_members WHERE user_id=$1',[params[0]]);
+    }
+    return result;
   };
   pool.connect = async () => {
     if (injectedFailure === 'capacity') throw new Error('Synthetic database connection failure');
@@ -71,10 +75,10 @@ after(async () => {
   if(root) await fs.rm(root,{recursive:true,force:true});
 });
 
-async function upload(user, {bytes=zip, field='file', context='{}'}={}) {
+async function upload(user, {bytes=zip, field='file', context='{}', contextField='policyContext'}={}) {
   const body = new FormData();
   body.append(field,new Blob([bytes]),'synthetic.zip');
-  body.append('policyContext',context);
+  body.append(contextField,context);
   const response=await fetch(base,{method:'POST',headers:user?{Authorization:'Bearer '+signToken(user)}:{},body});
   return {status:response.status,data:await response.json()};
 }
@@ -99,10 +103,19 @@ test('single UAD rejects missing auth and account membership before multipart ha
 
 test('single UAD cleans invalid context, invalid signature and broken archive', async () => {
   assert.equal((await upload(owner,{context:'{bad'})).status,400);
+  assert.equal((await upload(owner,{contextField:'unexpected'})).status,400);
+  assert.equal((await upload(owner,{contextField:'policyContext[gse]',context:'fannieMae'})).status,400);
   await expectClean();
   assert.equal((await upload(owner,{bytes:Buffer.from('%PDF-1.7')})).status,400);
   await expectClean();
   assert.equal((await upload(owner,{bytes:Buffer.from([0x50,0x4b,0x03,0x04,0xff])})).status,500);
+  await expectClean();
+  const unsafe=execFileSync('python3',['-c',`import io,zipfile,sys
+buf=io.BytesIO()
+with zipfile.ZipFile(buf,'w') as z: z.writestr('../escape.xml','synthetic')
+sys.stdout.buffer.write(buf.getvalue())`]);
+  const rejected=await upload(owner,{bytes:unsafe});
+  assert.equal(rejected.status,400);assert.match(rejected.data.error,/unsafe or duplicate/);
   await expectClean();
   assert.equal(await countAnalyses(),0);
 });
@@ -135,12 +148,29 @@ sys.stdout.buffer.write(buf.getvalue())`,JSON.stringify(entries)]);
 test('single UAD cleans failed account lookup, capacity connection and analysis insert', async () => {
   for (const [failure,user] of [['account',owner],['capacity',individual],['insert',owner]]) {
     injectedFailure=failure;
-    try { assert.equal((await upload(user)).status,500); }
+    try { const result=await upload(user); assert.equal(result.status,500); assert.doesNotMatch(JSON.stringify(result),/PRIVATE_MARKER|Synthetic insert failure/); }
     finally { injectedFailure=null; }
     await expectClean();
     assert.equal(await countAnalyses(),0);
   }
   assert.deepEqual((await db.query('SELECT monthly_uploads_used FROM accounts ORDER BY id')).rows,[{monthly_uploads_used:0},{monthly_uploads_used:0}]);
+});
+
+test('single UAD revalidates membership after upload and immediately before result creation', async () => {
+  const ownerAccount=(await db.query('SELECT id FROM accounts WHERE owner_id=$1',[owner.id])).rows[0];
+  for (const stage of [1,2]) {
+    revokeAfterLookup=stage;lookupCount=0;
+    try {
+      const result=await upload(owner);
+      assert.equal(result.status,403,JSON.stringify(result));
+      assert.match(result.data.error,/Upload account changed/);
+    } finally {
+      revokeAfterLookup=null;
+      await db.query("INSERT INTO account_members(account_id,user_id,role) VALUES ($1,$2,'owner')",[ownerAccount.id,owner.id]);
+    }
+    assert.equal(await countAnalyses(),0);
+    await expectClean();
+  }
 });
 
 test('single UAD still saves a deterministic result and clears source files', async () => {
