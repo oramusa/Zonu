@@ -76,8 +76,8 @@ describe('mapUadToInternalSchema — sale price / SALES_HISTORY filtering', () =
   // transaction (460000, no special label) and that property's OWN prior
   // sale (430000, xlink:label="SALES_HISTORY_SalesComp1_PriorSales"). Taking
   // the first SALES_HISTORY in document order happens to work here by luck,
-  // but findCurrentSalePrice explicitly filters out anything labeled
-  // "PriorSales" instead of relying on order — this test would catch a
+  // but selectCurrentSale uses unambiguous current role and chronology
+  // rather than relying on order — this test would catch a
   // regression to order-based logic if the fixture's order ever changed.
   test('comp 1 sale price is the current transaction (460000), not its own prior sale (430000)', () => {
     assert.equal(result.salesComparison.comps[0].salePrice, '460000');
@@ -208,7 +208,7 @@ describe('mapUadToInternalSchema — coverage-gap closure (2026-07-09, 14 -> 13 
     assert.equal(c1.basementFinished, '0sf finished / 1624sf unfinished');
     assert.equal(c1.feeSimple, 'Fee Simple');
     assert.equal(c1.leasehold, ''); // mutually exclusive with feeSimple
-    // Same PriorSales-filtered SALES_HISTORY entry salePrice already uses.
+    // Same source-verified SALES_HISTORY entry salePrice already uses.
     assert.equal(c1.dateOfSale, '2019-08-17');
   });
 
@@ -613,7 +613,7 @@ describe('MH1 — real bug: IMPROVEMENT-array indexing broke an entire single-dw
   test('comps resolve correctly too — same Dwelling-plus-Outbuilding sibling structure as the subject, on every comp', () => {
     const comps = mh1Result.salesComparison.comps;
     assert.equal(comps.length, 3);
-    assert.deepEqual(comps.map((c) => c.grossLivingArea), ['2250', '1248', '1800']);
+    assert.deepEqual(comps.map((c) => c.grossLivingArea), ['1800', '1248', '2250']);
     assert.deepEqual(comps.map((c) => c.aboveGradeBedrooms), ['3', '3', '3']);
     assert.deepEqual(comps.map((c) => c.interiorCondition), ['C4', 'C4', 'C4']);
     // Comps genuinely have no ArchitecturalDesignCategoryType or cooling

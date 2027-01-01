@@ -2,7 +2,7 @@
 // coverage floor, not a GSE compliance determination, a risk score, or an
 // appraisal quality decision. An unscored preliminary review can be useful.
 // Missing/ambiguous extraction and unknown formats default to no charge.
-const VERSION='upload-usability-v1';
+const VERSION='upload-usability-v2';
 const MIN_COMPARABLES=3; // product coverage floor, not three closed sales
 const identityFields=['propertyAddress','city','state','zipCode'];
 const decision=(usable,reason)=>({outcome:usable?'usable':'unusable',reason,version:VERSION});
@@ -69,21 +69,21 @@ function uad(result){
   const comps=result.salesComparison?.comps;
   if(!Array.isArray(comps)||comps.length<MIN_COMPARABLES||comps.length!==evidence.comparableCount)
     return no('incomplete_comparable_coverage');
+  if(evidence.comparableOrdinalsVerified!==true)return no('unverified_comparable_identity');
   const paths=new Set();
   for(let i=0;i<comps.length;i++){
     const c=comps[i],e=c?.uadComparableEvidence;
-    // Display/flag numbering must agree with explicit XML identity before
-    // charging. MH1 fixture currently has a different XML property order.
+    // Display/flag numbering must agree with explicit XML identity before charging.
     if(!e||c.compNumber!==i+1||e.ordinal!==c.compNumber||!/^VALUATION_ANALYSIS\/PROPERTIES\/PROPERTY\[[1-9][0-9]*\]$/.test(e.propertyPath)||paths.has(e.propertyPath))
       return no('unverified_comparable_identity');
     paths.add(e.propertyPath);
     if(!nonempty(c.address)||!positive(c.grossLivingArea)||!money(c.netAdjustment)||!positiveMoney(c.adjustedValue))
       return no('incomplete_comparable_coverage');
     if(e.listingStatus==='SettledSale'){
-      if(e.currentSaleCandidateCount!==1||!positiveMoney(e.currentSaleAmount)||String(e.currentSaleAmount)!==String(c.salePrice))
+      if(e.currentSaleSelection!=='verified'||e.currentSaleCandidateCount!==1||!positiveMoney(e.currentSaleAmount)||String(e.currentSaleAmount)!==String(c.salePrice)||!nonempty(e.currentSaleDate)||e.currentSaleDate!==c.dateOfSale||typeof e.currentSalePath!=='string'||!e.currentSalePath.startsWith(e.propertyPath)||!/^\/SALES_HISTORIES\/SALES_HISTORY\[[1-9][0-9]*\]$/.test(e.currentSalePath.slice(e.propertyPath.length)))
         return no('unverified_transaction_amount');
     }else if(['Active','Pending'].includes(e.listingStatus)){
-      if(!positiveMoney(e.listPrice)||e.currentSaleCandidateCount!==0||nonempty(c.salePrice))
+      if(!positiveMoney(e.listPrice)||e.currentSaleSelection!=='not_applicable'||e.currentSaleCandidateCount!==0||nonempty(c.salePrice))
         return no('unverified_transaction_amount');
     }else return no('unverified_transaction_status');
   }

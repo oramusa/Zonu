@@ -73,11 +73,53 @@ test('supported UAD examples are charge-eligible regardless of risk or genuine f
     }
   }
 });
-test('public XML samples with unresolved transaction history or ordinal display ambiguity conservatively are not charged',()=>{
-  for(const name of ['Condo1','Coop1','2to4unit']){
-    assert.equal(classify(sample(name),'uad36-zip').reason,'unverified_transaction_amount',name);
+test('all six public XML samples resolve current sale amounts and explicit source ordinals',()=>{
+  const expected={
+    SF1:['460000','450000','520000'],MH1:['435000','499900','345000'],
+    MH2:['325000','219950','247000',''],Condo1:['778000','794000','765000',''],
+    Coop1:['600000','621000','570000'],'2to4unit':['279000','200500','249750']
+  };
+  for(const [name,amounts] of Object.entries(expected)){
+    const p=sample(name);
+    assert.equal(classify(p,'uad36-zip').reason,'core_review_available',name);
+    assert.deepEqual(p.salesComparison.comps.map(c=>c.salePrice),amounts,name);
+    assert.deepEqual(p.salesComparison.comps.map(c=>c.compNumber),amounts.map((_,i)=>i+1),name);
   }
-  assert.equal(classify(sample('MH1'),'uad36-zip').reason,'unverified_comparable_identity');
+  const comps=sample('MH1').salesComparison.comps;
+  assert.deepEqual(comps.map(c=>c.uadComparableEvidence.propertyPath),[4,3,2].map(i=>'VALUATION_ANALYSIS/PROPERTIES/PROPERTY['+i+']'));
+  assert.deepEqual(comps.map(c=>c.dateOfSale),['2019-08-05','2019-07-04','2019-05-10']);
+});
+test('sale and date selection is independent of order; ambiguous current or prior history is not charged',()=>{
+  const variant=mutate=>{
+    const parsed=parseUadXml(readFileSync(new URL('./fixtures/uad36/SF1_Appraisal_v1.4.xml',import.meta.url),'utf8'));
+    const props=parsed.MESSAGE.DOCUMENT_SETS.DOCUMENT_SET.DOCUMENTS.DOCUMENT.DEAL_SETS.DEAL_SET.DEALS.DEAL.SERVICES.SERVICE.VALUATION.VALUATION_RESPONSE.VALUATION_ANALYSES.VALUATION_ANALYSIS.PROPERTIES.PROPERTY;
+    const comp=props.find(p=>p['@_ValuationUseType']==='SalesComparable');
+    mutate(comp,comp.SALES_HISTORIES.SALES_HISTORY,props);
+    return mapUadToInternalSchema(parsed);
+  };
+  const reordered=variant((_,h)=>h.reverse());
+  const comp=reordered.salesComparison.comps[0];
+  assert.equal(comp.salePrice,'460000');
+  assert.equal(comp.dateOfSale,'2019-08-17');
+  assert.match(comp.uadComparableEvidence.currentSalePath,/SALES_HISTORY\[2\]$/);
+  assert.equal(classify(reordered,'uad36-zip').outcome,'usable');
+  for(const mutate of [
+    (_,h)=>{h[1].OwnershipTransferDate=h[0].OwnershipTransferDate},
+    (_,h)=>{h[1].OwnershipTransferDate='2020-01-01'},
+    (_,h)=>{h[1].OwnershipTransferDate='2018-02-30'},
+    (_,h)=>{delete h[1].OwnershipTransferDate},
+    (_,h)=>{delete h[1]['@_xlink:label']},
+    (_,h)=>{h[0].OwnershipTransferTransactionType='DeedTransferOnly'},
+    (_,h)=>{h[0]['@_xlink:label']='SALES_HISTORY_PriorSales'},
+    (c)=>{c.LISTING_INFORMATIONS.LISTING_INFORMATION.LISTING_INFORMATION_DETAIL.ListingStatusType='Pending'}
+  ]){
+    const p=variant(mutate);
+    assert.equal(p.salesComparison.comps[0].salePrice,'');
+    assert.equal(p.salesComparison.comps[0].dateOfSale,'');
+    assert.equal(classify(p,'uad36-zip').outcome,'unusable');
+  }
+  const duplicate=variant(c=>{(Array.isArray(c.COMPARABLE)?c.COMPARABLE[0]:c.COMPARABLE).COMPARABLE_DETAIL.PropertyOrdinalNumber='2'});
+  assert.equal(classify(duplicate,'uad36-zip').reason,'unverified_comparable_identity');
 });
 test('unknown format, incomplete UAD result, absent identity or mismatched transaction amount cannot authorize charge',()=>{
   assert.equal(classify(null,'uad36-zip').reason,'missing_result');

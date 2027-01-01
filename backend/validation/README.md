@@ -441,12 +441,17 @@ For UAD XML, require one subject and valuation service, reported comparable
 ordinals matching displayed identities, known transaction status and
 unambiguous current amount (list amount for active/pending). Existing
 schema/package findings and risk scores do not determine eligibility.
-The official SF1 and MH2 examples meet this preliminary floor; Condo1,
-Coop1 and 2to4unit currently abstain because the legacy mapper's current
-sale history selection has multiple candidates. MH1 abstains because its
-property order disagrees with explicit comparable ordinals. These are
-billing-activation blockers, not claims that the official appraisals are
-invalid, and must be resolved with actual XML source evidence.
+All six public Appendix D-1 XML examples now meet the preliminary floor.
+The mapper resolves the most recent sale using a unique unlabeled current
+record, valid dates, strict chronology, Sale transfer type and SettledSale
+status; prior-history labels vary by sample. This conservative supported
+shape follows the source roles in Appendix G-1 data points 1800.0342,
+1800.0272, 1800.0273 and 0800.0038. Unsupported or ambiguous role/date
+combinations remain no-charge, and listing history never becomes a closed
+transaction. Explicit contiguous ordinals determine display order, preserving
+the original XML property path and selected sale history path. MH1's reverse
+property order is covered. This verifies sample mapping, not general schema
+coverage or appraisal compliance. Independent vendor validation remains open.
 Synthetic PDF regression includes a one-cent actual arithmetic difference,
 OCR-needed page, incomplete grid, and contradictory source. The result
 classifier remains disconnected from live charging; do not activate it

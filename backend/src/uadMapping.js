@@ -23,7 +23,7 @@
  *   2. Each comp's SALES_HISTORY can contain multiple entries (the current
  *      comparable transaction AND that property's own prior sale history) —
  *      must filter out entries whose xlink:label contains "PriorSales",
- *      not just take the first one (see findCurrentSalePrice below).
+ *      not just take the first one (see selectCurrentSale below).
  *   3. All narrative text lives in repeated VALUATION_COMMENTARY blocks
  *      tagged with a category enum, not five distinctly-named fields — every
  *      block is scanned regardless of category, same as otherNarrativeSections
@@ -265,20 +265,30 @@ function findAllPartiesByRole(parties, roleType) {
 
 // ── Sale price (structural difference #2) ───────────────────────────────
 
-// A comp's own PROPERTY node can contain multiple SALES_HISTORY entries:
-// the current comparable transaction, AND that property's own prior sale
-// history (confirmed in the sample: comp 1 has both a 460000 "current" entry
-// and a 430000 entry labeled xlink:label="SALES_HISTORY_SalesComp1_PriorSales").
-// Explicitly filter out anything labeled as prior-sales history rather than
-// relying on document order — see uadMapping.test.js for the regression test
-// against this exact real data.
-function findCurrentSalePrice(property) {
-  const histories = arr(property.SALES_HISTORIES?.SALES_HISTORY);
-  const current = histories.find((h) => {
-    const label = text(h['@_xlink:label']);
-    return !label.includes('PriorSales');
-  });
-  return current ? text(current.OwnershipTransferTransactionAmount) : '';
+// Appendix A cross-reference: 1800.0342 / 1800.0272 / 1800.0273
+// describe the most recent sale date, amount and Sale transfer type.
+// Prior history has separate labelled records (0800.0038). Require both
+// an unambiguous record role and chronology; do not use position, price
+// arithmetic, or the spelling of a vendor-generated prior-history label.
+function selectCurrentSale(property, listingStatus) {
+  const histories=arr(property.SALES_HISTORIES?.SALES_HISTORY);
+  const entries=histories.map((record,index)=>({record,index,date:text(record.OwnershipTransferDate),label:text(record['@_xlink:label'])}));
+  const unlabeled=entries.filter(e=>!e.label);
+  const unknownLabel=entries.some(e=>e.label&&!/^SALES_HISTORY_/i.test(e.label));
+  const no=(status='unverified')=>({status,count:unlabeled.length,amount:null,date:null,index:null});
+  if(['Active','Pending'].includes(listingStatus))
+    return unlabeled.length===0&&!unknownLabel?no('not_applicable'):no();
+  if(listingStatus!=='SettledSale'||unlabeled.length!==1||unknownLabel)return no();
+  const current=unlabeled[0];
+  const validDate=date=>{
+    if(!/^\d{4}-\d{2}-\d{2}$/.test(date))return false;
+    const parsed=new Date(date+'T00:00:00Z');
+    return Number.isFinite(parsed.getTime())&&parsed.toISOString().slice(0,10)===date;
+  };
+  if(!entries.every(e=>validDate(e.date))||entries.some(e=>e!==current&&e.date>=current.date))return no();
+  const amount=text(current.record.OwnershipTransferTransactionAmount);
+  if(text(current.record.OwnershipTransferTransactionType)!=='Sale'||!/^\d{1,14}(?:\.\d{1,2})?$/.test(amount)||Number(amount)<=0)return no();
+  return {status:'verified',count:1,amount,date:current.date,index:current.index+1};
 }
 
 // ── Narrative (structural difference #3) ────────────────────────────────
@@ -553,14 +563,6 @@ function bathroomsText(unitDetail) {
   const half = text(unitDetail?.HalfBathroomCount);
   if (!full && !half) return '';
   return `${full || 0}.${half || 0}`;
-}
-
-// dateOfSale — same SALES_HISTORY container and same PriorSales filtering
-// findCurrentSalePrice already does; sits right next to the amount field.
-function findCurrentSaleDate(property) {
-  const histories = arr(property.SALES_HISTORIES?.SALES_HISTORY);
-  const current = histories.find((h) => !text(h['@_xlink:label']).includes('PriorSales'));
-  return current ? text(current.OwnershipTransferDate) : '';
 }
 
 function extractSite(property) {
@@ -933,30 +935,38 @@ export function mapUadToInternalSchema(parsedXml) {
   };
 
   // ── Comps ──
-  const comps = compProperties.map((property, i) => {
+  const sourceOrdinal=property=>{
+    const ordinal=arr(property.COMPARABLE).length===1?text(firstComparable(property).COMPARABLE_DETAIL?.PropertyOrdinalNumber):'';
+    return /^[1-9][0-9]{0,5}$/.test(ordinal)?Number(ordinal):null;
+  };
+  const ordinals=compProperties.map(sourceOrdinal);
+  const verifiedOrdinals=new Set(ordinals).size===compProperties.length&&ordinals.every(n=>n!==null&&n<=compProperties.length);
+  const ordered=verifiedOrdinals?[...compProperties].sort((a,b)=>sourceOrdinal(a)-sourceOrdinal(b)):compProperties;
+  const comps = ordered.map((property, i) => {
     const address = property.ADDRESS || {};
     const unit = extractPropertyUnit(property);
     const structure = extractStructure(property);
     const ratings = readConditionQuality(unit.detail, structure);
     const detail = firstComparable(property).COMPARABLE_DETAIL || {};
     // Explicit XML fields, not inferred from position, price, or a sale date.
-    const ordinalText = arr(property.COMPARABLE).length === 1 ? text(detail.PropertyOrdinalNumber) : '';
     const listings = arr(property.LISTING_INFORMATIONS?.LISTING_INFORMATION);
     const listing = listings.length === 1 ? listings[0].LISTING_INFORMATION_DETAIL : null;
-    const saleCandidates = arr(property.SALES_HISTORIES?.SALES_HISTORY)
-      .filter(h => !text(h['@_xlink:label']).includes('PriorSales'));
+    const listingStatus=text(listing?.ListingStatusType)||null;
+    const selection=selectCurrentSale(property,listingStatus);
+    const propertyPath=`VALUATION_ANALYSIS/PROPERTIES/PROPERTY[${properties.indexOf(property)+1}]`;
     const uadComparableEvidence = {
-      // The legacy mapper selects the first available non-PriorSales entry.
-      // For charging, multiple candidates are ambiguous, not reliable.
-      currentSaleCandidateCount: saleCandidates.length,
-      currentSaleAmount: saleCandidates.length === 1 ? text(saleCandidates[0].OwnershipTransferTransactionAmount) || null : null,
-      ordinal: /^[1-9][0-9]{0,5}$/.test(ordinalText) ? Number(ordinalText) : null,
-      listingStatus: text(listing?.ListingStatusType) || null,
+      currentSaleCandidateCount: selection.count,
+      currentSaleSelection: selection.status,
+      currentSaleAmount: selection.amount,
+      currentSaleDate: selection.date,
+      currentSalePath: selection.index?`${propertyPath}/SALES_HISTORIES/SALES_HISTORY[${selection.index}]`:null,
+      ordinal: sourceOrdinal(property),
+      listingStatus,
       listPrice: text(listing?.FinalListPriceAmount) || null,
-      propertyPath: `VALUATION_ANALYSIS/PROPERTIES/PROPERTY[${properties.indexOf(property)+1}]`,
+      propertyPath,
     };
     const grossAdjustment = computeGrossAdjustment(property);
-    const salePrice = findCurrentSalePrice(property);
+    const salePrice = selection.amount||'';
     const netAdjustment = text(detail.SalePriceNetTotalAdjustmentAmount);
     const salePriceNum = parseFloat(salePrice);
     const netAdjustmentNum = parseFloat(netAdjustment);
@@ -989,7 +999,7 @@ export function mapUadToInternalSchema(parsedXml) {
       // $0 is a real, valid answer (see findAdjustmentByType's comment) —
       // not the same as "unknown/blank".
       saleOrFinancingConcessions: findAdjustmentByType(property, 'SalesConcessions'),
-      dateOfSale: findCurrentSaleDate(property),
+      dateOfSale: selection.date||'',
       timeAdjustment: findAdjustmentByType(property, 'SaleDate'),
       location: '',
       leasehold: compEstate.leasehold,
@@ -1038,6 +1048,7 @@ export function mapUadToInternalSchema(parsedXml) {
       valuationServiceCount: getServices(parsedXml).filter(s => s.VALUATION).length,
       subjectCount: properties.filter(p => text(p['@_ValuationUseType']) === 'SubjectProperty').length,
       comparableCount: compProperties.length,
+      comparableOrdinalsVerified: verifiedOrdinals,
     },
     highestAndBestUse: extractHighestAndBestUse(subjectProperty || {}, valuationAnalysis),
     subject,
