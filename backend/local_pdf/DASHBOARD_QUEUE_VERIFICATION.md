@@ -86,3 +86,24 @@ The original successful upload and access-denial tests also passed.
 119 Python, 328 backend and 9 frontend tests passed (456 total), along
 with frontend lint/build and the separate queue/browser harness. Zero
 hosted AI calls; production and main unchanged.
+
+## Follow-up: Compare Homes source mismatch cells
+
+The same saved arithmetic warning is now displayed directly inside the
+matching comparable/field cell on screen and in the report PDF. The
+English label shows the source page, expected, reported, and signed
+difference without replacing the reported cell value or converting an
+extraction issue into a risk finding. Ambiguous comparable identities
+and duplicate same-field warnings remain in the full evidence panel,
+not assigned to a potentially incorrect cell. Subject-only issues
+remain in the evidence panel.
+
+The real queue/browser flow verified the one-cent warnings appear only
+for Comp #1, #2 and #4 in the adjusted sale price row on screen; the
+downloaded PDF contains three complete source mismatch cards, including
+page 2 for Comp #4. Additional frontend regression cases test all four
+arithmetic warning types, percentage point differences, absent and
+duplicate comparable identities, and screen/print parity. 119 Python,
+328 backend and 10 frontend tests passed (457 total), plus lint/build
+and the separate browser/queue harness. No hosted AI calls. Independent
+ACI/TOTAL benchmarks and narrative coverage remain unverified.

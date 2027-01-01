@@ -180,3 +180,38 @@ test('source discrepancies show expected, reported, difference and exact compara
     }
   } finally { await server.close(); }
 });
+
+test('Compare Homes shows source arithmetic only in the identified comparable and field', async () => {
+  const server = await createServer({server:{middlewareMode:true,hmr:false},appType:'custom',optimizeDeps:{noDiscovery:true,include:[]}});
+  try {
+    const {CompareTable} = await server.ssrLoadModule('/src/App.jsx');
+    const issues = [
+      {code:'adjusted_price_discrepancy',comparable:4,page:5,calculated:'480000',printed:'480000.01',difference:'0.01'},
+      {code:'gross_adjustment_discrepancy',comparable:2,page:4,calculated:'18.1',printed:'18.0',difference:'-0.1'},
+      {code:'net_adjustment_discrepancy',comparable:4,page:5,calculated:'-20000',printed:'-19999',difference:'1'},
+      {code:'price_per_sqft_discrepancy',comparable:2,page:4,calculated:'150.00',printed:'150.01',difference:'0.01'},
+      {code:'price_per_sqft_discrepancy',field:'subject',page:4,calculated:'150',printed:'151',difference:'1'},
+      {code:'adjusted_price_discrepancy',comparable:3,page:4},
+    ];
+    const result = {extractionAudit:{method:'local-pdfplumber',evidence:{issues,comparables:[{number:4},{number:2}]}},
+      salesComparison:{comps:[{compNumber:4,adjustedValue:'480000.01',netAdjustment:'-19999'},{compNumber:2,grossAdjustmentPct:'18.0',pricePerSqFt:'150.01'}]}};
+    const render = (printMode) => renderToStaticMarkup(React.createElement(CompareTable,{result,printMode}));
+    for (const printMode of [false,true]) {
+      const html = render(printMode);
+      assert.equal((html.match(/data-source-mismatch=/g)||[]).length,4);
+      assert.match(html,/data-source-mismatch="adjusted_price_discrepancy" data-comp-number="4"[^>]*><strong>Source mismatch · Page 5<\/strong><div>Expected: \$480,000\.00<\/div><div>Reported: \$480,000\.01<\/div><div>Difference: \+\$0\.01<\/div>/);
+      assert.match(html,/data-source-mismatch="gross_adjustment_discrepancy" data-comp-number="2"[^>]*>.*?Difference: -0\.1 pp/);
+      assert.match(html,/data-source-mismatch="net_adjustment_discrepancy" data-comp-number="4"/);
+      assert.match(html,/data-source-mismatch="price_per_sqft_discrepancy" data-comp-number="2"/);
+      assert.doesNotMatch(html,/data-comp-number="3"/);
+      assert.match(html,/not risk findings/);
+    }
+    result.extractionAudit.evidence.comparables.push({number:4});
+    assert.doesNotMatch(render(false),/data-comp-number="4"/);
+    result.extractionAudit.evidence.comparables.pop();
+    result.extractionAudit.evidence.issues.push({...issues[0]});
+    assert.doesNotMatch(render(true),/data-source-mismatch="adjusted_price_discrepancy"/);
+    result.salesComparison.comps.push({compNumber:2});
+    assert.doesNotMatch(render(true),/data-comp-number="2"/);
+  } finally { await server.close(); }
+});

@@ -238,6 +238,14 @@ try {
     for (const text of ['Comp #4 · Adjusted sale price mismatch (page 2)','Expected (calculated): $295,000.00','Reported in PDF: $295,000.01','Difference (reported − expected): +$0.01']) {
       await page.waitForFunction(text=>document.body.innerText.includes(text),{},text);
     }
+    await page.evaluate(()=>[...document.querySelectorAll('button')].find(b=>b.textContent.trim()==='Compare Homes').click());
+    await page.waitForSelector('[data-source-mismatch="adjusted_price_discrepancy"][data-comp-number="4"]');
+    const cells = await page.$$eval('[data-source-mismatch="adjusted_price_discrepancy"]', els=>els.map(e=>({comp:e.dataset.compNumber,text:e.innerText})));
+    assert.deepEqual(cells.map(c=>c.comp),['1','2','4']);
+    assert.match(cells[2].text,/Source mismatch · Page 2/);
+    assert.match(cells[2].text,/Expected: \$295,000\.00/);
+    assert.match(cells[2].text,/Reported: \$295,000\.01/);
+    assert.match(cells[2].text,/Difference: \+\$0\.01/);
     const exported = page.waitForResponse(r=>r.url().endsWith('/api/history/'+standardId+'/export'),{timeout:60000});
     await page.evaluate(()=>[...document.querySelectorAll('button')].find(b=>b.textContent.trim()==='Download Report').click());
     const download = await exported;
@@ -249,7 +257,10 @@ try {
     assert.match(text,/Expected \(calculated\): \$295,000\.00/);
     assert.match(text,/Reported in PDF: \$295,000\.01/);
     assert.match(text,/Difference \(reported − expected\): \+\$0\.01/);
-    console.log('PASS: actual one-cent mismatch, source comparable/page, expected/reported/difference in dashboard and PDF');
+    const rawText = execFileSync('pdftotext',[output,'-'],{encoding:'utf8'});
+    const printedCards = [...rawText.matchAll(/Source mismatch\s*·\s*Page (\d+)\s+Expected:\s*\$295,000\.00\s+Reported:\s*\$295,000\.01\s+Difference:\s*\+\$0\.01/g)];
+    assert.deepEqual(printedCards.map(card=>card[1]),['1','1','2']);
+    console.log('PASS: actual one-cent mismatch in evidence panel, exact Compare Homes cells and PDF');
   }
 
   const historical = await (await fetch(base+'/'+id,{headers:headers(owner)})).json();

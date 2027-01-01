@@ -1,4 +1,5 @@
 import { isLocalPdf } from "./reportHelpers";
+import { discrepancyLabels, formatDiscrepancyValue } from "./localPdfDiscrepancies";
 
 const certificationLabels = {
   subjectInspectionType: "Subject inspection type",
@@ -6,26 +7,6 @@ const certificationLabels = {
   comparablesInspectionType: "Comparable sales inspection type",
   comparablesInspectionDate: "Comparable sales inspection date",
 };
-
-const discrepancyLabels = {
-  adjusted_price_discrepancy: "Adjusted sale price mismatch",
-  net_adjustment_discrepancy: "Net adjustment mismatch",
-  gross_adjustment_discrepancy: "Gross adjustment percentage mismatch",
-  price_per_sqft_discrepancy: "Price per square foot mismatch",
-};
-
-// Format exact saved decimal strings without converting money to a floating
-// point value or rounding away the discrepancy that the reviewer needs to see.
-function formatDiscrepancyValue(value, percent, difference = false) {
-  if (value == null) return "Unavailable";
-  const m = /^(-?)(\d+)(?:\.(\d+))?$/.exec(String(value));
-  if (!m) return "Unavailable";
-  const sign = m[1] || (difference && /[1-9]/.test(m[2]+(m[3] || "")) ? "+" : "");
-  const digits = m[2].replace(/\B(?=(\d{3})+(?!\d))/g,",");
-  const frac = (m[3] || "").padEnd(percent ? 1 : 2, "0");
-  const amount = digits + "." + frac;
-  return percent ? sign + amount + (difference ? " pp" : "%") : sign + "$" + amount;
-}
 
 function ExtractionWarning({issue}) {
   const location = issue.comparable != null ? "Comp #" + issue.comparable : issue.field === "subject" ? "Subject" : null;

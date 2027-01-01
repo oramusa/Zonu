@@ -1,4 +1,5 @@
 import LocalPdfReviewPanel from "./LocalPdfReviewPanel";
+import { comparableDiscrepancies, formatDiscrepancyValue } from "./localPdfDiscrepancies";
 import { LocalPdfRiskFindings, LocalPdfFairHousingPending } from "./LocalPdfRiskReview";
 import { isLocalPdf, FIELD_GROUPS, FIELD_TOOLTIPS, parseDollar, parseSqft, recFromScore, diffLevel, buildSubjectValues, getAllFields, computeCompScore, scoreColor, sevColor, normalizeFlagSeverity, flagDisplayTitle, flagDisplayMessage, recBadge, computeScore, plainLanguageSummary, plainLanguageIcon } from "./reportHelpers";
 import FieldLabel from "./FieldLabel";
@@ -246,7 +247,7 @@ export function CompareTable(props) {
         </div>
       ) : null}
 
-      {localPdf ? <div style={{marginTop:8,fontSize:11.5,color:"#64748b"}}>{preliminary ? 'Preliminary internal risk findings: red = major, yellow = minor; unhighlighted fields may be unevaluated. No overall risk score.' : 'Source values only — risk highlighting pending verification.'}</div> : <div style={{ marginTop: 8, display: "flex", gap: 16, flexWrap: "wrap", fontSize: 11.5, color: "#64748b" }}>
+      {localPdf ? <div style={{marginTop:8,fontSize:11.5,color:"#64748b"}}>{preliminary ? 'Preliminary internal risk findings: red = major, yellow = minor; unhighlighted fields may be unevaluated. No overall risk score.' : 'Source values only — risk highlighting pending verification.'} Source mismatch labels indicate extraction arithmetic requiring review, not risk findings.</div> : <div style={{ marginTop: 8, display: "flex", gap: 16, flexWrap: "wrap", fontSize: 11.5, color: "#64748b" }}>
         <span style={{ display: "flex", alignItems: "center", gap: 6 }}><span style={{ width: 10, height: 10, borderRadius: 2, background: "#fecaca", display: "inline-block" }}></span> More than 10% difference</span>
         <span style={{ display: "flex", alignItems: "center", gap: 6 }}><span style={{ width: 10, height: 10, borderRadius: 2, background: "#fde68a", display: "inline-block" }}></span> Differs from subject</span>
       </div>}
@@ -360,6 +361,7 @@ export function CompareTable(props) {
                             var bg = "transparent";
                             if (maj) bg = "#fef2f2";
                             else if (minr) bg = "#fffbeb";
+                            var discrepancies = localPdf ? comparableDiscrepancies(result, c.compNumber, f.key) : [];
                             var color = "#0F1B2E";
                             if (maj) color = "#b91c1c";
                             else if (minr) color = "#92400e";
@@ -374,8 +376,19 @@ export function CompareTable(props) {
                                 maxWidth: 160,
                                 overflow: "hidden",
                                 textOverflow: "ellipsis",
-                                whiteSpace: "nowrap"
-                              }}>{displayValue(v, f.key)}</td>
+                                whiteSpace: discrepancies.length ? "normal" : "nowrap"
+                              }}>{displayValue(v, f.key)}
+                                {discrepancies.map((issue,i) => {
+                                  const percent = f.key === "grossAdjustmentPct";
+                                  return <div key={i} data-source-mismatch={issue.code} data-comp-number={c.compNumber}
+                                    style={{marginTop:4,padding:4,border:"1px solid #94a3b8",borderRadius:4,color:"#334155",background:"#f8fafc",fontSize:10,lineHeight:1.4,fontWeight:400,overflowWrap:"anywhere"}}>
+                                    <strong>Source mismatch{issue.page != null ? " · Page " + issue.page : ""}</strong>
+                                    <div>Expected: {formatDiscrepancyValue(issue.calculated,percent)}</div>
+                                    <div>Reported: {formatDiscrepancyValue(issue.printed,percent)}</div>
+                                    <div>Difference: {formatDiscrepancyValue(issue.difference,percent,true)}</div>
+                                  </div>;
+                                })}
+                              </td>
                             );
                           })}
                         </tr>
