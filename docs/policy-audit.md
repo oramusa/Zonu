@@ -194,3 +194,13 @@ other-unit and unsupported descriptions remain unverified. It does not
 calculate straight-line distance, impose a maximum mileage, infer market
 area or assess location adjustments. The source field, comparable number,
 page and physical bounds accompany the advisory result.
+
+
+[B4-1.3-07, Sales Comparison Approach Section](https://selling-guide.fanniemae.com/sel/b4-1.3-07/sales-comparison-approach-section-appraisal-report),
+June 4, 2025 revision, requires identified data and verification sources.
+For recognized reported settled entries only, the source check distinguishes
+two populated fields, explicit bounded blanks, placeholders and a generic
+public-records data source from missing or ambiguous extraction. It does
+not claim source reliability, specificity beyond the narrow placeholder
+checks, independence, or sufficiency. Non-closed listings are not counted
+as closed-sale source checks.

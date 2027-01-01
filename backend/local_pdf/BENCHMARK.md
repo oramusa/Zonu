@@ -598,3 +598,20 @@ review, real history dashboard and exported PDF. The complete isolated
 harness, 158 Python, 349 backend and 14 frontend tests (521 total),
 frontend lint and build passed. Independent vendor acceptance remains
 open; no hosted AI or production deployment occurred.
+
+### Comparable data and verification source review — 2027-01-01
+
+Under B4-1.3-07 the advisory evaluation distinguishes two reported
+source fields from an explicitly bounded blank, a recognized placeholder
+or generic public-records data-source entry. Unextracted or ambiguous
+source fields and unknown sale status are kept unverified. Only explicitly
+reported settled entries are included; actual independence, reliability
+and sufficiency are not established.
+
+The end-to-end synthetic fixture includes a populated MLS and deed record,
+a generic public-records entry and physically blank verification field.
+The stored review, dashboard and PDF show the exact source text, explicit
+blank and source page, without treating a listing as closed. 159 Python,
+353 backend and 14 frontend tests passed (526 total), along with frontend
+lint/build and the complete isolated browser/PDF queue harness. No hosted
+AI or production deployment; independent vendor holdouts remain required.

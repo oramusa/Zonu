@@ -2,14 +2,17 @@
 // Source version is deliberately pinned; this is not a global compliance score.
 const ADJUSTMENTS = 'https://selling-guide.fanniemae.com/sel/b4-1.3-09/adjustments-comparable-sales';
 const COMPARABLES = 'https://selling-guide.fanniemae.com/sel/b4-1.3-08/comparable-sales';
+const SALES_APPROACH = 'https://selling-guide.fanniemae.com/sel/b4-1.3-07/sales-comparison-approach-section-appraisal-report';
 const UAD_STATUS = 'https://singlefamily.fanniemae.com/media/21731/display#page=38';
 const EFFECTIVE_REFERENCE = '2025-06-04';
 
-function physical(cell) {
-  return cell?.status === 'extracted' && cell.value != null &&
-    Number.isInteger(cell.page) && cell.page > 0 && Array.isArray(cell.bbox) &&
+function bounded(cell) {
+  return Number.isInteger(cell?.page) && cell.page > 0 && Array.isArray(cell.bbox) &&
     cell.bbox.length === 4 && cell.bbox.every(Number.isFinite) &&
     cell.bbox[0] >= 0 && cell.bbox[1] >= 0 && cell.bbox[2] > cell.bbox[0] && cell.bbox[3] > cell.bbox[1];
+}
+function physical(cell) {
+  return cell?.status==='extracted' && cell.value!=null && bounded(cell);
 }
 function cents(value) {
   const m = /^(-?)(\d{1,14})(?:\.(\d{1,2}))?$/.exec(String(value));
@@ -129,6 +132,45 @@ function proximityReview(numbered) {
     {complete,missingDirection,unverified,evidence});
 }
 
+
+// Only source fields for explicitly reported settled sales are assessed.
+// Presence of two names is not proof of independent verification.
+function verificationReview(numbered) {
+  let reported=0,review=0,unverified=0,nonclosed=0;
+  const evidence=[];
+  for(const comp of numbered){
+    const status=saleStatus(comp.descriptions?.saleDate,comp.numberEvidence.page);
+    if(status==='nonclosed'){nonclosed++;continue;}
+    if(status!=='closed'){unverified++;continue;}
+    const fields=[['Reported data source',comp.descriptions?.dataSource],['Reported verification source',comp.descriptions?.verificationSource]];
+    let unknown=false,requiresReview=false;
+    for(const [field,e] of fields){
+      if(!bounded(e)||e.page!==comp.numberEvidence.page){unknown=true;continue;}
+      if(e.status==='missing'&&e.value==null&&e.raw===''){
+        requiresReview=true;
+        evidence.push({...cell(field,{...e,value:'(blank)'},comp.number),format:'text'});
+        continue;
+      }
+      if(!physical(e)||typeof e.raw!=='string'||typeof e.value!=='string'||e.raw.trim()!==e.value.trim()||!e.value.trim()){
+        unknown=true;continue;
+      }
+      const normalized=e.value.trim().toLowerCase().replace(/\s+/g,' ').replace(/[.]$/,'');
+      if(/^(?:n\/a|na|unknown|unk|none|not available|-)$/.test(normalized)||
+        (field==='Reported data source'&&normalized==='public records')) requiresReview=true;
+      evidence.push({...cell(field,e,comp.number),format:'text'});
+    }
+    if(requiresReview) review++;
+    else if(unknown) unverified++;
+    else reported++;
+  }
+  const status=review?'review_required':unverified||!reported?'not_assessed':'observed_sources';
+  const message=review?'At least one reported settled-sale entry has a blank, placeholder or nonspecific data-source field. Review the original and verification details. Source independence, reliability and sufficiency have not been verified.':
+    status==='observed_sources'?'Both source fields are populated for recognized settled entries. Specificity beyond the checked placeholders, reliability, independence and sufficiency are not established.':
+    'At least one closed status or source field is unverified, or no settled entry was established. Missing extraction is not a reported blank.';
+  return rule('FN-SOURCES','Comparable data and verification sources','B4-1.3-07',SALES_APPROACH,status,message,
+    {reportedSources:reported,sourceReview:review,unverified,nonclosed,evidence});
+}
+
 export function evaluateFannieMaeComparablePolicy(parsed,context) {
   if (context.programProfile==='fha' || (context.gse && context.gse!=='fannieMae')) return null;
   const raw=parsed.extractionAudit?.evidence;
@@ -136,7 +178,7 @@ export function evaluateFannieMaeComparablePolicy(parsed,context) {
   if (!local) return null;
   const applicable=context.gse==='fannieMae' && context.reportFormat==='2.6' &&
     typeof context.currentSubmissionDate==='string' && context.currentSubmissionDate>=EFFECTIVE_REFERENCE;
-  const base={version:'fannie-mae-legacy-comparables-2025-06-04-v4',sourceDate:EFFECTIVE_REFERENCE,
+  const base={version:'fannie-mae-legacy-comparables-2025-06-04-v5',sourceDate:EFFECTIVE_REFERENCE,
     applicability:applicable?'selected':'unconfirmed',scoringImpact:'none',advisoryOnly:true,humanReviewRequired:true};
   const unassessed=(reason)=>rule('FN-SCA-RANGE','Indicated sales comparison value range','B4-1.3-09',ADJUSTMENTS,'not_assessed',reason);
   const rules=[
@@ -148,6 +190,8 @@ export function evaluateFannieMaeComparablePolicy(parsed,context) {
       'Prefer sales closed within 12 months of the appraisal effective date; older sales can be appropriate with explanation. Effective date, chronology and supporting commentary have not been verified.'),
     rule('FN-PROXIMITY','Comparable proximity reporting','B4-1.3-08',COMPARABLES,'not_assessed',
       'Reported straight-line distance in miles and direction require verified source evidence. No maximum distance or market similarity is inferred.'),
+    rule('FN-SOURCES','Comparable data and verification sources','B4-1.3-07',SALES_APPROACH,'not_assessed',
+      'Specific data and verification sources are required for comparable sales. Source reliability and independent verification require human review.'),
   ];
   if (!applicable) {
     rules.push(unassessed('Confirm Fannie Mae, legacy UAD 2.6, and the applicable submission date before applying this policy reference.'));
@@ -173,6 +217,7 @@ export function evaluateFannieMaeComparablePolicy(parsed,context) {
   rules[1]=closedCount(numbered);
   rules[2]=comparableAge(raw,numbered,context)||rules[2];
   rules[3]=proximityReview(numbered);
+  rules[4]=verificationReview(numbered);
   const indicated=raw.indicatedSalesComparisonValue;
   const amount=cents(indicated?.value);
   if (indicated?.status!=='extracted' || amount===null || amount<=0n ||

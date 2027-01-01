@@ -14,7 +14,7 @@ from cli import benchmark, measured
 from parser import parse, evidence
 
 
-def fixture(path, *, conflict=False, bad_total=False, scan=False, continuation=True, duplicate=False, legacy_value=False, positive=False, bad_net=False, first_gla=None, sale_price="$300,000", comp_gla="1,700 sq. ft.", adjusted_price=None, above_grade_label="Finished area above grade contains:", contiguous=False, indicated_value=None, sale_statuses=None, cert_effective_date=None, proximities=None):
+def fixture(path, *, conflict=False, bad_total=False, scan=False, continuation=True, duplicate=False, legacy_value=False, positive=False, bad_net=False, first_gla=None, sale_price="$300,000", comp_gla="1,700 sq. ft.", adjusted_price=None, above_grade_label="Finished area above grade contains:", contiguous=False, indicated_value=None, sale_statuses=None, cert_effective_date=None, proximities=None, sources=None):
     c = Canvas(str(path), pagesize=(612, 792), invariant=1)
     if first_gla is not None:
         c.setFont("Helvetica", 8)
@@ -56,22 +56,26 @@ def fixture(path, *, conflict=False, bad_total=False, scan=False, continuation=T
                 rows.insert(3, ("Date of Sale/Time", "", [(sale_statuses.get(n, ""), "0") for n in numbers], True))
             if proximities is not None:
                 rows.insert(1, ("Proximity to Subject", "", [proximities.get(n, "") for n in numbers], False))
+            if sources is not None:
+                rows.insert(3 if proximities is not None else 2, ("Data Source(s)", "", [sources.get(n, ("",""))[0] for n in numbers], False))
+                rows.insert(4 if proximities is not None else 3, ("Verification Source(s)", "", [sources.get(n, ("",""))[1] for n in numbers], False))
+            height = 20 if sources is not None else 25
             for j, (label, sub, values, split) in enumerate(rows):
-                top = 700 - j*25
+                top = 700 - j*height
                 c.line(x[0], top, x[-1], top)
                 for edge in x:
-                    c.line(edge, top, edge, top-25)
+                    c.line(edge, top, edge, top-height)
                 c.drawString(x[0]+3, top-16, label)
                 c.drawString(x[1]+3, top-16, sub)
                 for k, value in enumerate(values):
                     left = x[k+2]
                     if split:
-                        c.line(left+70, top, left+70, top-25)
+                        c.line(left+70, top, left+70, top-height)
                         c.drawString(left+3, top-16, value[0])
                         c.drawString(left+72, top-16, value[1])
                     else:
                         c.drawString(left+3, top-16, value)
-            c.line(x[0], 700-len(rows)*25, x[-1], 700-len(rows)*25)
+            c.line(x[0], 700-len(rows)*height, x[-1], 700-len(rows)*height)
             if i == 0:
                 c.drawString(30, 460, f"Above Grade Finished Area: {'1,580' if conflict else '1,850'}")
                 c.drawString(30, 438, "Indicated Value by Sales Comparison Approach: $299,000" if indicated_value is None else "Indicated Value by Sales Comparison Approach $"+indicated_value)
@@ -98,6 +102,16 @@ class ParserTests(unittest.TestCase):
         self.addCleanup(self.dir.cleanup)
         self.pdf = Path(self.dir.name) / "synthetic.pdf"
 
+
+    def test_table_data_and_verification_cells_are_independent(self):
+        fixture(self.pdf, first_gla="1,850", contiguous=True, sources={1:("MLS #123","Deed record"),2:("Public Records",""),3:("MLS #456","Agent")})
+        result = parse(self.pdf)
+        values = [comp["descriptions"] for comp in result["comparables"]]
+        self.assertEqual([e["dataSource"]["value"] for e in values],["MLS #123","Public Records","MLS #456"])
+        self.assertEqual([e["verificationSource"]["value"] for e in values],["Deed record",None,"Agent"])
+        self.assertEqual(values[1]["verificationSource"]["status"],"missing")
+        self.assertEqual(values[1]["verificationSource"]["page"],2)
+        self.assertTrue(values[1]["verificationSource"]["bbox"])
 
     def test_table_proximity_source_is_independent(self):
         fixture(self.pdf, first_gla="1,850", contiguous=True,

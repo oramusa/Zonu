@@ -215,3 +215,47 @@ test('proximity review remains context and identity gated and independent from p
   f.extractionAudit.evidence.ignoredPages.push(4);
   assert.equal(distanceRule(f).status,'not_assessed');
 });
+
+function withSources(pairs) {
+  const f=withDates(['s10/26;c09/26','s11/26;Unk','Active']);
+  f.extractionAudit.evidence.comparables.forEach((c,i)=>{
+    for(const [j,key] of ['dataSource','verificationSource'].entries()){
+      if(pairs[i]?.[j]===undefined) continue;
+      const value=pairs[i][j];
+      c.descriptions[key]=value===null?{...cell(null),status:'missing',raw:''}:{...cell(value),raw:value};
+    }
+  });
+  return f;
+}
+const sourceRule=(f,ctx=context)=>evaluateFannieMaeComparablePolicy(f,ctx)?.rules.find(r=>r.code==='FN-SOURCES');
+test('both populated source cells count only as reported, not independent verification',()=>{
+  const r=sourceRule(withSources([['MLS #123','Deed record'],['MLS #456','Agent'],[null,null]]));
+  assert.equal(r.status,'observed_sources');
+  assert.deepEqual([r.reportedSources,r.sourceReview,r.unverified,r.nonclosed],[2,0,0,1]);
+  assert.equal(r.evidence.length,4);
+  assert.match(r.message,/independence/);
+});
+test('a physically bounded blank, placeholder or broad public-records data source requests review',()=>{
+  for(const pair of [['Public Records','Agent'],['MLS #456',null],['MLS #456','Unknown'],['MLS #456','N/A']]){
+    const r=sourceRule(withSources([['MLS #123','Deed record'],pair,[]]));
+    assert.equal(r.status,'review_required');
+    assert.deepEqual([r.reportedSources,r.sourceReview,r.unverified,r.nonclosed],[1,1,0,1]);
+  }
+});
+test('missing extraction differs from a blank; wrong-page cells are not verified source evidence',()=>{
+  const r=sourceRule(withSources([['MLS #123','Deed record'],['MLS #456'],[]]));
+  assert.equal(r.status,'not_assessed');
+  assert.deepEqual([r.reportedSources,r.sourceReview,r.unverified],[1,0,1]);
+  for(const mutate of [e=>e.bbox=null,e=>e.page=3,e=>e.raw='unexpected',e=>e.status='ambiguous']){
+    const f=withSources([['MLS #123','Deed record'],['MLS #456','N/A'],[]]);
+    mutate(f.extractionAudit.evidence.comparables[1].descriptions.verificationSource);
+    assert.equal(sourceRule(f).status,'not_assessed');
+  }
+});
+test('source check does not treat unknown sale status or non-Fannie context as verified',()=>{
+  const f=withSources([['MLS #123','Deed record'],['MLS #456','Agent'],[]]);
+  delete f.extractionAudit.evidence.comparables[1].descriptions.saleDate;
+  assert.equal(sourceRule(f).status,'not_assessed');
+  assert.equal(sourceRule(f,{...context,gse:null}).status,'not_assessed');
+  assert.equal(sourceRule(f,{...context,gse:'freddieMac'}),undefined);
+});

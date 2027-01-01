@@ -24,7 +24,7 @@ export function PolicyContextForm({ value, onChange }) {
   </details>;
 }
 
-const comparableStatuses = {review_required:'Review required',observed_in_range:'Observed within range',observed_minimum:'Reported minimum observed',observed_recent:'Observed recent sales',observed_proximity:'Reported distance and direction observed',not_assessed:'Not assessed',information:'Policy reference'};
+const comparableStatuses = {review_required:'Review required',observed_in_range:'Observed within range',observed_minimum:'Reported minimum observed',observed_recent:'Observed recent sales',observed_proximity:'Reported distance and direction observed',observed_sources:'Reported source fields observed',not_assessed:'Not assessed',information:'Policy reference'};
 function reportedMoney(value) {
   const match=/^(\d+)(?:\.(\d{1,2}))?$/.exec(String(value));
   return match ? '$'+match[1].replace(/\B(?=(\d{3})+(?!\d))/g,',')+'.'+(match[2]||'').padEnd(2,'0') : 'Unavailable';
@@ -45,6 +45,7 @@ export function FannieMaeComparableReviewPanel({review,print=false}) {
       {rule.reportedClosed!=null && <div style={{fontSize:13}}>Reported closed: <strong>{rule.reportedClosed}</strong> · Non-closed: {rule.reportedNonclosed} · Unverified: {rule.unverified}</div>}
       {rule.effectiveDate && <div style={{fontSize:13}}>Appraisal effective date: <strong>{rule.effectiveDate}</strong> · Older than 12 months: {rule.older} · Recent: {rule.recent} · Unverified: {rule.unverified}</div>}
       {rule.complete!=null && <div style={{fontSize:13}}>Distance and direction: <strong>{rule.complete}</strong> · Missing direction: {rule.missingDirection} · Unverified: {rule.unverified}</div>}
+      {rule.reportedSources!=null && <div style={{fontSize:13}}>Both source fields reported: <strong>{rule.reportedSources}</strong> · Review: {rule.sourceReview} · Unverified: {rule.unverified}</div>}
       <a href={rule.source} style={{fontSize:12}}>{rule.section} — Fannie Mae Selling Guide</a>
       {rule.formatSource && <> · <a href={rule.formatSource} style={{fontSize:12}}>UAD Date of Sale/Time format</a></>}
       {!!rule.evidence?.length && <details open={print||undefined}><summary style={{fontSize:12,cursor:'pointer'}}>Supporting source fields</summary>
