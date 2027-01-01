@@ -22,13 +22,18 @@ end
 if memberships~=1 then return 0 end
 return 1
 `;
+// Read-only observation shared with the development audit. A negative
+// result is not proof that a submission never happened.
+export async function hasMatchingPrivatePdfSubmission(redis,reference,prefix='bull:appraisal-analysis') {
+  const {analysisId,sourceRef,submissionToken,submissionDigest}=reference;
+  if (![analysisId,sourceRef,submissionToken].every(value=>UUID.test(value??'')) || !/^[a-f0-9]{64}$/.test(submissionDigest??'')) return false;
+  return Boolean(Number(await redis.eval(OBSERVE,9,prefix+':'+analysisId,prefix+':wait',prefix+':paused',prefix+':active',
+    prefix+':delayed',prefix+':prioritized',prefix+':failed',prefix+':completed',prefix+':waiting-children',
+    analysisId,sourceRef,submissionToken,submissionDigest)));
+}
 export function createPrivatePdfSubmissionRecovery(redis,db,submit,prefix='bull:appraisal-analysis') {
   async function observe(reference) {
-    const {analysisId,sourceRef,submissionToken,submissionDigest}=reference;
-    if (![analysisId,sourceRef,submissionToken].every(value=>UUID.test(value??'')) || !/^[a-f0-9]{64}$/.test(submissionDigest??'')) return false;
-    if (!Number(await redis.eval(OBSERVE,9,prefix+':'+analysisId,prefix+':wait',prefix+':paused',prefix+':active',
-      prefix+':delayed',prefix+':prioritized',prefix+':failed',prefix+':completed',prefix+':waiting-children',
-      analysisId,sourceRef,submissionToken,submissionDigest))) return false;
+    if (!await hasMatchingPrivatePdfSubmission(redis,reference,prefix)) return false;
     return db.confirm(reference);
   }
   async function submitOnce(reference) {

@@ -704,3 +704,32 @@ All 396 backend, 162 Python and 16 frontend regressions passed
 (574 total); frontend lint/build passed. The final owner-bound
 uncertain-History update was additionally verified by focused unit
 and real submission fixtures.
+
+## Development checkpoint — 2027-01-01 (read-only lifecycle audit)
+
+A development-only command reports bounded, aggregate lifecycle evidence
+without opening PDF files, returning identifiers or reading report
+contents. It samples 25 ledger rows plus one lookahead, with an
+owner-bound History join, and separately counts source lifecycle,
+submission intent, retained context and retained references without
+matching History. For eligible attempted but unconfirmed references,
+the read-only bounded Redis observation distinguishes matching queue
+metadata, unproven admission and unavailable observations. It does not
+confirm the intent, replay jobs, remove sources or spend allowances.
+This is a count-only sample, not a complete inventory or proof of actual
+file presence, secure deletion, or absence of historical copies.
+
+The real disposable PostgreSQL/Redis fixture and standalone command
+both returned the same classifications: 14 synthetic references,
+one legacy intent-less reservation, seven never attempted, six attempted
+and unconfirmed (two matching queue metadata, four not proven, including
+missing, mismatched and orphan-hash evidence), and one retained reference
+without matching History. Durable SQL and queue key counts were unchanged.
+Unit tests cover count-only output, bounded sampling, removal categories
+and unavailable evidence. Production storage/backup policy, unresolved
+references and independent real ACI/TOTAL benchmarks remain release
+gates. The audit does not establish a retention period for uncertain
+ready sources. No production changes or paid AI.
+
+All 398 backend, 162 Python and 16 frontend regression tests passed
+(576 total); frontend lint and build passed.

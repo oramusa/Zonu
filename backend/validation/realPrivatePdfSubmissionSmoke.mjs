@@ -5,10 +5,13 @@ import { mkdtemp, readFile, rm, readdir } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { randomUUID } from 'node:crypto';
+import { execFileSync } from 'node:child_process';
+import { fileURLToPath } from 'node:url';
 import pg from 'pg';
 import IORedis from 'ioredis';
 import { Queue } from 'bullmq';
 import { createPrivatePdfSubmissionRecovery } from '../src/privatePdfSubmission.js';
+import { auditPrivatePdfLifecycle } from './privatePdfLifecycleAudit.mjs';
 import { PDF_QUEUE_RETENTION_OPTIONS } from '../src/pdfSourceExpiry.js';
 assert.deepEqual(process.argv.slice(2),['--disposable-local-services']);
 assert.equal(process.env.NODE_ENV,'test');
@@ -77,6 +80,23 @@ try {
   for(const state of ['delayed','prioritized','failed','completed','waiting-children'])
     assert.equal(await redis.zscore('bull:appraisal-analysis:'+state,refs.orphanHash.analysisId),null);
   assert.ok(await job('orphanHash'));
+  // The read-only audit sees exact metadata and actual membership without
+  // confirming any durable intent, moving any job, or reading source files.
+  const beforeAudit=(await db.query('SELECT * FROM private_pdf_sources ORDER BY analysis_id')).rows;
+  const queueBefore=await redis.dbsize();
+  const audit=await auditPrivatePdfLifecycle(db,redis);
+  assert.deepEqual(audit.submission,{legacyOrMissingIntent:1,neverAttempted:7,attemptedUnconfirmed:6,confirmed:0,inconsistentIntent:0});
+  assert.deepEqual(audit.uncertainQueueEvidence,{matchingMetadata:2,notProven:4,unavailable:0,notEligibleForObservation:0});
+  assert.equal(audit.retainedWithoutMatchingHistory,1);
+  assert.equal(audit.retainedContext,13);
+  assert.deepEqual((await db.query('SELECT * FROM private_pdf_sources ORDER BY analysis_id')).rows,beforeAudit);
+  assert.equal(await redis.dbsize(),queueBefore);
+  assert.deepEqual((await auditPrivatePdfLifecycle(db,redis)),audit);
+  const cli=execFileSync(process.execPath,[fileURLToPath(new URL('./auditPrivatePdfLifecycle.mjs',import.meta.url)),'--disposable-local-services'],{encoding:'utf8',timeout:35000});
+  assert.deepEqual(JSON.parse(cli),audit);
+  console.log('PASS: bounded, read-only private PDF lifecycle audit',JSON.stringify(audit));
+  for(const name of names)assert.ok(!JSON.stringify(audit).includes(refs[name].analysisId));
+
   for(const name of ['wrongRef','wrongToken'])await assert.rejects(api.resolvePrivatePdfSource(await job(name)),/association is unavailable/);
   await api.resolvePrivatePdfSource(await job('workerObserved'));
   assert.ok((await state('workerObserved')).submission_confirmed_at);

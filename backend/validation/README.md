@@ -306,3 +306,27 @@ records, worker binding and unchanged policy/risk inputs. For the real
 API/worker timer and local parser append
 `--private-source --private-submission-recovery` to
 `realPersistentRestartSmoke.mjs --disposable-local-services`.
+
+### Private PDF lifecycle metadata audit (development only)
+
+With the dedicated synthetic fixture PostgreSQL and Redis services
+already running, execute
+`NODE_ENV=test node validation/auditPrivatePdfLifecycle.mjs --disposable-local-services`.
+The script uses the fixed disposable local fixture endpoints; it is
+not a production/admin route and does not accept external connection
+settings. The auditor samples at most 25 ledger rows plus a single
+lookahead, joined to current History by analysis and authoritative owner.
+Output contains only aggregate classification counts, including orphaned
+retained references, retained submission context, removal state, old
+intent-less rows, never-attempted and attempted/unconfirmed submissions.
+For eligible attempted/unconfirmed rows, it checks bounded exact queue
+metadata and membership without confirming, replaying or removing jobs.
+Unavailable Redis evidence is distinct from absent proof. It does not
+read PDF files or return IDs, settings, report values, or file names.
+The sample is ordered by ledger key, not representative of the full
+population; the flags describe ledger evidence, not filesystem erasure.
+No negative result authorizes a resubmission, expiry or deletion.
+
+The existing real submission fixture also verifies this read-only
+classification of synthetic matching, missing, mismatched and orphaned
+queue records and unchanged SQL ledger contents.
