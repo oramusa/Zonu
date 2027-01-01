@@ -33,6 +33,8 @@ def benchmark_evidence_state(cell):
             and math.isfinite(v)
             for v in bbox
         )
+        and bbox[0] >= 0
+        and bbox[1] >= 0
         and bbox[0] < bbox[2]
         and bbox[1] < bbox[3]
     )
@@ -129,6 +131,16 @@ def measured(result):
         states["indicatedSalesComparisonValue"] = cell.get(
             "status", "missing"
         )
+
+    from benchmark_v2 import inspection_candidates
+    for key, candidates in inspection_candidates(result).items():
+        if len(candidates) != 1:
+            fields[key] = None
+            states[key] = "contradictory"
+        else:
+            cell = candidates[0]
+            fields[key] = cell.get("value") if isinstance(cell, dict) else None
+            states[key] = cell.get("status", "missing") if isinstance(cell, dict) else "missing"
 
     return fields, states
 

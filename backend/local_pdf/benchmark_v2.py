@@ -43,7 +43,29 @@ def bbox_matches(actual, expected, tolerance=2.0):
     )
 
 
+INSPECTION_FIELDS = frozenset(
+    "certification.inspection." + key for key in (
+        "subjectInspectionType", "subjectInspectionDate",
+        "comparablesInspectionType", "comparablesInspectionDate",
+    )
+)
+
+
+def inspection_candidates(result):
+    """Keep all occurrences so duplicate source pages cannot pass by overwrite."""
+    candidates = defaultdict(list)
+    for cert in result.get("certificationEvidence", []):
+        for name, cell in cert.get("inspectionFields", {}).items():
+            key = "certification.inspection." + name
+            if key in INSPECTION_FIELDS:
+                candidates[key].append(cell)
+    return candidates
+
+
 def critical_field(key):
+    if key in INSPECTION_FIELDS:
+        return True
+
     if key in (
         "subjectGla",
         "appraisedValue",
@@ -129,6 +151,10 @@ def collect_evidence(result):
                 else None
             )
 
+    for key, cells in inspection_candidates(result).items():
+        for cell in cells:
+            add(key, cell)
+
     return evidence
 
 
@@ -149,6 +175,9 @@ def pdf_fingerprint(path):
 def valid_field_key(key):
     if not isinstance(key, str):
         return False
+
+    if key in INSPECTION_FIELDS:
+        return True
 
     return bool(re.fullmatch(
         r"(subjectGla|appraisedValue|"
@@ -304,6 +333,12 @@ def validate_manifest(data):
         ):
             raise ValueError("Invalid benchmark split")
 
+        if "expectedSha256" in row and (
+            not isinstance(row["expectedSha256"], str)
+            or not re.fullmatch(r"[0-9a-fA-F]{64}", row["expectedSha256"])
+        ):
+            raise ValueError("Invalid expected PDF SHA-256")
+
         expected = row.get("expected")
 
         if not isinstance(expected, dict) or not expected:
@@ -320,6 +355,14 @@ def validate_manifest(data):
 
             if spec.get("state") == "contradictory":
                 validate_conflict_spec(key, spec)
+                continue
+
+            if spec.get("state") == "not_extracted":
+                # Independent negative controls are deliberately excluded from
+                # the normal extraction accuracy denominator.
+                if (key not in INSPECTION_FIELDS or spec["value"] is not None
+                        or any(k in spec for k in ("page", "bbox", "selection"))):
+                    raise ValueError("Invalid inspection abstention expectation")
                 continue
 
             if spec.get("state") not in (
@@ -349,6 +392,23 @@ def validate_manifest(data):
                 if "page" not in spec:
                     raise ValueError("Bounding box requires page")
 
+            if key in INSPECTION_FIELDS:
+                if not isinstance(spec["value"], str) or not spec["value"].strip():
+                    raise ValueError("Inspection extraction requires a value")
+                if "page" not in spec or "bbox" not in spec:
+                    raise ValueError("Inspection extraction requires source location")
+                if key.endswith("Type") and "selection" not in spec:
+                    raise ValueError("Inspection type requires selected checkbox evidence")
+
+            if "selection" in spec:
+                selected = spec["selection"]
+                if (key not in INSPECTION_FIELDS or not isinstance(selected, dict)
+                        or not valid_page(selected.get("page"))
+                        or selected["page"] != spec.get("page")
+                        or not valid_bbox(selected.get("bbox"))
+                        or ("raw" in selected and not isinstance(selected["raw"], str))):
+                    raise ValueError("Invalid selected checkbox expectation")
+
     return reports
 
 
@@ -373,6 +433,7 @@ def run_benchmark_v2(
     groups = defaultdict(
         lambda: dict(
             reports=0,
+            pinnedReports=0,
             runtimeMs=0,
             values=Counter(),
             critical=Counter(),
@@ -385,6 +446,8 @@ def run_benchmark_v2(
             unflaggedCriticalErrors=0,
             conflicts=Counter(),
             conflictSources=Counter(),
+            inspectionSelections=Counter(),
+            negativeControls=Counter(),
         )
     )
 
@@ -404,6 +467,9 @@ def run_benchmark_v2(
 
         fingerprint = pdf_fingerprint(path)
 
+        if "expectedSha256" in row and fingerprint != row["expectedSha256"].lower():
+            raise ValueError("Benchmark PDF fingerprint does not match annotation")
+
         if fingerprint in fingerprints:
             raise ValueError("Duplicate PDF content")
 
@@ -421,14 +487,34 @@ def run_benchmark_v2(
         group = groups[(row["vendor"], row["split"])]
 
         group["reports"] += 1
+        if "expectedSha256" in row:
+            group["pinnedReports"] += 1
         group["runtimeMs"] += round(
             (time.perf_counter() - start) * 1000, 2
         )
 
         actual, states = measured(result)
         evidence = collect_evidence(result)
+        inspection = inspection_candidates(result)
 
         for key, spec in row["expected"].items():
+
+            if spec["state"] == "not_extracted":
+                # Do not accept a hidden contradictory duplicate as a safe
+                # abstention; any populated value or extracted status fails.
+                candidates = inspection.get(key, [])
+                safe = all(
+                    isinstance(cell, dict)
+                    and cell.get("value") is None
+                    and cell.get("status") in ("missing", "ambiguous", "contradictory")
+                    for cell in candidates
+                )
+                label = "exact" if safe else "different"
+                group["negativeControls"][label] += 1
+                group["fields"][key]["negative_" + label] += 1
+                if not safe:
+                    group["unflaggedCriticalErrors"] += 1
+                continue
 
             if spec["state"] == "contradictory":
                 cell = evidence.get(key) or {}
@@ -540,6 +626,25 @@ def run_benchmark_v2(
 
                 if not bbox_ok:
                     group["provenanceErrors"]["bbox"] += 1
+
+            if "selection" in spec:
+                expected_selection = spec["selection"]
+                selected = cell.get("selectionEvidence") or {}
+                selection_ok = (
+                    isinstance(selected, dict)
+                    and selected.get("status") == "extracted"
+                    and selected.get("value") is True
+                    and valid_page(selected.get("page"))
+                    and selected["page"] == expected_selection["page"]
+                    and bbox_matches(selected.get("bbox"), expected_selection["bbox"])
+                    and ("raw" not in expected_selection
+                         or selected.get("raw") == expected_selection["raw"])
+                )
+                group["inspectionSelections"]["exact" if selection_ok else "different"] += 1
+                combined_ok = combined_ok and selection_ok
+                provenance_ok = provenance_ok and selection_ok
+                if not selection_ok:
+                    group["provenanceErrors"]["selection"] += 1
 
             group["combined"][
                 "exact" if combined_ok else "different"
