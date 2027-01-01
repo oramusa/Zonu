@@ -1,5 +1,6 @@
 """Offline Form 1004 grid extraction. Never computes an appraisal score."""
 import re
+from io import BytesIO
 from math import isfinite
 from decimal import Decimal, ROUND_HALF_UP
 from pathlib import Path
@@ -2218,7 +2219,8 @@ def site_area_checks(out):
 def parse(path):
     out = dict(status="review_required", score=None, subjectGla=None, appraisedValue=None,
                comparables=[], issues=[], ignoredPages=[], providerCalls=0)
-    if Path(path).stat().st_size > 24 * 1024 * 1024:
+    size = path.getbuffer().nbytes if isinstance(path, BytesIO) else Path(path).stat().st_size
+    if size > 24 * 1024 * 1024:
         raise ValueError("PDF exceeds local 24 MiB limit")
     subject, final, indicated, grid_count, text_seen = [], [], [], 0, False
     issue = lambda code, **where: out["issues"].append(dict(code=code, **where))

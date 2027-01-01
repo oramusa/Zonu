@@ -2063,6 +2063,28 @@ class ParserTests(unittest.TestCase):
         raw = subprocess.check_output([sys.executable, str(Path(__file__).with_name("cli.py")), str(self.pdf)])
         self.assertIsNone(json.loads(raw)["score"])
 
+    def test_cli_stdin_matches_file_input(self):
+        fixture(self.pdf)
+        cli = [sys.executable, str(Path(__file__).with_name("cli.py"))]
+        direct = subprocess.check_output(cli + [str(self.pdf)])
+        piped = subprocess.check_output(cli + ["--stdin"], input=self.pdf.read_bytes())
+        self.assertEqual(json.loads(direct), json.loads(piped))
+
+    def test_cli_stdin_rejects_invalid_and_oversized_input(self):
+        cli = [sys.executable, str(Path(__file__).with_name("cli.py")), "--stdin"]
+        for payload in (b"not a PDF", b"%PDF-" + b"x" * (15 * 1024 * 1024)):
+            with self.subTest(size=len(payload)):
+                run = subprocess.run(cli, input=payload, capture_output=True, timeout=20)
+                self.assertEqual(run.returncode, 2)
+                result = json.loads(run.stdout)
+                self.assertIsNone(result["score"])
+                self.assertEqual(result["providerCalls"], 0)
+
+    def test_cli_rejects_ambiguous_stdin_and_file(self):
+        cli = [sys.executable, str(Path(__file__).with_name("cli.py"))]
+        run = subprocess.run(cli + [str(self.pdf), "--stdin"], capture_output=True)
+        self.assertEqual(run.returncode, 2)
+
 
 if __name__ == "__main__":
     unittest.main()

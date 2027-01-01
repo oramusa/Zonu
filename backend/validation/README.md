@@ -85,3 +85,13 @@ calls are expected. The script
 leaves synthetic records only in the disposable containers for inspection;
 stop them after the run. A passing result is not a production failover,
 load-capacity, retention-after-crash, or vendor-accuracy certification.
+
+To include a destructive **test-process-only** hard termination and recovery
+check, append `--worker-crash` to the real-service command. The harness pauses
+a synthetic PDF parser invocation after it consumes its input pipe, kills
+only the disposable API/worker process group, starts a fresh server, and
+waits up to 120 seconds for the original queued report to finish. It asserts
+the same report ID, no second upload-allowance consumption, owner isolation,
+zero hosted AI calls, successful Redis payload removal, and no parser source
+file on disk before or after the hard kill. It does not delete or inspect
+existing development or production files.

@@ -4,7 +4,7 @@ import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
 import { createServer } from 'node:net';
 import { spawn, execFileSync } from 'node:child_process';
-import { mkdtemp, readFile, readdir, rm } from 'node:fs/promises';
+import { mkdtemp, readFile, readdir, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -58,17 +58,26 @@ try {
   // Run the actual Express server and its real BullMQ worker with no provider,
   // billing or email credentials. Use a temporary cwd so dotenv cannot load
   // the developer's actual .env file.
-  child = spawn(process.execPath,[fileURLToPath(new URL('../src/server.js',import.meta.url))],{
-    cwd:dir, env:{PATH:process.env.PATH, HOME:dir, TMPDIR:dir, NODE_ENV:'test', DATABASE_URL, REDIS_URL, PORT,
-      JWT_SECRET:secret, FRONTEND_URL:'http://127.0.0.1:'+PORT, QUEUE_CONCURRENCY:'2',
-      LOCAL_PDF_PYTHON:process.env.LOCAL_PDF_PYTHON || 'python3', PYTHONDONTWRITEBYTECODE:'1'},
-    stdio:'ignore',
-  });
   const api='http://127.0.0.1:'+PORT;
-  const headers=user=>({Authorization:'Bearer '+jwt.sign({sub:user.id,email:user.email,role:user.role,authVersion:user.auth_version,jti:randomUUID()},secret,{expiresIn:'5m'})});
-  await eventually(async()=>{if(child.exitCode!==null)throw new Error('API exited');try{return await fetch(api+'/health',{signal:AbortSignal.timeout(1000)});}catch{return null;}},r=>r?.ok);
-  // Wait for the production queue metadata on the fresh Redis service.
-  await eventually(()=>redis.exists('bull:appraisal-analysis:meta'),Boolean);
+  const headers=user=>({Authorization:'Bearer '+jwt.sign({sub:user.id,email:user.email,role:user.role,authVersion:user.auth_version,jti:randomUUID()},secret,{expiresIn:'10m'})});
+  async function startApi(python=process.env.LOCAL_PDF_PYTHON || 'python3') {
+    child = spawn(process.execPath,[fileURLToPath(new URL('../src/server.js',import.meta.url))],{
+      cwd:dir, env:{PATH:process.env.PATH, HOME:dir, TMPDIR:dir, NODE_ENV:'test', DATABASE_URL, REDIS_URL, PORT,
+        JWT_SECRET:secret, FRONTEND_URL:'http://127.0.0.1:'+PORT, QUEUE_CONCURRENCY:'2',
+        LOCAL_PDF_PYTHON:python, PYTHONDONTWRITEBYTECODE:'1'},
+      detached:true, stdio:'ignore',
+    });
+    await eventually(async()=>{if(child.exitCode!==null||child.signalCode!==null)throw new Error('API exited');try{return await fetch(api+'/health',{signal:AbortSignal.timeout(1000)});}catch{return null;}},r=>r?.ok);
+    await eventually(()=>redis.exists('bull:appraisal-analysis:meta'),Boolean);
+  }
+  async function stopApi(signal='SIGTERM') {
+    if(!child || child.exitCode!==null || child.signalCode!==null) return;
+    // This group consists solely of the disposable API and its parser subprocesses.
+    process.kill(-child.pid,signal);
+    try { await eventually(()=>Promise.resolve(child.exitCode!==null||child.signalCode!==null),Boolean,5000); }
+    catch { process.kill(-child.pid,'SIGKILL'); await eventually(()=>Promise.resolve(child.exitCode!==null||child.signalCode!==null),Boolean,5000); }
+  }
+  await startApi();
   async function upload(bytes,name,user=owner) {
     const body=new FormData();body.append('file',new Blob([bytes],{type:'application/pdf'}),name);
     return fetch(api+'/api/analyze',{method:'POST',headers:headers(user),body,signal:AbortSignal.timeout(15000)});
@@ -161,12 +170,60 @@ try {
   // Verify that the worker removed temporary parser files even for failures.
   assert.equal((await readdir(dir)).filter(name=>name.startsWith('local-appraisal-')).length,0);
   console.log('PASS: real PostgreSQL + Redis + BullMQ, two concurrent uploads, owner isolation, successful-job removal and three failed attempts; zero hosted AI.');
+  if(process.argv.includes('--worker-crash')) {
+    await stopApi();
+    // Pause a real parser invocation after it consumes its synthetic input.
+    // The wrapper receives no real reports and has no access to production.
+    const wrapper=join(dir,'block-parser.sh');
+    const marker=join(dir,'parser-started');
+    await writeFile(wrapper, '#!/bin/sh\ncat >/dev/null\nprintf "%s\\n" "$2" > "$(dirname "$0")/parser-started"\nexec sleep 120\n', {mode:0o700});
+    const allowance=async()=> (await db.query('SELECT monthly_uploads_used, credits_balance_cents FROM accounts WHERE id=$1',[account.id])).rows[0];
+    const before=await allowance();
+    await startApi(wrapper);
+    const submitted=await upload(pdf,'crash-recovery.pdf');
+    assert.equal(submitted.status,200);
+    const crashId=(await submitted.json()).id;
+    const inputMode=await eventually(async()=>{try{return (await readFile(marker,'utf8')).trim();}catch{return null;}},Boolean);
+    assert.equal(inputMode,'--stdin');
+    const noParserFiles=async()=>assert.equal((await readdir(dir)).filter(name=>name.startsWith('local-appraisal-')).length,0);
+    await noParserFiles();
+    const processing=await get(crashId);
+    assert.equal(processing.status,'processing');
+    assert.equal(processing.result_json,null);
+    const charged=await allowance();
+    assert.equal(charged.monthly_uploads_used,before.monthly_uploads_used+1);
+    assert.equal(charged.credits_balance_cents,before.credits_balance_cents);
+    const [jobId]=await redis.lrange('bull:appraisal-analysis:active',0,-1);
+    assert.ok(jobId);
+    assert.equal(JSON.parse(await redis.hget('bull:appraisal-analysis:'+jobId,'data')).analysisId,crashId);
+    await stopApi('SIGKILL');
+    assert.equal(child.signalCode,'SIGKILL');
+    // A hard kill cannot execute a finally block, so verify no original
+    // source file was created rather than depending on cleanup.
+    await noParserFiles();
+    const killTime=performance.now();
+    await startApi();
+    const recovered=await eventually(()=>get(crashId),r=>r.status==='done',120000);
+    assert.equal(recovered.error_message,null);
+    assert.equal(recovered.quality_score,null);
+    assert.equal(recovered.result_json.extractionAudit.providerCalls,0);
+    assert.equal(recovered.result_json.salesComparison.appraisedValue,'305000');
+    assert.deepEqual(await allowance(),charged);
+    assert.equal((await db.query('SELECT id FROM analyses WHERE id=$1',[crashId])).rowCount,1);
+    assert.equal((await fetch(api+'/api/analyze/'+crashId,{headers:headers(other)})).status,403);
+    await eventually(()=>redis.exists('bull:appraisal-analysis:'+jobId),n=>n===0);
+    await noParserFiles();
+    console.log(`PASS: SIGKILL during active PDF parsing; same report recovered in ${Math.round((performance.now()-killTime)/1000)} s with no second allowance consumption, zero hosted AI and removed Redis payload.`);
+    console.log('PASS: no local parser source files before, immediately after, or following recovery from the hard kill.');
+  }
 } finally {
-  if (child && child.exitCode===null) {
-    child.kill('SIGTERM');
+  if(child && child.exitCode===null && child.signalCode===null) {
+    try { process.kill(-child.pid,'SIGTERM'); } catch {}
     const deadline=Date.now()+5000;
     while(child.exitCode===null && child.signalCode===null && Date.now()<deadline) await sleep(100);
-    if(child.exitCode===null && child.signalCode===null) child.kill('SIGKILL');
+    if(child.exitCode===null && child.signalCode===null) {
+      try { process.kill(-child.pid,'SIGKILL'); } catch {}
+    }
   }
   redis.disconnect();
   await db.end().catch(()=>{});

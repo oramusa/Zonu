@@ -1,6 +1,7 @@
 """Print local extraction JSON. Use --benchmark for aggregate-only evaluation."""
 import argparse
 import json
+from io import BytesIO
 import sys
 import time
 from collections import Counter, defaultdict
@@ -273,15 +274,27 @@ def benchmark(manifest):
 
 def main():
     args = argparse.ArgumentParser(description=__doc__)
-    args.add_argument("path", type=Path)
+    args.add_argument("path", type=Path, nargs="?")
+    args.add_argument("--stdin", action="store_true", help="Read a bounded PDF from standard input without writing a source file")
     args.add_argument("--benchmark", action="store_true")
     args.add_argument("--independent-gate", action="store_true",
                       help="Check V2 ACI/TOTAL sample acceptance targets; exit 3 if blocked")
     opts = args.parse_args()
+    if opts.stdin == (opts.path is not None):
+        args.error("Specify exactly one PDF path or --stdin")
+    if opts.stdin and opts.benchmark:
+        args.error("--stdin cannot be used with --benchmark")
     if opts.independent_gate and not opts.benchmark:
         args.error("--independent-gate requires --benchmark")
     try:
-        result = benchmark(opts.path) if opts.benchmark else parse(opts.path)
+        if opts.stdin:
+            limit = 15 * 1024 * 1024
+            content = sys.stdin.buffer.read(limit + 1)
+            if len(content) > limit or not content.startswith(b"%PDF-"):
+                raise ValueError("Invalid or oversized PDF input")
+            result = parse(BytesIO(content))
+        else:
+            result = benchmark(opts.path) if opts.benchmark else parse(opts.path)
         if opts.independent_gate:
             from benchmark_v2 import validate_manifest
             from benchmark_gate import independent_gate

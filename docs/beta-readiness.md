@@ -159,3 +159,42 @@ after the run. Worker/host termination and stalled-job recovery, persistent
 Redis/database failover, age-based failed-job/source retention, deployment
 capacity on production-equivalent hardware and independent ACI/TOTAL accuracy
 remain open. No main merge or production deployment was performed.
+
+## Development checkpoint — 2027-01-01 (hard worker termination and PDF input)
+
+The original real-service hard-kill smoke recovered an active synthetic
+PDF report in 62 seconds without a second allowance consumption, but the
+worker's `finally` block could not run and its original PDF remained on
+disk even after successful recovery. The disposable harness removed that
+test artifact during teardown.
+
+The application now streams its size-checked PDF directly to the local
+Python CLI through standard input, using a bounded 15 MiB in-memory buffer.
+The CLI's existing file-based and benchmark commands remain available
+for authorized local testing. The worker retains its 60-second subprocess
+deadline, 4 MiB output limit and no-hosted-AI behavior. No original PDF
+temporary file is created by this parser path; no existing files, billing,
+queue retention, or production services were modified. This does not
+assert memory zeroization or eliminate Redis's active/failed job payloads.
+
+After the change, the real disposable Redis/PostgreSQL smoke was repeated:
+the same report recovered in 62 seconds after SIGKILL, with one allowance
+consumption, unchanged credit balance, unscored deterministic extraction,
+owner isolation and removal of the completed Redis payload. There were no
+local parser source files before, immediately after, or following recovery
+from termination. The Redis stall and single/bulk UAD checks also passed.
+All 368 backend, 162 Python and 15 frontend tests passed (545 total);
+frontend lint and production build passed. No existing source files were
+purged. Persistent infrastructure failover, repeated-stall terminal
+reconciliation, failed-job age-based retention, production capacity and
+independent vendor accuracy still require evidence.
+
+The post-change 30-page, 6,667,531-byte synthetic PDF throughput run
+(42 timed PDF/UAD reports plus two warm-ups, mocked Redis transport and two
+worker slots) completed with zero hosted AI calls and no residual parser
+files. Median PDF completion was 6.93 s for one upload, 7.33 s for two
+concurrent uploads and 8.73 s for four concurrent uploads; the maximum
+observed completion was 13.18 s. Sampled Node process RSS peaked at
+677.1 MiB versus 564.4 MiB after warm-up, including the in-memory test SQL
+adapter and fixtures but excluding Python child RSS. These are synthetic
+observations in the cloud test workspace, not a production capacity promise.
