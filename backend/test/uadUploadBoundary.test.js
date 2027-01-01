@@ -4,6 +4,7 @@ import fs from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { execFileSync } from 'node:child_process';
 import express from 'express';
 import unzipper from 'unzipper';
 import { PGlite } from '@electric-sql/pglite';
@@ -20,6 +21,10 @@ before(async () => {
   process.env.TMPDIR = root; // configure before importing Multer route
   const {config} = await import('../src/config.js');
   config.jwtSecret = 'synthetic-uad-boundary-only';
+  config.maxUadZipSizeMb = 0.0625;
+  config.maxUadEntrySizeMb = 0.5;
+  config.maxUadExpandedSizeMb = 0.75;
+  config.maxUadXmlSizeMb = 0.25;
   ({pool} = await import('../src/db.js'));
   ({signToken} = await import('../src/auth.js'));
   const {uadRouter} = await import('../src/routes/uad.js');
@@ -52,7 +57,7 @@ before(async () => {
   zip = await archive.files.find(entry=>entry.path==='SF1.zip').buffer();
   const app = express();
   app.use('/api',requireTrustedOrigin,uadRouter);
-  app.use((err,req,res,next)=>res.status(500).json({error:'Upload failed'}));
+  app.use((err,req,res,next)=>res.status(err.status||500).json({error:err.status?err.message:'Upload failed'}));
   server = await new Promise(resolve=>{const s=app.listen(0,'127.0.0.1',()=>resolve(s));});
   config.frontendUrl = 'http://127.0.0.1:'+server.address().port;
   base = config.frontendUrl+'/api/uad';
@@ -100,6 +105,31 @@ test('single UAD cleans invalid context, invalid signature and broken archive', 
   assert.equal((await upload(owner,{bytes:Buffer.from([0x50,0x4b,0x03,0x04,0xff])})).status,500);
   await expectClean();
   assert.equal(await countAnalyses(),0);
+});
+
+test('single UAD bounds multipart bytes, expanded entries, aggregate bytes and XML parsing', async () => {
+  const beforeCount=await countAnalyses();
+  assert.equal((await upload(owner,{bytes:Buffer.alloc(65537)})).status,413);
+  await expectClean();
+  assert.equal((await upload(owner,{context:'x'.repeat(65537)})).status,400);
+  await expectClean();
+  const archives = [
+    ['entry', [['report.xml', 524289]]],
+    ['total', [['a.jpg', 420000],['b.jpg', 420000]]],
+    ['xml', [['report.xml', 262145]]],
+  ];
+  for (const [type,entries] of archives) {
+    const bytes=execFileSync('python3',['-c',`import io,json,sys,zipfile
+buf=io.BytesIO()
+with zipfile.ZipFile(buf,'w',compression=zipfile.ZIP_DEFLATED) as z:
+ for name,size in json.loads(sys.argv[1]): z.writestr(name,b'x'*size)
+sys.stdout.buffer.write(buf.getvalue())`,JSON.stringify(entries)]);
+    const denied=await upload(owner,{bytes});
+    assert.equal(denied.status,413,JSON.stringify(denied));
+    assert.match(denied.data.error,type==='xml'?/XML exceeds/:/ZIP exceeds/);
+    await expectClean();
+  }
+  assert.equal(await countAnalyses(),beforeCount);
 });
 
 test('single UAD cleans failed account lookup, capacity connection and analysis insert', async () => {

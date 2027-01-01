@@ -148,7 +148,7 @@ export default function BulkUploadTab(props) {
   return (
     <div>
       <div style={{ background: "rgba(13,148,136,0.08)", border: "1px solid #99E6DD", borderRadius: radius, padding: 14, marginBottom: 18, fontSize: 13, color: "#0D9488" }}>
-        Upload one <strong>.zip</strong> containing multiple UAD 3.6 ZIP exports for local processing. For individual PDF appraisals, use Single Upload or Batch Mode. Bulk PDF ZIP processing is not available; hosted AI is disabled.
+        Upload one <strong>.zip</strong> containing multiple UAD 3.6 ZIP exports for local processing (maximum 256 MB per bundle, 100 MB per UAD ZIP). For individual PDF appraisals, use Single Upload or Batch Mode. Bulk PDF ZIP processing is not available; hosted AI is disabled.
       </div>
 
       {hasUadSubZipResults ? (

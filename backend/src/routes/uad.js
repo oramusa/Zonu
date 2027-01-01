@@ -31,6 +31,7 @@ import path from 'path';
 import os from 'os';
 import { config } from '../config.js';
 import { requireAuth } from '../auth.js';
+import { uploadBoundary } from '../middleware/uploadBoundary.js';
 import { isValidZipBuffer } from '../pdfValidation.js';
 import { ingestUadZip } from '../uadIngestion.js';
 import { computeScore, buildBiasAnalysis } from '../scoring.js';
@@ -42,7 +43,11 @@ import { attachPolicyReview } from '../policyReview.js';
 // Disk storage, not memory — matches routes/bulk.js's reasoning: a 60MB+
 // ZIP shouldn't be buffered in RAM per concurrent upload the way
 // analyze.js's small single-PDF memory storage is fine to do.
-const upload = multer({ dest: os.tmpdir(), limits: { fileSize: config.maxUadZipSizeMb * 1024 * 1024 } });
+const upload = multer({
+  dest: os.tmpdir(),
+  limits: { fileSize: config.maxUadZipSizeMb * 1024 ** 2, files: 1, fields: 1, fieldSize: 64 * 1024, parts: 3 },
+});
+const uploadSingle = uploadBoundary(upload.single('file'), config.maxUadZipSizeMb);
 
 export const uadRouter = Router();
 uadRouter.use(requireAuth);
@@ -66,7 +71,7 @@ async function removeTemporaryPath(filePath, recursive = false) {
   }
 }
 
-uadRouter.post('/uad', requireUadAccount, upload.single('file'), asyncHandler(async (req, res, next) => {
+uadRouter.post('/uad', requireUadAccount, uploadSingle, asyncHandler(async (req, res, next) => {
   if (!req.file) return res.status(400).json({ error: 'No file uploaded.' });
   let extractDir = null;
   let analysisId = null;

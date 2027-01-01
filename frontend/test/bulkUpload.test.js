@@ -11,6 +11,7 @@ test('Bulk Upload advertises only supported UAD bundles and directs PDF users to
     const html = renderToStaticMarkup(React.createElement(Tab,{}));
     assert.match(html,/Upload UAD 3.6 ZIP Bundle/);
     assert.match(html,/Single Upload or Batch Mode/);
+    assert.match(html,/maximum 256 MB per bundle, 100 MB per UAD ZIP/);
     assert.match(html,/hosted AI is disabled/);
     assert.doesNotMatch(html,/bulkPdfInput|Upload Multiple PDFs|Anthropic/);
     assert.match(html,/id="bulkZipInput"[^>]*accept="\.zip"/);

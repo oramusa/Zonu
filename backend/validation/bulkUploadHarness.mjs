@@ -19,6 +19,10 @@ mock.module('@anthropic-ai/sdk', { defaultExport: class Anthropic {
 } });
 const {config} = await import('../src/config.js');
 config.jwtSecret = 'synthetic-bulk-boundary-test-only';
+// Exercise the production logic at small synthetic byte limits.
+config.maxBulkZipSizeMb = 0.25;
+config.maxUadZipSizeMb = 0.0625;
+config.maxBulkExpandedSizeMb = 0.2;
 const {pool} = await import('../src/db.js');
 const {signToken} = await import('../src/auth.js');
 const {bulkRouter} = await import('../src/routes/bulk.js');
@@ -50,11 +54,15 @@ with zipfile.ZipFile(fixture) as src:
    if filename=='mixed.zip': out.writestr('report.pdf',pdf)
 with zipfile.ZipFile(os.path.join(root,'pdf.zip'),'w') as out: out.writestr('report.pdf',pdf)
 with zipfile.ZipFile(os.path.join(root,'empty.zip'),'w') as out: out.writestr('readme.txt','unsupported')
+with zipfile.ZipFile(os.path.join(root,'large-nested.zip'),'w',compression=zipfile.ZIP_DEFLATED) as out: out.writestr('report.zip',b'PK'+b'x'*65536)
+with zipfile.ZipFile(os.path.join(root,'large-total.zip'),'w',compression=zipfile.ZIP_DEFLATED) as out:
+ for i in range(4): out.writestr(f'{i}.zip',b'PK'+b'x'*60000)
+
 `,inputs,fixture]);
   const app = express();
   app.use('/api', requireTrustedOrigin);
   app.use('/api',bulkRouter);
-  app.use((err,req,res,next)=>res.status(500).json({error:'Upload failed'}));
+  app.use((err,req,res,next)=>res.status(err.status||500).json({error:err.status?err.message:'Upload failed'}));
   server = await new Promise(resolve=>{const s=app.listen(0,'127.0.0.1',()=>resolve(s));});
   config.frontendUrl = 'http://127.0.0.1:' + server.address().port;
   const url = config.frontendUrl+'/api/bulk';
@@ -78,6 +86,17 @@ with zipfile.ZipFile(os.path.join(root,'empty.zip'),'w') as out: out.writestr('r
   }
   assert.equal((await upload(alice,await oneZip('empty.zip'))).status,400);
   assert.equal((await upload(alice,await oneZip('mixed.zip'))).status,400);
+  assert.equal((await upload(alice,[['file',Buffer.alloc(262145),'oversized.zip']])).status,413);
+  for (const file of ['large-nested.zip','large-total.zip']) {
+    const rejected=await upload(alice,await oneZip(file));
+    assert.equal(rejected.status,413,JSON.stringify(rejected));
+    assert.match(rejected.body.error,/ZIP exceeds extraction size limit/);
+  }
+  assert.equal((await upload(alice,[...await oneZip('a.zip'),...await oneZip('b.zip')])).status,400);
+  // Rejected multipart and expanded-size requests leave no analysis rows.
+  for (let i=0;i<50 && (await fs.readdir(root)).length!==1;i++) await new Promise(r=>setTimeout(r,20));
+  assert.deepEqual(await fs.readdir(root),[inputs.split('/').at(-1)]);
+
   assert.equal((await db.query('SELECT id FROM analyses')).rows.length,0);
   assert.equal((await db.query('SELECT id FROM bulk_jobs')).rows.length,0);
   // Same nested filename in simultaneous uploads; distinct payloads and owners.
@@ -99,7 +118,7 @@ with zipfile.ZipFile(os.path.join(root,'empty.zip'),'w') as out: out.writestr('r
   assert.equal(providerCalls,0);
   for (let i=0;i<30 && (await fs.readdir(root)).length!==1;i++) await new Promise(r=>setTimeout(r,50));
   assert.deepEqual(await fs.readdir(root),[inputs.split('/').at(-1)]);
-  console.log('Bulk boundary: isolated simultaneous UAD uploads, rejected PDF/mixed requests, unchanged credits, no hosted AI, temporary files removed.');
+  console.log('Bulk boundary: isolated simultaneous UAD uploads, rejected PDF/mixed/oversized requests, unchanged credits, no hosted AI, temporary files removed.');
 } finally {
   if(server) await new Promise(resolve=>server.close(resolve));
   pool.query=originalQuery;

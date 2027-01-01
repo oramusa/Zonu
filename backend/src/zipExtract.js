@@ -40,6 +40,10 @@ import { pipeline } from 'node:stream/promises';
 // Bound both directory metadata and actual streamed bytes: ZIP headers are untrusted.
 export const ZIP_LIMITS = Object.freeze({ maxEntries: 10000, maxFileBytes: 2 * 1024 ** 3, maxTotalBytes: 4 * 1024 ** 3 });
 
+function resourceLimit(message) {
+  return Object.assign(new Error(message), { status: 413 });
+}
+
 function safeDestination(root, name) {
   const normalized = name.replaceAll('\\', '/');
   if (!normalized || normalized.includes('\0') || normalized.startsWith('/') || /^[a-z]:/i.test(normalized) || normalized.split('/').includes('..')) {
@@ -55,7 +59,7 @@ async function extractDirectory(directory, extractDir, options = {}) {
   const root = path.resolve(extractDir);
   fs.mkdirSync(root, { recursive: true });
   if (fs.lstatSync(root).isSymbolicLink()) throw new Error('ZIP destination must not be a symbolic link');
-  if (directory.files.length > limits.maxEntries) throw new Error('ZIP has too many entries');
+  if (directory.files.length > limits.maxEntries) throw resourceLimit('ZIP has too many entries');
   const targets = new Set();
   let declaredTotal = 0;
   const files = [];
@@ -68,7 +72,7 @@ async function extractDirectory(directory, extractDir, options = {}) {
     if (targets.has(dest)) throw new Error('ZIP contains duplicate file paths');
     targets.add(dest);
     declaredTotal += entry.uncompressedSize;
-    if (entry.uncompressedSize > limits.maxFileBytes || declaredTotal > limits.maxTotalBytes) throw new Error('ZIP exceeds extraction size limit');
+    if (entry.uncompressedSize > limits.maxFileBytes || declaredTotal > limits.maxTotalBytes) throw resourceLimit('ZIP exceeds extraction size limit');
     files.push({ entry, dest });
   }
   let totalBytes = 0;
@@ -84,7 +88,7 @@ async function extractDirectory(directory, extractDir, options = {}) {
     const counter = new Transform({ transform(chunk, encoding, callback) {
       fileBytes += chunk.length;
       totalBytes += chunk.length;
-      if (fileBytes > limits.maxFileBytes || totalBytes > limits.maxTotalBytes) callback(new Error('ZIP exceeds extraction size limit'));
+      if (fileBytes > limits.maxFileBytes || totalBytes > limits.maxTotalBytes) callback(resourceLimit('ZIP exceeds extraction size limit'));
       else callback(null, chunk);
     } });
     // Exclusive create also rejects existing files and symlinks.

@@ -13,6 +13,8 @@ import fs from 'fs';
 import path from 'path';
 import os from 'os';
 import { requireAuth } from '../auth.js';
+import { config } from '../config.js';
+import { uploadBoundary } from '../middleware/uploadBoundary.js';
 import { isValidPdfBuffer, isValidZipBuffer } from '../pdfValidation.js';
 import { aiLimiter } from '../middleware/rateLimit.js';
 import { extractZipFile } from '../zipExtract.js';
@@ -71,10 +73,22 @@ export function findZipsRecursive(dir) {
   return results;
 }
 
-// Keep the legacy multipart names so older clients receive an explicit PDF
-// rejection rather than silently falling back to the hosted batch pipeline.
-const upload = multer({ dest: os.tmpdir(), limits: { fileSize: 2 * 1024 * 1024 * 1024 } }); // 2GB ceiling, tune as needed
-const uploadFields = upload.fields([{ name: 'file', maxCount: 1 }, { name: 'files', maxCount: 500 }]);
+// Only one outer ZIP can reach disk. Reject legacy raw-file streams before
+// storage, instead of accepting up to 500 individual 2 GB files.
+const upload = multer({
+  dest: os.tmpdir(),
+  limits: { fileSize: config.maxBulkZipSizeMb * 1024 ** 2, files: 2, fields: 0, parts: 3 },
+  fileFilter: (req, file, callback) => {
+    if (file.fieldname === 'files') {
+      return callback(Object.assign(new Error('Legacy PDF bulk upload is disabled'), {code: 'BULK_PDF_DISABLED'}));
+    }
+    callback(null, true);
+  },
+});
+const uploadFields = uploadBoundary(
+  upload.fields([{ name: 'file', maxCount: 1 }, { name: 'files', maxCount: 1 }]),
+  config.maxBulkZipSizeMb,
+);
 
 export const bulkRouter = Router();
 // requireAuth is applied per-route below (not router-wide), same reasoning
@@ -120,6 +134,9 @@ async function processOneUadSubZip(userId, zipPath, fileName) {
   const extractDir = fs.mkdtempSync(path.join(os.tmpdir(), 'uad_'));
   let analysisId = null;
   try {
+    if (fs.statSync(zipPath).size > config.maxUadZipSizeMb * 1024 ** 2) {
+      return { fileName, status: 'error', error: 'Nested UAD ZIP exceeds the local file size limit.' };
+    }
     const buffer = fs.readFileSync(zipPath);
     const result = await ingestUadZip(buffer, extractDir);
 
@@ -226,7 +243,11 @@ bulkRouter.post('/bulk', requireAuth, blockIndividualPlanBulk, aiLimiter, upload
       // only analysis results are stored long-term.
       // extractZipFile, not unzipper.Extract directly — see zipExtract.js
       // for the silent >16-file truncation bug found and fixed here.
-      await extractZipFile(zipFile.path, extractDir);
+      await extractZipFile(zipFile.path, extractDir, {
+        maxEntries: 1000,
+        maxFileBytes: config.maxUadZipSizeMb * 1024 ** 2,
+        maxTotalBytes: config.maxBulkExpandedSizeMb * 1024 ** 2,
+      });
 
       // Check signatures before treating entries as PDFs or nested ZIPs.
       const allPdfPaths = findPdfsRecursive(extractDir);

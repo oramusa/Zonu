@@ -10,8 +10,13 @@ export const config = {
   maxFileSizeMb: 15,
   // UAD 3.6 delivery ZIPs (XML + human-readable PDF + images folder) are
   // spec'd up to 60MB (see CLAUDE.md's UAD 3.6 reference notes) — capped
-  // well above that for headroom, same reasoning as bulk.js's 2GB ceiling.
+  // above that for headroom. These are local safety caps, not GSE rules.
   maxUadZipSizeMb: 100,
+  maxBulkZipSizeMb: 256,
+  maxUadExpandedSizeMb: 512,
+  maxBulkExpandedSizeMb: 512,
+  maxUadEntrySizeMb: 100,
+  maxUadXmlSizeMb: 25,
   jwtSecret: process.env.JWT_SECRET, // REQUIRED in production — generate with `openssl rand -hex 32`
   jwtExpiresIn: process.env.JWT_EXPIRES_IN || '7d',
   bcryptRounds: 12,

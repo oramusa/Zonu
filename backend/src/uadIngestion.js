@@ -24,6 +24,7 @@ import fs from 'fs';
 import unzipper from 'unzipper';
 import path from 'path';
 import { extractZipBuffer } from './zipExtract.js';
+import { config } from './config.js';
 import { parseUadXml, mapUadToInternalSchema, detectUadReportMetadata } from './uadMapping.js';
 
 const IMAGE_EXTENSIONS = new Set(['.jpg', '.jpeg', '.png', '.avif', '.bmp', '.gif', '.heic', '.heif', '.tif', '.tiff', '.webp']);
@@ -106,7 +107,11 @@ export async function ingestUadZip(buffer, extractDir) {
     const filename = parts.pop() || '';
     return IMAGE_EXTENSIONS.has(path.extname(filename).toLowerCase()) && !parts.includes('Images');
   });
-  await extractZipBuffer(buffer, extractDir);
+  await extractZipBuffer(buffer, extractDir, {
+    maxEntries: 2000,
+    maxFileBytes: config.maxUadEntrySizeMb * 1024 ** 2,
+    maxTotalBytes: config.maxUadExpandedSizeMb * 1024 ** 2,
+  });
 
   const { xmlPaths, pdfPaths, imagePaths } = walkExtractedFiles(extractDir);
 
@@ -126,6 +131,9 @@ export async function ingestUadZip(buffer, extractDir) {
   // Ambiguous XML cannot be safely selected as the appraisal source.
   const xmlPath = xmlPaths.length === 1 ? xmlPaths[0] : null;
   const pdfPath = pdfPaths[0] || null;
+  if (xmlPath && fs.statSync(xmlPath).size > config.maxUadXmlSizeMb * 1024 ** 2) {
+    throw Object.assign(new Error('UAD XML exceeds the local parsing size limit'), {status: 413});
+  }
   const xmlContent = xmlPath ? fs.readFileSync(xmlPath, 'utf8') : null;
 
   // Field mapping — see uadMapping.js for the real logic (verified against
