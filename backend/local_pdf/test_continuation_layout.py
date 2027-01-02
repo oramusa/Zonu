@@ -10,7 +10,7 @@ from reportlab.pdfgen import canvas
 from parser import coordinate_grid, coordinate_headers, parse
 
 
-def fixture(extra_text=None, last_number="6", extra_price=None, header_label="#", reconciliation=False, aci_sign=None, subject_conflict=False, duplicate_first_page=False):
+def fixture(extra_text=None, last_number="6", extra_price=None, header_label="#", reconciliation=False, aci_sign=None, subject_conflict=False, duplicate_first_page=False, empty_totals=False, empty_total_value="0", address_overlay=False):
     buffer = BytesIO()
     c = canvas.Canvas(buffer, pagesize=(612, 792))
     c.setFont("Helvetica", 8)
@@ -60,6 +60,22 @@ def fixture(extra_text=None, last_number="6", extra_price=None, header_label="#"
     for x, value in [(31,"Sale Price"),(131,"$"),(262,"$"),(294,"400,000"),
                      (393,"$"),(425,"450,000"),(524,"$")]:
         text(x,107,value)
+    if address_overlay:
+        for x, top, value in [
+            (31,76,"12 Example Street"), (198,76,"20 Example Road"),
+            (329,76,"30 Example Road"), (31,89,"Address"),
+            (118,89,"City FL 12345"), (198,89,"City FL 12345"), (329,89,"City FL 12345"),
+            (31,98,"Proximity to Subject"), (200,98,"1 mi"), (330,98,"2 mi"),
+            (31,118,"Sale Price/Gross Liv. Area"), (131,118,"$"), (262,118,"$"),
+            (393,118,"$"), (524,118,"$"), (31,129,"Data Source(s)"),
+            (31,140,"Verification Source(s)"),
+            (31,170,"Sale or Financing"), (207,170,"Listing"), (338,170,"ArmLth"),
+            (31,220,"Quality of Construction"), (153,220,"Q3"), (210,220,"Q3"),
+            (341,220,"Q3"),
+        ]:
+            text(x,top,value)
+        for x in (266,397,529):
+            c.line(x,792-162,x,792-350)
     if extra_price:
         text(555,107,extra_price)
     for x,value in [(31,"VALUE ADJUSTMENTS"), (142,"DESCRIPTION"),
@@ -89,12 +105,17 @@ def fixture(extra_text=None, last_number="6", extra_price=None, header_label="#"
     if aci_sign:
         text(209 if aci_sign == "+" else 239,437,"X")
     for x,value in [(31,"Adjusted Sale Price"),(215 if aci_sign else 196,"Net Adj. 5.0 %"),
-                    (340 if aci_sign else 327,"Net Adj. -2.2 %"),(471 if aci_sign else 458,"Net Adj. %")]:
+                    (340 if aci_sign else 327,"Net Adj. -2.2 %"),(471 if aci_sign or empty_totals else 458,"Net Adj. 0.0 %" if empty_totals else "Net Adj. %")]:
         text(x,449,value)
     for x,value in [(31,"of Comparables"),(196,"Gross Adj. 5.0 %"),(262,"$"),
                     (294,"420,000"),(327,"Gross Adj. 2.2 %"),(393,"$"),
-                    (425,"440,000"),(458,"Gross Adj. %"),(524,"$")]:
+                    (425,"440,000"),(458,"Gross Adj. 0.0 %" if empty_totals else "Gross Adj. %"),(524,"$")]:
         text(x,460,value)
+    if empty_totals:
+        c.setFont("Helvetica", 8)
+        text(471,437,"X")
+        text(555,437,"0")
+        text(555,460,empty_total_value)
     if reconciliation:
         c.setFont("Helvetica", 7)
         text(31, 560, "the real property that is the subject of this report is $")
@@ -181,6 +202,24 @@ class ContinuationLayoutTests(unittest.TestCase):
                         # PDF text engine rounding can differ by a fraction of a point.
                         self.assertAlmostEqual(actual, expected, delta=1.0)
                 self.assertLess(cells[-1]["bbox"][2], cells[-2]["bbox"][0])
+
+    def test_aci_default_zero_totals_do_not_create_phantom_comparable(self):
+        grid = self.extract(header_label="NO.", empty_totals=True)
+        self.assertIsNotNone(grid)
+        self.assertEqual([c["number"] for c in grid["comps"]], [4, 5])
+
+    def test_aci_default_totals_do_not_hide_populated_or_conflicting_slot(self):
+        self.assertIsNone(self.extract(empty_totals=True, extra_text="0"))
+        self.assertIsNone(self.extract(empty_totals=True, extra_text="Listed property"))
+        self.assertIsNone(self.extract(empty_totals=True, empty_total_value="1"))
+
+    def test_aci_address_overlay_and_explicit_listing(self):
+        grid = self.extract(header_label="NO.", address_overlay=True)
+        self.assertIsNotNone(grid)
+        self.assertEqual(grid["subjectDescriptions"]["address"]["value"], "12 Example Street City FL 12345")
+        self.assertEqual(grid["comps"][0]["descriptions"]["address"]["value"], "20 Example Road City FL 12345")
+        self.assertEqual(grid["comps"][0]["descriptions"]["financing"]["value"], "Listing")
+        self.assertEqual(grid["comps"][1]["descriptions"]["financing"]["value"], "ArmLth")
 
     def test_nonempty_slot_is_not_dropped(self):
         self.assertIsNone(self.extract(extra_text="Listed property"))

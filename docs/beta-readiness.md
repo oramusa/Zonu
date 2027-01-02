@@ -817,3 +817,32 @@ and billing writers, verify pre-enqueue abandonment and associated
 credit settlement, configure and test durable production storage and
 backup/retention controls, and complete independent authorized ACI/TOTAL
 benchmarks. No production routes, Stripe or deployment were changed.
+
+## Development checkpoint — 2027-01-01 (independent ACI layout)
+
+One user-supplied original ACI Form 1004 was examined privately against
+the rendered source before comparing the local parser output. The first
+pass correctly extracted the three closed-sale columns, but rejected the
+additional-comparable grid: the unused final slot contained the vendor's
+default checked-plus and zero totals. It also omitted the subject street
+line above the Address label, resulting in a false cross-page mismatch.
+
+The coordinate parser now recognizes only the complete anchored zero
+template after confirming missing price and living area, refuses other
+content in that slot, reads the separate street baseline within the
+physical column, and preserves the explicit Listing transaction label.
+Synthetic regressions include nonzero and otherwise populated slots,
+address overlays and listings. No original report, source text, personal
+information or report-specific values are included in the repository.
+
+Re-extraction of the supplied report matched all 33 independently read
+values across the subject and five comparables, including five sale/list
+prices, five living areas, five signed net adjustments, five adjusted
+values, five price-per-square-foot values and five transaction labels.
+All 30 comparable field values retained their expected page and bounded
+coordinate evidence; the subject address matched both grids. The unused
+sixth slot was not emitted. This is one independent ACI case, not a broad
+vendor accuracy estimate, independent holdout, or policy compliance
+determination. The parser remains unscored and used zero hosted AI calls.
+The development branch is not deployed and the production/beta gates
+remain open.

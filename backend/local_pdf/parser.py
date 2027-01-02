@@ -272,7 +272,7 @@ def description_fields(lines, ws, page_no, vertical_edges, chars, centers, ac, a
                 m = re.fullmatch(r"(\d[\d,]*sf(?:\d[\d,]*sf(?:in|wo|wu)?)?)(?:\s+\d+rr\d+br\d+(?:\.\d+)?ba\d+o)?", raw, re.I)
                 store(key, m[1] if m else None)
             elif key == "financing":
-                m = re.fullmatch(r"(ArmLth|NonArm|REO|Short|Estate|Relocation)(?:\s+([A-Za-z][A-Za-z .-]*;[\d,]+))?", raw, re.I)
+                m = re.fullmatch(r"(ArmLth|NonArm|REO|Short|Estate|Relocation|Listing)(?:\s+([A-Za-z][A-Za-z .-]*;[\d,]+))?", raw, re.I)
                 store(key, m[1] if m else None)
                 if m and m[2]:
                     store("concessions", m[2])
@@ -602,6 +602,18 @@ def coordinate_grid(lines, ws, page_no, edges=(), vertical_edges=(), chars=()):
                             left = min(address_labels, key=lambda w:w["x0"])["x1"] + 0.5
                         box = [left, top, bounds[i+1], bottom]
                         selected = extract_words(words(chars, box), x_tolerance=2) if chars else words(ws, box)
+                        if key == "address":
+                            # ACI prints street addresses on a separate baseline
+                            # above the Address label (the city/state/ZIP row).
+                            # Recover the street only within this slot's physical
+                            # header-to-label band, excluding the header itself.
+                            street_left = min(address_labels, key=lambda w:w["x0"])["x0"]-2 if i == 0 else bounds[i]
+                            street_box = [street_left, header_bbox[3]+1, bounds[i+1], top]
+                            if street_box[3] > street_box[1]:
+                                street = extract_words(words(chars, street_box), x_tolerance=2) if chars else words(ws, street_box)
+                                if street:
+                                    selected = list(street) + list(selected)
+                                    box = [min(box[0],street_box[0]),street_box[1],box[2],box[3]]
                         # Cluster by baseline before sorting horizontally.
                         rows = []
                         for w in sorted(selected, key=lambda w:w["top"]):
@@ -631,13 +643,32 @@ def coordinate_grid(lines, ws, page_no, edges=(), vertical_edges=(), chars=()):
             if not 100 <= right-left <= 160:
                 return None
             slot_words = words(ws, (left, header_bbox[3]+1, right, adjusted["bottom"]+2))
-            template_words = {"DESCRIPTION", "+(-)", "$", "Adjustment", "sq.ft.", "Total", "Bdrms.",
-                              "Baths", "+", "-", "Net", "Gross", "Adj.", "%"}
-            # In the upper identity and price block only currency/unit tokens
-            # are printed in an empty comparable slot.
-            if any(w["text"] not in template_words
-                   or (w["top"] < adj["top"]-2 and w["text"] not in {"$", "sq.ft."})
-                   for w in slot_words):
+            template_words = {"DESCRIPTION", "+(-)", "$", "Adjustment", "sq.ft.", "sq.", "ft.",
+                              "Total", "Bdrms.", "Baths", "+", "-", "Net", "Gross", "Adj.", "%"}
+            # ACI can print zero totals and a default plus checkbox even when
+            # the entire comparable slot is empty. Accept only the complete
+            # observed default pattern in the three independently anchored
+            # total rows, never arbitrary zeros or marks elsewhere.
+            default_rows = {}
+            if pct is not None:
+                default_patterns = (
+                    (net, r"X \+ - \$ 0", {"X", "0"}),
+                    (pct, r"Net Adj\. 0\.0 %", {"0.0"}),
+                    (adjusted, r"Gross Adj\. 0\.0 % \$ 0", {"0.0", "0"}),
+                )
+                if all(re.fullmatch(pattern, " ".join(w["text"] for w in region(line, i)[0]))
+                       for line, pattern, _ in default_patterns):
+                    default_rows = {word["text"]: [] for line, _, tokens in default_patterns
+                                    for word in region(line, i)[0] if word["text"] in tokens}
+                    for line, _, tokens in default_patterns:
+                        for word in region(line, i)[0]:
+                            if word["text"] in tokens:
+                                default_rows[word["text"]].append(word)
+            def allowed_empty_word(w):
+                if w["top"] < adj["top"]-2:
+                    return w["text"] in {"$", "sq.ft.", "sq.", "ft."}
+                return w["text"] in template_words or w in default_rows.get(w["text"], [])
+            if not all(allowed_empty_word(w) for w in slot_words):
                 return None
             continue
         comps.append(dict(number=numbers[i], numberEvidence=dict(raw=header_raw, value=numbers[i],
