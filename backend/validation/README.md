@@ -501,3 +501,36 @@ The disposable tests use public UAD examples and actual deterministic local
 PDF parser output, including an unreadable scan and a genuine one-cent
 reported arithmetic discrepancy. This still does not activate live routes,
 workers, or a production migration.
+
+#### Reserved private PDF worker (development only)
+
+The private-reference worker adapter verifies the exact staged PDF bytes,
+original report identity and normalized user-selected policy context against
+the reservation's server-keyed HMAC before the actual local parser runs.
+It requires a trusted source resolver, reference-only job and durable source
+association; it does not accept inline PDF bytes or caller-supplied results.
+The path-bound writer atomically commits the parser result and classifier
+decision, then attempts source cleanup only for a confirmed completed report.
+An unreadable scan or insufficient core evidence releases the reservation,
+while a transient read/parser/SQL failure preserves the hold and source.
+Retries observe the original terminal state without parsing or debiting again.
+
+Run `node --test test/reservedPrivatePdfWorkerDev.test.js` with `NODE_ENV=test`
+and the usual isolated test configuration. This uses actual generated PDF
+fixtures, the private filesystem store and PGlite; the SQL source resolver is
+substituted by trusted test adapters. For real PostgreSQL and the actual
+source resolver, staging, submission claim, local parser and cleanup adapters,
+run `node validation/realReservedPrivatePdfSmoke.mjs --disposable-local-services`
+with the disposable PostgreSQL binary/share/library environment used by
+`realUploadReservationSmoke.mjs`. The smoke test provisions its own database
+and source directory, and exercises four concurrent completions, one debit,
+OCR release, source removal, and byte/context/token mismatch protection.
+The job references are synthetic, not a running BullMQ worker. No production
+queue, schema, credits or Stripe configuration is changed.
+
+Before mounting this path, reconcile terminal queue events and abandoned
+private staging against the reservation ledger, validate reserve/stage/queue
+handoff and client request-ID reuse, then run actual queue crash/restart and
+concurrent legacy-writer isolation tests. All capacity writers and plan
+changes must respect active holds; privacy and real vendor acceptance remain
+release gates.

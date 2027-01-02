@@ -225,3 +225,22 @@ export function createReservedUploadWriterDev(pool,ingestionPath){
     }
   });
 }
+
+// Trusted PDF worker guard: bind the actual staged bytes and processing
+// context to the original reservation, not merely to a source reference.
+// No account/request identity or filename is accepted from a queue payload.
+export async function verifyReservedPdfInputDev(pool,{analysisId,userId,bytes,policyContext},{intentKey}={}){
+  if(!['test','development'].includes(process.env.NODE_ENV))throw new Error('Reserved PDF intake is development-only.');
+  if(typeof analysisId!=='string'||!UUID.test(analysisId)||typeof userId!=='string'||!UUID.test(userId))
+    throw new Error('Invalid reserved PDF identity.');
+  const db=await pool.connect();
+  try{
+    const {rows:[r]}=await db.query(`SELECT r.account_id,r.request_id,r.intent_digest,a.file_name
+      FROM upload_reservations r JOIN analyses a ON a.id=r.analysis_id AND a.user_id=r.user_id
+      WHERE r.analysis_id=$1 AND r.user_id=$2 AND r.ingestion_path='legacy-pdf'`,[analysisId,userId]);
+    if(!r)throw new Error('Reserved PDF input not found.');
+    const digest=uploadIntent({accountId:Number(r.account_id),userId,requestId:r.request_id,fileName:r.file_name,
+      bytes,policyContext,ingestionPath:'legacy-pdf'},intentKey);
+    if(!equalIntent(r.intent_digest,digest))throw new UploadIntentConflictError();
+  }finally{db.release();}
+}
