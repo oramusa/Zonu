@@ -788,3 +788,32 @@ remain beta release gates. No production deployment or billing change.
 
 All 403 backend, 162 Python and 16 frontend regression tests passed
 (581 total); frontend lint and build passed.
+
+## Development checkpoint — 2027-01-01 (reserved Individual PDF admission)
+
+The isolated development coordinator reserves capacity only after PDF
+signature/size, request identity and account membership checks. It
+reuses the original reservation and private source association on
+same-ID retries, verifies the staged bytes and policy context, and
+uses the existing durable submission claim to allow at most one
+queue-add attempt. The queued payload contains a reference, not PDF
+bytes. The original server risk profile survives a retry. A lost
+acknowledgement may be recovered from exact queue or worker evidence;
+missing or uncertain evidence cannot release a hold or cause a second
+queue submission. This is not a live route.
+
+Disposable PostgreSQL, Redis and BullMQ proved six concurrent
+same-ID admissions with one enqueue, differing-content conflict,
+lost acknowledgement recovery, retry after interruption before source
+association, no resubmission after an attempted but missing queue job,
+and refusal to enqueue mismatched source bytes. The actual local PDF
+worker captured one usable result once and released image-only reports
+without charging. No paid AI. An uncertain attempted admission or
+incomplete stage remains held for reconciliation, rather than being
+automatically charged or released.
+
+Before activation, isolate reserved workers/recovery from legacy queue
+and billing writers, verify pre-enqueue abandonment and associated
+credit settlement, configure and test durable production storage and
+backup/retention controls, and complete independent authorized ACI/TOTAL
+benchmarks. No production routes, Stripe or deployment were changed.

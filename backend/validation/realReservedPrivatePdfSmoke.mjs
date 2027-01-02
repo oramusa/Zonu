@@ -162,6 +162,77 @@ fixture(root/'scan.pdf',scan=True)
     assert.equal((await sweep()).released,1);assert.equal(await balance(),1200);
     assert.equal((await db.query('SELECT count(*)::int n FROM credit_transactions')).rows[0].n,1);
     console.log('PASS: real Redis/BullMQ terminal failure, missing/delayed/wrong token held, SQL rollback, fenced manual retry, idempotent release and sweep; no debit.');
+    // Exercise actual reserved PDF admission with the same durable store
+    // and queue, then run the real offline worker. All data is disposable.
+    await worker.close();worker=null;
+    await queue.pause();
+    await db.query('UPDATE accounts SET credits_balance_cents=6000 WHERE id=$1',[accountId]);
+    const {submitReservedPdfDev}=await import('../src/reservedPdfIntakeDev.js');
+    const source={stage:api.stagePrivatePdfSource,read:api.readPrivatePdfSource,
+      claim:api.claimPrivatePdfSubmission,confirm:api.confirmPrivatePdfSubmission,digest:api.privatePdfSubmissionDigest};
+    let submits=0;
+    const submit=async(...args)=>{submits++;return queue.add(...args);};
+    const options={intentKey,source,redis,submit,prefix:'bull:reserved-pdf-proof'};
+    const request={accountId,userId,requestId:randomUUID(),fileName:'intake.pdf',bytes:valid,policyContext};
+    const admit=(input=request,overrides={})=>submitReservedPdfDev(pool,input,{...options,...overrides});
+    assert.equal((await admit({...request,bytes:Buffer.from('not a PDF')})).reason,'invalid_pdf');
+    const copies=await Promise.all(Array.from({length:6},()=>admit()));
+    assert.equal(new Set(copies.map(c=>c.analysisId)).size,1);
+    const admittedId=copies[0].analysisId;
+    assert.equal(submits,1);
+    assert.equal((await admit()).submission,'confirmed');
+    assert.equal((await queue.getJob(admittedId)).data.base64Pdf,undefined);
+    await assert.rejects(admit({...request,bytes:scan}),/different submission/);
+    assert.equal(await balance(),6000);
+
+    // Lost enqueue acknowledgement: exact queue observation recovers it,
+    // while a changed server profile cannot alter the original retry.
+    const ackRequest={...request,requestId:randomUUID(),bytes:scan};
+    const ack=await admit(ackRequest,{submit:async(...args)=>{await submit(...args);throw Error('Lost acknowledgement');}});
+    assert.equal(ack.status,'unconfirmed');
+    const ackRetry=await admit(ackRequest,{riskThresholds:{salePrice:{minor:20,major:30}}});
+    assert.equal(ackRetry.submission,'confirmed');assert.equal(submits,2);
+    assert.equal((await queue.getJob(ack.analysisId)).data.riskThresholds.salePrice.minor,10);
+
+    // Failed stage before any durable association: same-ID retry resumes.
+    const stageRequest={...request,requestId:randomUUID(),bytes:scan};
+    const interrupted=await admit(stageRequest,{source:{...source,stage:async()=>{throw Error('Stage interrupted');}}});
+    assert.equal(interrupted.status,'unconfirmed');
+    const stagedRetry=await admit(stageRequest);
+    assert.equal(stagedRetry.analysisId,interrupted.analysisId);
+    assert.equal(stagedRetry.submission,'confirmed');assert.equal(submits,3);
+
+    // Failure after submission claim but before enqueue: absence is not
+    // proof of non-admission; never retry queue.add or release capacity.
+    const noAckRequest={...request,requestId:randomUUID()};
+    const noAck=await admit(noAckRequest,{submit:async()=>{submits++;throw Error('Queue unavailable');}});
+    assert.equal(noAck.status,'unconfirmed');
+    assert.equal((await admit(noAckRequest)).status,'unconfirmed');
+    assert.equal(submits,4);assert.equal(await queue.getJob(noAck.analysisId),undefined);
+
+    // A mismatched staged file cannot reach the queue.
+    const mismatchRequest={...request,requestId:randomUUID()};
+    const mismatch=await admit(mismatchRequest,{source:{...source,stage:(id,owner,bytes,context)=>source.stage(id,owner,scan,context)}});
+    assert.equal(mismatch.status,'unconfirmed');
+    assert.equal((await admit(mismatchRequest)).status,'unconfirmed');
+    assert.equal(submits,4);assert.equal(await balance(),6000);
+
+    worker=new Worker('reserved-pdf-proof',processJob,{connection:redis});
+    await worker.waitUntilReady();await queue.resume();
+    for(const id of [admittedId,ack.analysisId,interrupted.analysisId]){
+      for(let i=0;i<200&&await queue.getJobState(id)!=='completed';i++)await sleep(50);
+      assert.equal(await queue.getJobState(id),'completed');
+    }
+    assert.equal((await admit()).state,'captured');
+    assert.equal((await admit(ackRequest)).state,'released');
+    assert.equal((await admit(stageRequest)).state,'released');
+    assert.equal(await balance(),5400);
+    assert.equal((await db.query('SELECT count(*)::int n FROM credit_transactions')).rows[0].n,2);
+    for(const id of [noAck.analysisId,mismatch.analysisId]){
+      assert.equal((await db.query('SELECT state FROM upload_reservations WHERE analysis_id=$1',[id])).rows[0].state,'reserved');
+    }
+    console.log('PASS: reserved PDF intake, six concurrent same-ID admissions, one enqueue, stable retry context, lost ack recovery, stage retry, missing job and byte mismatch held; actual offline worker captures once and releases scans.');
+
   }
 
 }finally{
