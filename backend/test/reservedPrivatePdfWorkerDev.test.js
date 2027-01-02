@@ -116,3 +116,10 @@ test('lost settlement acknowledgement and cleanup failure do not double charge',
   assert.equal(replay.cleanupPending,false);assert.equal(await metrics(),start-600);
   await assert.rejects(store.read(x.source.sourceRef,x.source));
 });
+
+test('terminal fence marker stops reference worker before resolution or parsing',async()=>{
+  const x=await setup();
+  await assert.rejects(x.process({resolveSource:()=>assert.fail('Fenced job must not resolve source')},
+    {...x.job,data:{...x.job.data,reservedTerminalFailure:true}}),/unconfirmed/);
+  assert.equal((await x.observe()).state,'reserved');
+});

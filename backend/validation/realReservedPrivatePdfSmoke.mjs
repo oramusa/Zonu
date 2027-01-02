@@ -1,8 +1,8 @@
 // Real disposable PostgreSQL + private source store + local PDF parser.
-// Queue references are synthetic; no live queue, routes, or billing services.
+// Optional Redis test uses a new disposable local instance; no live services.
 import assert from 'node:assert/strict';
 import {randomUUID,randomBytes} from 'node:crypto';
-import {createServer} from 'node:net';
+import {createServer,createConnection} from 'node:net';
 import {spawn,execFileSync} from 'node:child_process';
 import {mkdtemp,readFile,readdir,rm} from 'node:fs/promises';
 import {tmpdir} from 'node:os';
@@ -10,6 +10,8 @@ import {join,isAbsolute} from 'node:path';
 import {fileURLToPath} from 'node:url';
 import {setTimeout as sleep} from 'node:timers/promises';
 import pg from 'pg';
+import IORedis from 'ioredis';
+import {Queue, Worker, UnrecoverableError} from 'bullmq';
 
 assert.deepEqual(process.argv.slice(2),['--disposable-local-services']);
 assert.equal(process.env.NODE_ENV,'test');
@@ -22,7 +24,7 @@ const port=await new Promise((resolve,reject)=>{
 });
 const env={PATH:process.env.PATH,HOME:root,TMPDIR:root,LD_LIBRARY_PATH:process.env.LD_LIBRARY_PATH||'',LANG:'C'};
 const role='appraisal_pdf_test';
-let child,db,pool;
+let child,db,pool,redisChild,redis,queue,worker;
 try{
   execFileSync(join(bin,'initdb'),['-D',data,'-L',share,'-U',role,'-A','trust','--no-locale'],{cwd:root,env,stdio:'ignore',timeout:45000});
   child=spawn(join(bin,'postgres'),['-D',data,'-h','127.0.0.1','-p',String(port),'-c','unix_socket_directories=','-c','fsync=on','-c','synchronous_commit=on'],{cwd:root,env,stdio:'ignore'});
@@ -83,7 +85,88 @@ fixture(root/'scan.pdf',scan=True)
   assert.equal((await db.query('SELECT state FROM upload_reservations WHERE analysis_id=$1',[wrong.id])).rows[0].state,'reserved');
   assert.equal(await balance(),1200);
   console.log('PASS: real PostgreSQL, trusted private source binding, four concurrent PDF completions one debit, OCR release, source cleanup and mismatch hold.');
+  const redisBin=process.env.APPRAISAL_TEST_REDIS_SERVER;
+  if(redisBin){
+    assert.ok(isAbsolute(redisBin));
+    const redisPort=await new Promise((resolve,reject)=>{
+      const s=createServer();s.once('error',reject);s.listen(0,'127.0.0.1',()=>{const p=s.address().port;s.close(()=>resolve(p));});
+    });
+    redisChild=spawn(redisBin,['--bind','127.0.0.1','--port',String(redisPort),'--dir',root,'--save','','--appendonly','no'],{cwd:root,env,stdio:'ignore'});
+    let redisReady=false;
+    for(let i=0;i<100;i++){
+      redisReady=await new Promise(resolve=>{
+        const probe=createConnection({host:'127.0.0.1',port:redisPort});
+        probe.once('connect',()=>{probe.destroy();resolve(true);});
+        probe.once('error',()=>{probe.destroy();resolve(false);});
+      });
+      if(redisReady)break;
+      await sleep(50);
+    }
+    assert.ok(redisReady,'Disposable Redis must be reachable');
+    redis=new IORedis({host:'127.0.0.1',port:redisPort,maxRetriesPerRequest:null,lazyConnect:true,retryStrategy:n=>n<10?100:null});
+    redis.on('error',()=>{});
+    await redis.connect();assert.equal(await redis.dbsize(),0);
+    queue=new Queue('reserved-pdf-proof',{connection:redis,defaultJobOptions:{removeOnFail:false}});
+    worker=new Worker('reserved-pdf-proof',async job=>{
+      if(job.data.reservedTerminalFailure){
+        // Invoke the real adapter: fenced payload cannot reach the parser.
+        await assert.rejects(processJob(job),/unconfirmed/);
+        throw new UnrecoverableError('Terminal reservation already fenced');
+      }
+      throw new UnrecoverableError('Synthetic terminal failure');
+    },{connection:redis});
+    await worker.waitUntilReady();
+    const {createReservedPdfFailureReconcilerDev,createReservedPdfFailureSweepDev}=await import('../src/reservedPdfFailureDev.js');
+    const reconcile=createReservedPdfFailureReconcilerDev(pool,redis,'bull:reserved-pdf-proof');
+    const sweep=createReservedPdfFailureSweepDev(pool,redis,'bull:reserved-pdf-proof');
+    const add=async(data,opts={})=>queue.add('analyze-reference',data,{jobId:data.analysisId,...opts});
+    const failed=async id=>{
+      for(let i=0;i<100;i++){if(await queue.getJobState(id)==='failed')return;await sleep(50);}
+      assert.fail('Expected persisted failed state');
+    };
+    // Missing jobs and delayed/retryable jobs cannot release credits.
+    assert.equal(await reconcile(wrong.id),false);
+    const waiting=await stage(valid);await add(waiting.data,{delay:60000});
+    assert.equal(await reconcile(waiting.id),false);
+    const wrongPayload={...wrong.data,submissionToken:randomUUID()};
+    await add(wrongPayload);await failed(wrong.id);
+    assert.equal(await reconcile(wrong.id),false);
+    await (await queue.getJob(wrong.id)).remove();
+    await add(wrong.data);await failed(wrong.id);
+    // Corrupt/ambiguous membership or a live lock must not permit release.
+    await redis.lpush('bull:reserved-pdf-proof:paused',wrong.id);
+    assert.equal(await reconcile(wrong.id),false);
+    await redis.lrem('bull:reserved-pdf-proof:paused',0,wrong.id);
+    await redis.set('bull:reserved-pdf-proof:'+wrong.id+':lock','synthetic-lock');
+    assert.equal(await reconcile(wrong.id),false);
+    await redis.del('bull:reserved-pdf-proof:'+wrong.id+':lock');
+
+    // A failed SQL write after the Redis claim must not release the hold,
+    // and the original job is fenced from reprocessing on manual retry.
+    await db.query("ALTER TABLE analyses ADD CONSTRAINT synthetic_terminal_failure CHECK (status <> 'error')");
+    await assert.rejects(reconcile(wrong.id),/synthetic_terminal_failure/);
+    assert.equal((await db.query('SELECT state FROM upload_reservations WHERE analysis_id=$1',[wrong.id])).rows[0].state,'reserved');
+    const fenced=await queue.getJob(wrong.id);
+    assert.equal(fenced.data.reservedTerminalFailure,true);assert.equal(fenced.data.submissionToken,undefined);
+    await fenced.retry();await failed(wrong.id);
+    await db.query('ALTER TABLE analyses DROP CONSTRAINT synthetic_terminal_failure');
+    const settled=await Promise.all([reconcile(wrong.id),reconcile(wrong.id)]);
+    assert.ok(settled.some(Boolean));assert.equal(await balance(),1200);
+    const {rows:[releasedRow]}=await db.query(`SELECT r.state,r.settlement_outcome,a.status,a.result_json
+      FROM upload_reservations r JOIN analyses a ON a.id=r.analysis_id WHERE r.analysis_id=$1`,[wrong.id]);
+    assert.deepEqual(releasedRow,{state:'released',settlement_outcome:'terminal_failure',status:'error',result_json:null});
+    assert.equal(await reconcile(wrong.id),false);
+    assert.ok((await readdir(dir)).includes(wrong.data.sourceRef+'.source'));
+    // Delayed work remains reserved; sweep recovers another proven failure.
+    await (await queue.getJob(waiting.id)).promote();await failed(waiting.id);
+    assert.equal((await sweep()).released,1);assert.equal(await balance(),1200);
+    assert.equal((await db.query('SELECT count(*)::int n FROM credit_transactions')).rows[0].n,1);
+    console.log('PASS: real Redis/BullMQ terminal failure, missing/delayed/wrong token held, SQL rollback, fenced manual retry, idempotent release and sweep; no debit.');
+  }
+
 }finally{
+  await worker?.close();await queue?.close();redis?.disconnect();
+  if(redisChild&&redisChild.exitCode===null&&redisChild.signalCode===null){redisChild.kill('SIGTERM');await new Promise(resolve=>redisChild.once('exit',resolve));}
   await pool?.end();await db?.end();
   if(child&&child.exitCode===null&&child.signalCode===null){child.kill('SIGTERM');await new Promise(resolve=>child.once('exit',resolve));}
   await rm(root,{recursive:true,force:true});

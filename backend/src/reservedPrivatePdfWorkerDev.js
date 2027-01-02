@@ -13,7 +13,7 @@ const retry=()=>new Error('Reserved PDF processing is unconfirmed. Retry or reco
 export async function processReservedPrivatePdfDev(pool,job,{intentKey,resolveSource,readSource,cleanupSource}={}){
   if(!['test','development'].includes(process.env.NODE_ENV))throw new Error('Reserved PDF worker is development-only.');
   if(job?.name!=='analyze-reference'||!job.data||job.id!==job.data.analysisId||
-      'base64Pdf' in job.data||typeof job.data.sourceRef!=='string'||
+      'base64Pdf' in job.data||job.data.reservedTerminalFailure===true||typeof job.data.sourceRef!=='string'||
       !job.data.submissionToken||!job.data.submissionDigest||
       !Object.hasOwn(job.data,'policyContext')||!Object.hasOwn(job.data,'riskThresholds'))
     throw retry();

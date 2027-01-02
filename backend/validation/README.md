@@ -534,3 +534,29 @@ handoff and client request-ID reuse, then run actual queue crash/restart and
 concurrent legacy-writer isolation tests. All capacity writers and plan
 changes must respect active holds; privacy and real vendor acceptance remain
 release gates.
+
+#### Reserved private PDF terminal failure (development only)
+
+The isolated terminal reconciler selects only pending/processing reservations
+that match a ready, owner-bound private source and its original submission
+identity. It atomically verifies BullMQ's persisted failed membership,
+finished timestamp, absence of lock and contradictory queue state, and exact
+source reference/token/digest. Only then does it fence the job by replacing
+the reference payload with a minimal terminal marker. Manual retry of that
+payload cannot enter the local parser. The atomic settlement transaction
+releases the hold and saves the error; a failed transaction can be retried
+from the exact fenced job. The source is retained for the existing failed
+source retention lifecycle, not unlinked as part of billing settlement.
+A missing job, delayed job, mismatching token or Redis/SQL interruption
+cannot by itself prove failure. A rotating 25-item scan recovers missed
+events. No live failure hooks or queue configuration are changed.
+
+The optional `APPRAISAL_TEST_REDIS_SERVER` absolute executable path enables
+actual disposable Redis/BullMQ in `realReservedPrivatePdfSmoke.mjs`. It
+exercises real failed membership, missing/delayed jobs, wrong token,
+contradictory membership and live lock, SQL rollback after fencing, manual
+retry, duplicate settlement and a recovery sweep. No release is inferred
+from elapsed time or unknown state. Integrating the pre-enqueue reservation,
+stage and queue handoff, including provable abandonment and restart tests,
+remains an activation gate. An absent fence after Redis data loss deliberately
+remains unresolved rather than assuming a failed upload.
