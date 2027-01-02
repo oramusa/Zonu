@@ -846,3 +846,31 @@ vendor accuracy estimate, independent holdout, or policy compliance
 determination. The parser remains unscored and used zero hosted AI calls.
 The development branch is not deployed and the production/beta gates
 remain open.
+
+### Private legacy WinTOTAL verification (2027-01-01)
+
+A user-provided 22-page pre-UAD WinTOTAL Form 1004 was manually checked
+against the original page images and parsed again using only local PDF
+extraction. All six comparable identities and 45 selected numerical/date
+values matched; both reported time adjustments and four blank time cells
+were distinguished. The parser previously retained legacy descriptions
+as ambiguous raw text but the comparison table displayed them as empty.
+The fix preserves 36 comparable and ten repeated subject description
+cells with physical page and bounding-box evidence. Acres, approximate
+ages, construction materials, condition words, basement descriptions and
+financing labels are display-only where normalization is unsupported.
+No inferred UAD quality/condition ratings, acreage conversions, or
+approximate age values enter risk scoring. Screen and print show the
+same signed time adjustments; the overall score remains null. No hosted
+AI calls occurred. The current Fannie Mae/UAD status rules do not certify
+historical transaction status or retrospective compliance.
+
+Verification: 166 Python, 446 backend and 19 frontend tests passed (631
+total); frontend lint and build passed. The actual extracted data also
+passed the adapter display and abstention checks. Private source,
+screenshots, values and extracted artifacts are excluded from Git.
+This single report is not a representative accuracy estimate. Remaining
+gates include more independent vendor examples, remaining supplemental
+description coverage (such as fireplace and prior-sale history),
+historical form-specific handling, and measured staging performance,
+security and retention. No production deployment or billing change.

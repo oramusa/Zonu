@@ -200,6 +200,19 @@ def grid(table, page_words, page_no):
     return dict(subject=extract(tagged["grossLivingArea"], subject, page_words, area=True), comps=comps)
 
 
+def legacy_reported_text(key, raw):
+    """Preserve bounded legacy descriptions without claiming normalized UAD data."""
+    patterns = {
+        "site": r"[0-9]+(?:\.[0-9]+)?\s*(?:ACRES?|ACRE\(S\))",
+        "actualAge": r"\d{1,3}\s*(?:\+\s*/\s*-|±)\s*YEARS?",
+        "quality": r"(?:BRICK|VINYL|ALUM(?:INUM)?|WOOD|STUCCO|STONE|SIDING)(?:\s+SIDING|\s*/\s*(?:BRICK|VINYL|ALUM(?:INUM)?|WOOD|STUCCO|STONE|SIDING))?",
+        "condition": r"(?:AVERAGE|GOOD|FAIR|POOR|EXCELLENT|VERY GOOD)",
+        "basement": r"(?:FULL|PARTIAL|SLAB|CRAWL(?: SPACE)?|NONE)(?:\s*,\s*(?:PR|PARTIAL|FINISHED|UNFINISHED))?",
+        "financing": r"(?:CONVENTIONAL|FHA|VA|CASH|USDA|N/A)",
+    }
+    return raw if key in patterns and re.fullmatch(patterns[key], raw, re.I) else None
+
+
 def description_fields(lines, ws, page_no, vertical_edges, chars, centers, ac, adj, net):
     """Read descriptions only from independently bounded physical cells."""
     from pdfplumber.utils import extract_words
@@ -257,6 +270,10 @@ def description_fields(lines, ws, page_no, vertical_edges, chars, centers, ac, a
             raw = clean(" ".join(w["text"] for w in sorted(selected, key=lambda w:w["x0"])))
             def store(k, value):
                 result[i][k] = dict(raw=raw, value=value, status="extracted" if value is not None else ("missing" if not raw else "ambiguous"), page=page_no, bbox=box)
+                if value is None:
+                    reported = legacy_reported_text(k, raw)
+                    if reported is not None:
+                        result[i][k]["legacyReportedText"] = reported
             if key == "roomCount":
                 m = re.fullmatch(r"(\d+)\s+(\d+)\s+(\d+(?:\.\s*\d+)?)", raw)
                 for j, k in enumerate(("totalRooms", "bedrooms", "bathrooms"), 1):

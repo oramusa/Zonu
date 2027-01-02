@@ -315,3 +315,24 @@ test('source coverage presents critical missing fields separately from supplemen
     assert.match(render(null),/Field-level extraction coverage unavailable/);
   }finally{await server.close();}
 });
+
+test('legacy source descriptions and signed time adjustments survive screen and print without ratings', async () => {
+  const server = await createServer({ server: { middlewareMode: true, hmr: false }, appType: 'custom', optimizeDeps: { noDiscovery: true, include: [] } });
+  try {
+    const { CompareTable } = await server.ssrLoadModule('/src/App.jsx');
+    const descriptions = {site:'0.5 ACRES',actualAge:'30 +/- YEARS',qualityOfConstruction:'BRICK',condition:'AVERAGE',basementFinished:'FULL, PR',saleOrFinancingConcessions:'CONVENTIONAL'};
+    const result = {
+      extractionAudit:{method:'local-pdfplumber'},
+      salesComparison:{comps:[{compNumber:4,...descriptions,timeAdjustment:'-2500'}]},
+      _scoreDetail:{score:null,preliminary:true,subjectValues:descriptions,compScores:[{compNumber:4,total:0,evaluatedFields:[],flags:[]}]}
+    };
+    for (const printMode of [false,true]) {
+      const html=renderToStaticMarkup(React.createElement(CompareTable,{result,printMode}));
+      for (const v of [...Object.values(descriptions),'-$2,500']) assert.ok(html.includes(v),v);
+      for (const key of ['site','actualAge','qualityOfConstruction','condition']) {
+        assert.match(html,new RegExp('data-risk-state="not-assessed" data-risk-field="'+key+'" data-risk-comp="4"'));
+      }
+      assert.doesNotMatch(html,/data-risk-state="(?:checked|major|minor)"/);
+    }
+  } finally { await server.close(); }
+});

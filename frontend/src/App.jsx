@@ -257,7 +257,7 @@ export function CompareTable(props) {
     if (!localPdf || v == null || v === "—" || !/^-?\d+(?:\.\d+)?$/.test(String(v))) return v;
     var n = Number(v);
     if (!Number.isFinite(n)) return v;
-    if (["salePrice","adjustedValue","netAdjustment","pricePerSqft"].includes(key)) {
+    if (["salePrice","adjustedValue","netAdjustment","pricePerSqft","timeAdjustment"].includes(key)) {
       return n.toLocaleString("en-US", {style:"currency",currency:"USD",minimumFractionDigits:key === "pricePerSqft" ? 2 : 0,maximumFractionDigits:2});
     }
     if (["netAdjustmentPct","grossAdjustmentPct"].includes(key)) return n.toFixed(1) + "%";

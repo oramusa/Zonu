@@ -10,7 +10,7 @@ from reportlab.pdfgen import canvas
 from parser import coordinate_grid, coordinate_headers, parse
 
 
-def fixture(extra_text=None, last_number="6", extra_price=None, header_label="#", reconciliation=False, aci_sign=None, subject_conflict=False, duplicate_first_page=False, empty_totals=False, empty_total_value="0", address_overlay=False):
+def fixture(extra_text=None, last_number="6", extra_price=None, header_label="#", reconciliation=False, aci_sign=None, subject_conflict=False, duplicate_first_page=False, empty_totals=False, empty_total_value="0", address_overlay=False, legacy_descriptions=False):
     buffer = BytesIO()
     c = canvas.Canvas(buffer, pagesize=(612, 792))
     c.setFont("Helvetica", 8)
@@ -70,10 +70,20 @@ def fixture(extra_text=None, last_number="6", extra_price=None, header_label="#"
             (393,118,"$"), (524,118,"$"), (31,129,"Data Source(s)"),
             (31,140,"Verification Source(s)"),
             (31,170,"Sale or Financing"), (207,170,"Listing"), (338,170,"ArmLth"),
-            (31,220,"Quality of Construction"), (153,220,"Q3"), (210,220,"Q3"),
+            (31,220,"Quality of Construction"), (153,220,"BRICK" if legacy_descriptions else "Q3"), (210,220,"VINYL" if legacy_descriptions else "Q3"),
             (341,220,"Q3"),
         ]:
             text(x,top,value)
+        if legacy_descriptions:
+            for top, label, subject, comp in [
+                (193, "Site", "0.5 ACRES", "0.2 ACRES"),
+                (235, "Actual Age", "30 +/- YEARS", "20 +/- YEARS"),
+                (250, "Condition", "AVERAGE", "GOOD"),
+                (330, "Basement & Finished", "FULL, PR", "SLAB"),
+            ]:
+                text(31,top,label)
+                text(118,top,subject)
+                text(200,top,comp)
         for x in (266,397,529):
             c.line(x,792-162,x,792-350)
     if extra_price:
@@ -220,6 +230,21 @@ class ContinuationLayoutTests(unittest.TestCase):
         self.assertEqual(grid["comps"][0]["descriptions"]["address"]["value"], "20 Example Road City FL 12345")
         self.assertEqual(grid["comps"][0]["descriptions"]["financing"]["value"], "Listing")
         self.assertEqual(grid["comps"][1]["descriptions"]["financing"]["value"], "ArmLth")
+
+    def test_legacy_reported_cells_preserve_unrated_text(self):
+        grid = self.extract(address_overlay=True, legacy_descriptions=True)
+        self.assertIsNotNone(grid)
+        for key, expected in {
+            "site": "0.5 ACRES", "actualAge": "30 +/- YEARS",
+            "quality": "BRICK", "condition": "AVERAGE", "basement": "FULL, PR",
+        }.items():
+            e = grid["subjectDescriptions"][key]
+            self.assertEqual(e["legacyReportedText"], expected)
+            self.assertEqual(e["raw"], expected)
+            self.assertIsNone(e["value"])
+            self.assertEqual(e["status"], "ambiguous")
+            self.assertEqual(e["page"], 7)
+            self.assertEqual(len(e["bbox"]), 4)
 
     def test_nonempty_slot_is_not_dropped(self):
         self.assertIsNone(self.extract(extra_text="Listed property"))
